@@ -21,7 +21,3 @@ The Xiaomi 12 Lite 5G (codenamed _"taoyao"_) is a mid-range smartphone from Xiao
 | Rear Camera 3           | 2 MP, f/2.4, (macro)                                                                                            |
 | Front Camera            | 32 MP, f/2.5, (wide), 1/2.8", 0.8µm, AF                                                                         |
 | Fingerprint             | Under display, Optical                                                                                          |
-
-## Device Picture
-
-![Xiaomi 12 Lite 5G](https://i01.appmifile.com/v1/MI_18455B3E4DA706226CF7535A58E875F0267/pms_1658146385.12474691.png "Xiaomi 12 Lite 5G")
