@@ -1,0 +1,687 @@
+name: Build Xiaomi 12 Lite (taoyao) ColorOS 17 Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: "Upstream kernel GitHub repo (owner/repo)"
+        required: true
+        default: "taoyao-labs/kernel_xiaomi_taoyao"
+      kernel_branch:
+        description: "Kernel branch (arunika = 5.4.305 latest; lineage-24.0 = 5.4.302 w/ MGLRU+BBR2)"
+        type: choice
+        default: "arunika"
+        options:
+          - "arunika"
+          - "lineage-24.0"
+      localversion:
+        description: "Kernel LOCALVERSION suffix"
+        required: true
+        default: "-Arunika-COS17"
+      enable_ksu_susfs:
+        description: "Integrate KernelSU-Next (legacy, manual hook) + SuSFS v2.4.0"
+        type: boolean
+        default: true
+      enable_nomount:
+        description: "Integrate NoMount (maxsteeel/nomount built-in VFS redirect)"
+        type: boolean
+        default: true
+      enable_fgetpriority:
+        description: "Integrate fgetpriority (aerath-stuff/fgetpriority built-in)"
+        type: boolean
+        default: true
+      coloros17_mode:
+        description: "ColorOS 17 / A17 mode (5.10 UTS spoof + SELinux Enforcing gate + Boot-Only AK3)"
+        type: boolean
+        default: true
+      ram_vm_tuning:
+        description: "Enable MGLRU 1000ms + MEMCG + ZRAM zstd + page_cluster=0 + VM tuning"
+        type: boolean
+        default: true
+      strip_debug:
+        description: "Strip all release-unfriendly debug/UPROBES/IKHEADERS/KGSL_DEBUG configs"
+        type: boolean
+        default: true
+      publish_release:
+        description: "Also publish built ZIP to GitHub Releases"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build taoyao 5.4 Kernel (KSU-Next + SuSFS 2.4.0 + NoMount + fgetpriority)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout CI repository
+        uses: actions/checkout@v4
+
+      - name: Maximize runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache cpio curl flex git kmod libelf-dev \
+            libncurses-dev libssl-dev lz4 python3 rsync unzip xz-utils zip zstd \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Download AOSP Clang (r547379, LLVM 20 PGO+BOLT+LTO+Polly)
+        run: |
+          mkdir -p "$RUNNER_TEMP/clang"
+          curl -fSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz" \
+            -o "$RUNNER_TEMP/clang.tar.gz"
+          tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$RUNNER_TEMP/clang"
+          rm -f "$RUNNER_TEMP/clang.tar.gz"
+          "$RUNNER_TEMP/clang/bin/clang" --version
+
+      - name: Clone taoyao kernel source (${{ inputs.kernel_repo }}@${{ inputs.kernel_branch }})
+        run: |
+          git clone --depth=1 -b "${{ inputs.kernel_branch }}" \
+            "https://github.com/${{ inputs.kernel_repo }}.git" kernel
+          cd kernel
+          git log -n 3 --oneline
+
+      - name: Integrate KernelSU-Next (legacy) + SuSFS v2.4.0 (Linux 5.4)
+        if: ${{ inputs.enable_ksu_susfs }}
+        run: |
+          set -euo pipefail
+          cd kernel
+
+          echo "=== [1/4] Cloning KernelSU-Next (legacy) ==="
+          git clone --depth=1 -b legacy https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU-Next
+          ln -sfn "../KernelSU-Next/kernel" drivers/kernelsu
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
+            sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          grep -q 'CONFIG_KSU' drivers/Makefile || \
+            echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+
+          echo "=== [2/4] Applying SuSFS v2.4.0 to KernelSU-Next ==="
+          curl -fSL "https://gitlab.com/simonpunk/susfs4ksu/-/raw/gki-android12-5.10/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" \
+            -o /tmp/10_enable_susfs_for_ksu.patch
+          (cd KernelSU-Next && patch -p1 --forward < /tmp/10_enable_susfs_for_ksu.patch || true)
+
+          git clone --depth=1 https://github.com/WildKernels/kernel_patches.git /tmp/wild_patches
+          if [ -d /tmp/wild_patches/next/susfs_fix_patches/v2.4.0 ]; then
+            for p in /tmp/wild_patches/next/susfs_fix_patches/v2.4.0/fix_*.patch; do
+              [ -f "$p" ] || continue
+              base="$(basename "$p")"
+              [[ "$base" == fix_50_add_susfs* ]] && continue
+              echo "  Applying WildKernels fix: $base"
+              (cd KernelSU-Next && patch -p1 --forward < "$p" || true)
+            done
+          fi
+
+          echo "=== [3/4] Applying SuSFS v2.4.0 kernel patch for Linux 5.4 ==="
+          git clone --depth=1 -b mainline https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git /tmp/nongki
+          cp /tmp/nongki/Patches/Patch/susfs_patch_to_5.4.patch ./
+          patch -p1 --forward < susfs_patch_to_5.4.patch || true
+          rm -f susfs_patch_to_5.4.patch
+
+          echo "=== [4/4] Applying SuSFS inline manual hook patches ==="
+          if [ -f /tmp/nongki/Patches/susfs_inline_hook_patches.sh ]; then
+            bash /tmp/nongki/Patches/susfs_inline_hook_patches.sh || true
+          fi
+
+          # Verify SuSFS v2.4.0 header landed
+          grep -q 'SUSFS_VERSION "v2.4.0"' include/linux/susfs.h
+          REJ_CNT=$(find . -name '*.rej' | wc -l)
+          echo "[INFO] SuSFS v2.4.0 integrated (remaining .rej files: $REJ_CNT)"
+          if [ "$REJ_CNT" -gt 0 ]; then
+            echo "[WARN] Inspecting .rej files:"
+            find . -name '*.rej' -print -exec head -n 40 {} \;
+            find . -name '*.rej' -o -name '*.orig' -delete
+          fi
+
+      - name: Integrate NoMount (built-in VFS redirect)
+        if: ${{ inputs.enable_nomount }}
+        run: |
+          set -euo pipefail
+          cd kernel
+          curl -fSL "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/master/kernel/setup.sh" \
+            -o /tmp/nomount_setup.sh
+          bash /tmp/nomount_setup.sh master
+          # Guard: ensure fs/Makefile & fs/Kconfig actually reference nomount
+          grep -q 'CONFIG_NOMOUNT' fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
+          grep -q 'fs/nomount/Kconfig' fs/Kconfig || sed -i '/^endmenu/i source "fs/nomount/Kconfig"' fs/Kconfig
+          test -L fs/nomount || test -d fs/nomount
+          echo "[OK] NoMount integrated cleanly."
+
+      - name: Integrate fgetpriority (built-in)
+        if: ${{ inputs.enable_fgetpriority }}
+        run: |
+          set -euo pipefail
+          cd kernel
+          git clone --depth=1 https://github.com/aerath-stuff/fgetpriority.git fgetpriority
+          SRC="fgetpriority/kernel"
+          [ -f "$SRC/Kconfig" ] || SRC="fgetpriority"
+          test -f "$SRC/Kconfig"
+          ln -sfn "../$SRC" drivers/fgetpriority
+          grep -q 'CONFIG_FGETPRIORITY' drivers/Makefile || \
+            echo 'obj-$(CONFIG_FGETPRIORITY) += fgetpriority/' >> drivers/Makefile
+          grep -q 'drivers/fgetpriority/Kconfig' drivers/Kconfig || \
+            sed -i '/^endmenu/i source "drivers/fgetpriority/Kconfig"' drivers/Kconfig
+          echo "[OK] fgetpriority integrated cleanly."
+
+      - name: Apply ColorOS 17 native source patches & release defconfig
+        run: |
+          python3 scripts/apply_cos17_patches.py \
+            --kernel-root kernel \
+            --defconfig taoyao_defconfig \
+            --localversion "${{ inputs.localversion }}" \
+            ${{ inputs.coloros17_mode && '--coloros17-mode' || '' }} \
+            ${{ inputs.ram_vm_tuning && '--ram-vm-tuning' || '' }} \
+            ${{ inputs.enable_ksu_susfs && '--enable-ksu-susfs' || '' }} \
+            ${{ inputs.enable_nomount && '--enable-nomount' || '' }} \
+            ${{ inputs.enable_fgetpriority && '--enable-fgetpriority' || '' }} \
+            ${{ inputs.strip_debug && '--strip-debug' || '' }}
+
+      - name: Configure & Verify out/.config
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
+          cd kernel
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            LLVM=1
+            LLVM_IAS=1
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          )
+          make "${MAKE_ARGS[@]}" taoyao_defconfig
+
+          echo "=== Key Config Verification ==="
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_MANUAL_HOOK|CONFIG_KSU_SUSFS|CONFIG_NOMOUNT|CONFIG_FGETPRIORITY|CONFIG_LRU_GEN|CONFIG_MEMCG|CONFIG_EROFS_FS|CONFIG_DM_USER|CONFIG_BOOT_CONFIG|CONFIG_DEFAULT_TCP_CONG|CONFIG_DEBUG_KERNEL|CONFIG_DEBUG_FS|CONFIG_IKHEADERS|CONFIG_PAGE_OWNER|CONFIG_UPROBES)' out/.config || true
+
+          grep -q '^CONFIG_EROFS_FS=y$' out/.config
+          if grep -q '^config DM_USER' drivers/md/Kconfig; then
+            grep -q '^CONFIG_DM_USER=y$' out/.config
+          fi
+          if [ "${{ inputs.enable_ksu_susfs }}" = "true" ]; then
+            grep -q '^CONFIG_KSU=y$' out/.config
+            grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
+            grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          fi
+          if [ "${{ inputs.enable_nomount }}" = "true" ]; then
+            grep -q '^CONFIG_NOMOUNT=y$' out/.config
+          fi
+          if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
+            grep -q '^CONFIG_FGETPRIORITY=y$' out/.config
+          fi
+          if [ "${{ inputs.strip_debug }}" = "true" ]; then
+            ! grep -q '^CONFIG_DEBUG_KERNEL=y$' out/.config
+            ! grep -q '^CONFIG_DEBUG_FS=y$' out/.config
+            ! grep -q '^CONFIG_IKHEADERS=y$' out/.config
+            ! grep -q '^CONFIG_UPROBES=y$' out/.config
+          fi
+
+      - name: Compile Kernel Image, DTBs & DTBO
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
+          cd kernel
+          MAKE_ARGS=(
+            -j"$(nproc)"
+            O=out
+            ARCH=arm64
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            LLVM=1
+            LLVM_IAS=1
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          )
+          make "${MAKE_ARGS[@]}" Image dtbs dtbo.img
+
+      - name: Post-build Symbol & Banner Verification
+        run: |
+          set -euo pipefail
+          cd kernel
+          IMG="out/arch/arm64/boot/Image"
+          MAP="out/System.map"
+          test -s "$IMG"
+          ls -lh "$IMG"
+          echo "=== Kernel Banner ==="
+          strings "$IMG" | grep -m1 '^Linux version '
+
+          if [ "${{ inputs.coloros17_mode }}" = "true" ]; then
+            strings "$IMG" | grep -q 'Linux version 5\.10\.'
+            echo "[OK] Verified Android 17 UTS 5.10.x in compiled Image"
+          fi
+          if [ "${{ inputs.enable_ksu_susfs }}" = "true" ]; then
+            grep -qw 'kernelsu_init' "$MAP"
+            grep -qw 'susfs_init' "$MAP"
+            strings "$IMG" | grep -q 'v2.4.0'
+            echo "[OK] Verified KernelSU-Next + SuSFS v2.4.0 symbols"
+          fi
+          if [ "${{ inputs.enable_nomount }}" = "true" ]; then
+            grep -qi 'nomount' "$MAP"
+            echo "[OK] Verified NoMount symbols"
+          fi
+          if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
+            grep -qi 'fgetpriority' "$MAP"
+            echo "[OK] Verified fgetpriority symbols"
+          fi
+
+      - name: Pack AnyKernel3 Flashable ZIP & Checksums
+        run: |
+          set -euo pipefail
+          DATE_TAG="$(date -u +%Y%m%d-%H%M)"
+          MODE_TAG="${{ inputs.coloros17_mode == true && 'COS17_BootOnly' || 'AOSP_Full' }}"
+          ZIP_NAME="taoyao${{ inputs.localversion }}_${MODE_TAG}_KSUN_SuSFS240_NoMount_fgetpriority_${DATE_TAG}.zip"
+          mkdir -p dist
+
+          DTB_OUT="kernel/out/arch/arm64/boot/dtb"
+          if [ ! -f "$DTB_OUT" ] && ls kernel/out/arch/arm64/boot/dts/vendor/qcom/*.dtb >/dev/null 2>&1; then
+            cat kernel/out/arch/arm64/boot/dts/vendor/qcom/*.dtb > "$DTB_OUT"
+          fi
+          DTBO_OUT="kernel/out/arch/arm64/boot/dtbo.img"
+          FULL_MODE="${{ inputs.coloros17_mode == true && 'false' || 'true' }}"
+
+          chmod +x scripts/pack_ak3.sh
+          scripts/pack_ak3.sh \
+            "kernel/out/arch/arm64/boot/Image" \
+            "$PWD/dist/$ZIP_NAME" \
+            "taoyao${{ inputs.localversion }} (SuSFS v2.4.0 + NoMount + fgetpriority)" \
+            "$FULL_MODE" \
+            "$DTB_OUT" \
+            "$DTBO_OUT"
+
+          cp kernel/out/arch/arm64/boot/Image dist/Image
+          cp kernel/out/.config dist/config.txt
+          (cd dist && sha256sum "$ZIP_NAME" Image config.txt > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+          echo "DATE_TAG=$DATE_TAG" >> "$GITHUB_ENV"
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: taoyao-kernel-${{ env.DATE_TAG }}
+          path: |
+            dist/${{ env.ZIP_NAME }}
+            dist/Image
+            dist/config.txt
+            dist/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release (optional)
+        if: ${{ inputs.publish_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "v-${{ env.DATE_TAG }}"
+          name: "taoyao${{ inputs.localversion }} (${{ env.DATE_TAG }})"
+          body: |
+            Automated build for **Xiaomi 12 Lite (`taoyao`, SM7325)**
+            - Base: `${{ inputs.kernel_repo }}@${{ inputs.kernel_branch }}`
+            - ColorOS 17 mode (5.10 UTS + SELinux Enforcing gate + Boot-Only AK3): `${{ inputs.coloros17_mode }}`
+            - KernelSU-Next + SuSFS v2.4.0: `${{ inputs.enable_ksu_susfs }}`
+            - NoMount: `${{ inputs.enable_nomount }}`
+            - fgetpriority: `${{ inputs.enable_fgetpriority }}`
+            - MGLRU + MEMCG + ZRAM zstd + VM tuning: `${{ inputs.ram_vm_tuning }}`
+            - Zero-debug release strip: `${{ inputs.strip_debug }}`
+          files: |
+            dist/${{ env.ZIP_NAME }}
+            dist/SHA256SUMS.txtname: Build Xiaomi 12 Lite (taoyao) ColorOS 17 Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: "Upstream kernel GitHub repo (owner/repo)"
+        required: true
+        default: "taoyao-labs/kernel_xiaomi_taoyao"
+      kernel_branch:
+        description: "Kernel branch (arunika = 5.4.305 latest; lineage-24.0 = 5.4.302 w/ MGLRU+BBR2)"
+        type: choice
+        default: "arunika"
+        options:
+          - "arunika"
+          - "lineage-24.0"
+      localversion:
+        description: "Kernel LOCALVERSION suffix"
+        required: true
+        default: "-Arunika-COS17"
+      enable_ksu_susfs:
+        description: "Integrate KernelSU-Next (legacy, manual hook) + SuSFS v2.4.0"
+        type: boolean
+        default: true
+      enable_nomount:
+        description: "Integrate NoMount (maxsteeel/nomount built-in VFS redirect)"
+        type: boolean
+        default: true
+      enable_fgetpriority:
+        description: "Integrate fgetpriority (aerath-stuff/fgetpriority built-in)"
+        type: boolean
+        default: true
+      coloros17_mode:
+        description: "ColorOS 17 / A17 mode (5.10 UTS spoof + SELinux Enforcing gate + Boot-Only AK3)"
+        type: boolean
+        default: true
+      ram_vm_tuning:
+        description: "Enable MGLRU 1000ms + MEMCG + ZRAM zstd + page_cluster=0 + VM tuning"
+        type: boolean
+        default: true
+      strip_debug:
+        description: "Strip all release-unfriendly debug/UPROBES/IKHEADERS/KGSL_DEBUG configs"
+        type: boolean
+        default: true
+      publish_release:
+        description: "Also publish built ZIP to GitHub Releases"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build taoyao 5.4 Kernel (KSU-Next + SuSFS 2.4.0 + NoMount + fgetpriority)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout CI repository
+        uses: actions/checkout@v4
+
+      - name: Maximize runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache cpio curl flex git kmod libelf-dev \
+            libncurses-dev libssl-dev lz4 python3 rsync unzip xz-utils zip zstd \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Download AOSP Clang (r547379, LLVM 20 PGO+BOLT+LTO+Polly)
+        run: |
+          mkdir -p "$RUNNER_TEMP/clang"
+          curl -fSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz" \
+            -o "$RUNNER_TEMP/clang.tar.gz"
+          tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$RUNNER_TEMP/clang"
+          rm -f "$RUNNER_TEMP/clang.tar.gz"
+          "$RUNNER_TEMP/clang/bin/clang" --version
+
+      - name: Clone taoyao kernel source (${{ inputs.kernel_repo }}@${{ inputs.kernel_branch }})
+        run: |
+          git clone --depth=1 -b "${{ inputs.kernel_branch }}" \
+            "https://github.com/${{ inputs.kernel_repo }}.git" kernel
+          cd kernel
+          git log -n 3 --oneline
+
+      - name: Integrate KernelSU-Next (legacy) + SuSFS v2.4.0 (Linux 5.4)
+        if: ${{ inputs.enable_ksu_susfs }}
+        run: |
+          set -euo pipefail
+          cd kernel
+
+          echo "=== [1/4] Cloning KernelSU-Next (legacy) ==="
+          git clone --depth=1 -b legacy https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU-Next
+          ln -sfn "../KernelSU-Next/kernel" drivers/kernelsu
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
+            sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          grep -q 'CONFIG_KSU' drivers/Makefile || \
+            echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+
+          echo "=== [2/4] Applying SuSFS v2.4.0 to KernelSU-Next ==="
+          curl -fSL "https://gitlab.com/simonpunk/susfs4ksu/-/raw/gki-android12-5.10/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" \
+            -o /tmp/10_enable_susfs_for_ksu.patch
+          (cd KernelSU-Next && patch -p1 --forward < /tmp/10_enable_susfs_for_ksu.patch || true)
+
+          git clone --depth=1 https://github.com/WildKernels/kernel_patches.git /tmp/wild_patches
+          if [ -d /tmp/wild_patches/next/susfs_fix_patches/v2.4.0 ]; then
+            for p in /tmp/wild_patches/next/susfs_fix_patches/v2.4.0/fix_*.patch; do
+              [ -f "$p" ] || continue
+              base="$(basename "$p")"
+              [[ "$base" == fix_50_add_susfs* ]] && continue
+              echo "  Applying WildKernels fix: $base"
+              (cd KernelSU-Next && patch -p1 --forward < "$p" || true)
+            done
+          fi
+
+          echo "=== [3/4] Applying SuSFS v2.4.0 kernel patch for Linux 5.4 ==="
+          git clone --depth=1 -b mainline https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git /tmp/nongki
+          cp /tmp/nongki/Patches/Patch/susfs_patch_to_5.4.patch ./
+          patch -p1 --forward < susfs_patch_to_5.4.patch || true
+          rm -f susfs_patch_to_5.4.patch
+
+          echo "=== [4/4] Applying SuSFS inline manual hook patches ==="
+          if [ -f /tmp/nongki/Patches/susfs_inline_hook_patches.sh ]; then
+            bash /tmp/nongki/Patches/susfs_inline_hook_patches.sh || true
+          fi
+
+          # Verify SuSFS v2.4.0 header landed
+          grep -q 'SUSFS_VERSION "v2.4.0"' include/linux/susfs.h
+          REJ_CNT=$(find . -name '*.rej' | wc -l)
+          echo "[INFO] SuSFS v2.4.0 integrated (remaining .rej files: $REJ_CNT)"
+          if [ "$REJ_CNT" -gt 0 ]; then
+            echo "[WARN] Inspecting .rej files:"
+            find . -name '*.rej' -print -exec head -n 40 {} \;
+            find . -name '*.rej' -o -name '*.orig' -delete
+          fi
+
+      - name: Integrate NoMount (built-in VFS redirect)
+        if: ${{ inputs.enable_nomount }}
+        run: |
+          set -euo pipefail
+          cd kernel
+          curl -fSL "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/master/kernel/setup.sh" \
+            -o /tmp/nomount_setup.sh
+          bash /tmp/nomount_setup.sh master
+          # Guard: ensure fs/Makefile & fs/Kconfig actually reference nomount
+          grep -q 'CONFIG_NOMOUNT' fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
+          grep -q 'fs/nomount/Kconfig' fs/Kconfig || sed -i '/^endmenu/i source "fs/nomount/Kconfig"' fs/Kconfig
+          test -L fs/nomount || test -d fs/nomount
+          echo "[OK] NoMount integrated cleanly."
+
+      - name: Integrate fgetpriority (built-in)
+        if: ${{ inputs.enable_fgetpriority }}
+        run: |
+          set -euo pipefail
+          cd kernel
+          git clone --depth=1 https://github.com/aerath-stuff/fgetpriority.git fgetpriority
+          SRC="fgetpriority/kernel"
+          [ -f "$SRC/Kconfig" ] || SRC="fgetpriority"
+          test -f "$SRC/Kconfig"
+          ln -sfn "../$SRC" drivers/fgetpriority
+          grep -q 'CONFIG_FGETPRIORITY' drivers/Makefile || \
+            echo 'obj-$(CONFIG_FGETPRIORITY) += fgetpriority/' >> drivers/Makefile
+          grep -q 'drivers/fgetpriority/Kconfig' drivers/Kconfig || \
+            sed -i '/^endmenu/i source "drivers/fgetpriority/Kconfig"' drivers/Kconfig
+          echo "[OK] fgetpriority integrated cleanly."
+
+      - name: Apply ColorOS 17 native source patches & release defconfig
+        run: |
+          python3 scripts/apply_cos17_patches.py \
+            --kernel-root kernel \
+            --defconfig taoyao_defconfig \
+            --localversion "${{ inputs.localversion }}" \
+            ${{ inputs.coloros17_mode && '--coloros17-mode' || '' }} \
+            ${{ inputs.ram_vm_tuning && '--ram-vm-tuning' || '' }} \
+            ${{ inputs.enable_ksu_susfs && '--enable-ksu-susfs' || '' }} \
+            ${{ inputs.enable_nomount && '--enable-nomount' || '' }} \
+            ${{ inputs.enable_fgetpriority && '--enable-fgetpriority' || '' }} \
+            ${{ inputs.strip_debug && '--strip-debug' || '' }}
+
+      - name: Configure & Verify out/.config
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
+          cd kernel
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            LLVM=1
+            LLVM_IAS=1
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          )
+          make "${MAKE_ARGS[@]}" taoyao_defconfig
+
+          echo "=== Key Config Verification ==="
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_MANUAL_HOOK|CONFIG_KSU_SUSFS|CONFIG_NOMOUNT|CONFIG_FGETPRIORITY|CONFIG_LRU_GEN|CONFIG_MEMCG|CONFIG_EROFS_FS|CONFIG_DM_USER|CONFIG_BOOT_CONFIG|CONFIG_DEFAULT_TCP_CONG|CONFIG_DEBUG_KERNEL|CONFIG_DEBUG_FS|CONFIG_IKHEADERS|CONFIG_PAGE_OWNER|CONFIG_UPROBES)' out/.config || true
+
+          grep -q '^CONFIG_EROFS_FS=y$' out/.config
+          if grep -q '^config DM_USER' drivers/md/Kconfig; then
+            grep -q '^CONFIG_DM_USER=y$' out/.config
+          fi
+          if [ "${{ inputs.enable_ksu_susfs }}" = "true" ]; then
+            grep -q '^CONFIG_KSU=y$' out/.config
+            grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
+            grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          fi
+          if [ "${{ inputs.enable_nomount }}" = "true" ]; then
+            grep -q '^CONFIG_NOMOUNT=y$' out/.config
+          fi
+          if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
+            grep -q '^CONFIG_FGETPRIORITY=y$' out/.config
+          fi
+          if [ "${{ inputs.strip_debug }}" = "true" ]; then
+            ! grep -q '^CONFIG_DEBUG_KERNEL=y$' out/.config
+            ! grep -q '^CONFIG_DEBUG_FS=y$' out/.config
+            ! grep -q '^CONFIG_IKHEADERS=y$' out/.config
+            ! grep -q '^CONFIG_UPROBES=y$' out/.config
+          fi
+
+      - name: Compile Kernel Image, DTBs & DTBO
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
+          cd kernel
+          MAKE_ARGS=(
+            -j"$(nproc)"
+            O=out
+            ARCH=arm64
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            LLVM=1
+            LLVM_IAS=1
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          )
+          make "${MAKE_ARGS[@]}" Image dtbs dtbo.img
+
+      - name: Post-build Symbol & Banner Verification
+        run: |
+          set -euo pipefail
+          cd kernel
+          IMG="out/arch/arm64/boot/Image"
+          MAP="out/System.map"
+          test -s "$IMG"
+          ls -lh "$IMG"
+          echo "=== Kernel Banner ==="
+          strings "$IMG" | grep -m1 '^Linux version '
+
+          if [ "${{ inputs.coloros17_mode }}" = "true" ]; then
+            strings "$IMG" | grep -q 'Linux version 5\.10\.'
+            echo "[OK] Verified Android 17 UTS 5.10.x in compiled Image"
+          fi
+          if [ "${{ inputs.enable_ksu_susfs }}" = "true" ]; then
+            grep -qw 'kernelsu_init' "$MAP"
+            grep -qw 'susfs_init' "$MAP"
+            strings "$IMG" | grep -q 'v2.4.0'
+            echo "[OK] Verified KernelSU-Next + SuSFS v2.4.0 symbols"
+          fi
+          if [ "${{ inputs.enable_nomount }}" = "true" ]; then
+            grep -qi 'nomount' "$MAP"
+            echo "[OK] Verified NoMount symbols"
+          fi
+          if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
+            grep -qi 'fgetpriority' "$MAP"
+            echo "[OK] Verified fgetpriority symbols"
+          fi
+
+      - name: Pack AnyKernel3 Flashable ZIP & Checksums
+        run: |
+          set -euo pipefail
+          DATE_TAG="$(date -u +%Y%m%d-%H%M)"
+          MODE_TAG="${{ inputs.coloros17_mode == true && 'COS17_BootOnly' || 'AOSP_Full' }}"
+          ZIP_NAME="taoyao${{ inputs.localversion }}_${MODE_TAG}_KSUN_SuSFS240_NoMount_fgetpriority_${DATE_TAG}.zip"
+          mkdir -p dist
+
+          DTB_OUT="kernel/out/arch/arm64/boot/dtb"
+          if [ ! -f "$DTB_OUT" ] && ls kernel/out/arch/arm64/boot/dts/vendor/qcom/*.dtb >/dev/null 2>&1; then
+            cat kernel/out/arch/arm64/boot/dts/vendor/qcom/*.dtb > "$DTB_OUT"
+          fi
+          DTBO_OUT="kernel/out/arch/arm64/boot/dtbo.img"
+          FULL_MODE="${{ inputs.coloros17_mode == true && 'false' || 'true' }}"
+
+          chmod +x scripts/pack_ak3.sh
+          scripts/pack_ak3.sh \
+            "kernel/out/arch/arm64/boot/Image" \
+            "$PWD/dist/$ZIP_NAME" \
+            "taoyao${{ inputs.localversion }} (SuSFS v2.4.0 + NoMount + fgetpriority)" \
+            "$FULL_MODE" \
+            "$DTB_OUT" \
+            "$DTBO_OUT"
+
+          cp kernel/out/arch/arm64/boot/Image dist/Image
+          cp kernel/out/.config dist/config.txt
+          (cd dist && sha256sum "$ZIP_NAME" Image config.txt > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+          echo "DATE_TAG=$DATE_TAG" >> "$GITHUB_ENV"
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: taoyao-kernel-${{ env.DATE_TAG }}
+          path: |
+            dist/${{ env.ZIP_NAME }}
+            dist/Image
+            dist/config.txt
+            dist/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release (optional)
+        if: ${{ inputs.publish_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "v-${{ env.DATE_TAG }}"
+          name: "taoyao${{ inputs.localversion }} (${{ env.DATE_TAG }})"
+          body: |
+            Automated build for **Xiaomi 12 Lite (`taoyao`, SM7325)**
+            - Base: `${{ inputs.kernel_repo }}@${{ inputs.kernel_branch }}`
+            - ColorOS 17 mode (5.10 UTS + SELinux Enforcing gate + Boot-Only AK3): `${{ inputs.coloros17_mode }}`
+            - KernelSU-Next + SuSFS v2.4.0: `${{ inputs.enable_ksu_susfs }}`
+            - NoMount: `${{ inputs.enable_nomount }}`
+            - fgetpriority: `${{ inputs.enable_fgetpriority }}`
+            - MGLRU + MEMCG + ZRAM zstd + VM tuning: `${{ inputs.ram_vm_tuning }}`
+            - Zero-debug release strip: `${{ inputs.strip_debug }}`
+          files: |
+            dist/${{ env.ZIP_NAME }}
+            dist/SHA256SUMS.txt
