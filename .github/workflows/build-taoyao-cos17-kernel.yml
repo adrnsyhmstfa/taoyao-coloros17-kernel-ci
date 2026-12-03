@@ -80,8 +80,15 @@ jobs:
       - name: Download AOSP Clang (r547379, LLVM 20 PGO+BOLT+LTO+Polly)
         run: |
           mkdir -p "$RUNNER_TEMP/clang"
-          curl -fSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz" \
-            -o "$RUNNER_TEMP/clang.tar.gz"
+          URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz"
+          for attempt in 1 2 3; do
+            rm -f "$RUNNER_TEMP/clang.tar.gz"
+            if curl -fSL --retry 3 --retry-delay 5 "$URL" -o "$RUNNER_TEMP/clang.tar.gz" && gzip -t "$RUNNER_TEMP/clang.tar.gz"; then
+              break
+            fi
+            echo "[WARN] Clang download attempt $attempt failed; retrying..."
+            sleep 5
+          done
           tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$RUNNER_TEMP/clang"
           rm -f "$RUNNER_TEMP/clang.tar.gz"
           "$RUNNER_TEMP/clang/bin/clang" --version
@@ -246,7 +253,7 @@ jobs:
           fi
           if [ "${{ inputs.strip_debug }}" = "true" ]; then
             grep -q '^CONFIG_BBG=y$' out/.config
-            ! grep -q '^CONFIG_IKCONFIG_PROC=y$' out/.config
+            grep -q '^CONFIG_IKCONFIG_PROC=y$' out/.config
             ! grep -q '^CONFIG_DEBUG_KERNEL=y$' out/.config
             ! grep -q '^CONFIG_DEBUG_FS=y$' out/.config
             ! grep -q '^CONFIG_IKHEADERS=y$' out/.config
