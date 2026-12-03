@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3
 """
 Native source patcher for Xiaomi 12 Lite (taoyao, SM7325) Linux 5.4 kernel
@@ -85,7 +86,7 @@ def patch_coloros17_selinux_gate(kroot: str) -> None:
 
 
 def patch_ram_vm_zram(kroot: str) -> None:
-    # 1. ZRAM default compressor -> zstd
+    # 1. ZRAM default compressor -> zstd + 90s boot-guard
     def _zram(txt: str) -> str:
         out, n = re.subn(
             r'static\s+const\s+char\s*\*default_compressor\s*=\s*"[^"]+";',
@@ -94,9 +95,19 @@ def patch_ram_vm_zram(kroot: str) -> None:
             count=1,
         )
         assert n == 1, "Anchor default_compressor not found in drivers/block/zram/zram_drv.c"
+        if "/* COS17_ZRAM_GUARD */" not in out:
+            target = "strcpy(zram->compressor, compressor);"
+            assert target in out, "Anchor strcpy(zram->compressor, compressor) not found"
+            guard = (
+                "/* COS17_ZRAM_GUARD: keep zstd during early boot (90s); allow manual runtime change */\n"
+                '\tif (strcmp(compressor, "zstd") && time_before(jiffies, INITIAL_JIFFIES + 90 * HZ))\n'
+                '\t\tstrlcpy(compressor, "zstd", sizeof(compressor));\n'
+                "\tstrcpy(zram->compressor, compressor);"
+            )
+            out = out.replace(target, guard, 1)
         return out
 
-    patch_file(os.path.join(kroot, "drivers/block/zram/zram_drv.c"), "ZRAM default compressor -> zstd", _zram)
+    patch_file(os.path.join(kroot, "drivers/block/zram/zram_drv.c"), "ZRAM default zstd + 90s boot-guard", _zram)
 
     # 2. page_cluster = 0 in mm/swap.c (no wasteful sequential ZRAM readahead)
     def _swap(txt: str) -> str:
@@ -159,7 +170,7 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
         "COMPAT", "COMPAT_VDSO", "DM_USER", "BOOT_CONFIG", "LIBXBC",
         "BPF", "BPF_SYSCALL", "BPF_JIT", "BPF_JIT_ALWAYS_ON",
         "SECURITY_SELINUX", "SECURITY_SELINUX_DEVELOP",
-        "ZRAM", "CRYPTO_ZSTD", "CRYPTO_LZ4", "PSI",
+        "ZRAM", "CRYPTO_ZSTD", "CRYPTO_LZ4", "PSI", "FREEZER", "CGROUP_FREEZER",
         "LTO", "LTO_CLANG", "THINLTO", "LLVM_POLLY",
         "SCHED_WALT", "HZ_250", "WQ_POWER_EFFICIENT_DEFAULT", "SUSPEND_SKIP_SYNC",
         "BLK_CGROUP_IOCOST", "BLK_CGROUP_IOPRIO",
@@ -173,10 +184,12 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
         sc("--set-str", "DEFAULT_TCP_CONG", "bbr2")
     sc("--set-str", "CMDLINE", "quiet")
 
-    # MGLRU + MEMCG
+    # MGLRU + MEMCG + Re:Kernel
     if args.ram_vm_tuning:
         for opt in ("LRU_GEN", "LRU_GEN_ENABLED", "MEMCG", "MEMCG_SWAP", "MEMCG_SWAP_ENABLED"):
             sc("--enable", opt)
+        if os.path.exists(os.path.join(kroot, "drivers/net/rekernel/Kconfig")):
+            sc("--enable", "REKERNEL")
         sc("--disable", "LRU_GEN_STATS")
         sc("--disable", "SLUB_MEMCG_SYSFS_ON")
 
@@ -204,9 +217,10 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
     if args.enable_fgetpriority:
         sc("--enable", "FGETPRIORITY")
 
-    # Strip debug / profiler overhead on release build
+    # Strip debug / profiler overhead + hide /proc/config.gz for banking stealth
     if args.strip_debug:
         for opt in (
+            "IKCONFIG_PROC",
             "DEBUG_KERNEL", "DEBUG_FS", "DEBUG_BUGVERBOSE", "DEBUG_STACK_USAGE",
             "DEBUG_MISC", "IKHEADERS", "PAGE_OWNER", "PAGE_EXTENSION", "STACKDEPOT",
             "BLK_DEBUG_FS", "BT_DEBUGFS", "CMA_DEBUGFS", "REGMAP_ALLOW_WRITE_DEBUGFS",
@@ -218,6 +232,24 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
             "STACKPROTECTOR", "STACKPROTECTOR_STRONG", "EROFS_FS_DEBUG", "F2FS_CHECK_FS",
         ):
             sc("--disable", opt)
+
+    # Baseband Guard (protects critical baseband/persist partitions from illegal writes)
+    if args.enable_bbg:
+        sc("--enable", "BBG")
+        sc("--disable", "BBG_BLOCK_BOOT")
+        lsm_hdr = os.path.join(kroot, "include/linux/lsm_hooks.h")
+        if os.path.exists(lsm_hdr) and "DEFINE_LSM" in open(lsm_hdr, "r", encoding="utf-8", errors="ignore").read():
+            txt = open(defcfg, "r", encoding="utf-8").read()
+            m_lsm = re.search(r'^CONFIG_LSM="([^"]*)"', txt, re.M)
+            if m_lsm:
+                if "baseband_guard" not in m_lsm.group(1):
+                    sc("--set-str", "LSM", m_lsm.group(1) + ",baseband_guard")
+            else:
+                sec_kcfg = open(os.path.join(kroot, "security/Kconfig"), "r", encoding="utf-8", errors="ignore").read()
+                base_lsm = "lockdown,yama,loadpin,safesetid,integrity,selinux,smack,tomoyo,apparmor"
+                if "bpf" in sec_kcfg:
+                    base_lsm += ",bpf"
+                sc("--set-str", "LSM", base_lsm + ",baseband_guard")
 
     print(f"[OK] Updated defconfig: {defcfg}")
 
@@ -232,6 +264,7 @@ def main():
     ap.add_argument("--enable-ksu-susfs", action="store_true")
     ap.add_argument("--enable-nomount", action="store_true")
     ap.add_argument("--enable-fgetpriority", action="store_true")
+    ap.add_argument("--enable-bbg", action="store_true")
     ap.add_argument("--strip-debug", action="store_true")
     args = ap.parse_args()
 
