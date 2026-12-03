@@ -1,6 +1,6 @@
 # ColorOS 17 Kernel CI for Xiaomi 12 Lite (taoyao)
 
-[![Build Kernel](https://github.com/adriansyahmustafa-jpg/taoyao-coloros17-kernel-ci/actions/workflows/build-taoyao-cos17-kernel.yml/badge.svg)](https://github.com/adriansyahmustafa-jpg/taoyao-coloros17-kernel-ci/actions/workflows/build-taoyao-cos17-kernel.yml)
+[![Build Kernel](https://github.com/adrnsyhmstfa/taoyao-coloros17-kernel-ci/actions/workflows/build-taoyao-cos17-kernel.yml/badge.svg)](https://github.com/adrnsyhmstfa/taoyao-coloros17-kernel-ci/actions/workflows/build-taoyao-cos17-kernel.yml)
 
 The Xiaomi 12 Lite 5G (codenamed _"taoyao"_) is a mid-range smartphone from Xiaomi. It was released in July 2022.
 
