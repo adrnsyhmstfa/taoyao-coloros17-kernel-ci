@@ -99,37 +99,25 @@ jobs:
           set -euo pipefail
           cd kernel
 
-          echo "=== [1/4] Cloning KernelSU-Next (legacy) ==="
-          git clone --depth=1 -b legacy https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU-Next
+          echo "=== [1/3] Fetching 5.4-ready KernelSU-Next (v3.4.0-legacy + SuSFS v2.4.0) ==="
+          git clone --depth=1 --filter=blob:none --sparse \
+            https://github.com/rizalefendii/Damselette_Kernel_B2Q.git /tmp/ksun_src
+          (cd /tmp/ksun_src && git sparse-checkout set KernelSU-Next)
+          cp -a /tmp/ksun_src/KernelSU-Next ./KernelSU-Next
+          rm -rf /tmp/ksun_src
           ln -sfn "../KernelSU-Next/kernel" drivers/kernelsu
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
             sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
           grep -q 'CONFIG_KSU' drivers/Makefile || \
             echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
 
-          echo "=== [2/4] Applying SuSFS v2.4.0 to KernelSU-Next ==="
-          curl -fSL "https://gitlab.com/simonpunk/susfs4ksu/-/raw/gki-android12-5.10/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" \
-            -o /tmp/10_enable_susfs_for_ksu.patch
-          (cd KernelSU-Next && patch -p1 --forward < /tmp/10_enable_susfs_for_ksu.patch || true)
-
-          git clone --depth=1 https://github.com/WildKernels/kernel_patches.git /tmp/wild_patches
-          if [ -d /tmp/wild_patches/next/susfs_fix_patches/v2.4.0 ]; then
-            for p in /tmp/wild_patches/next/susfs_fix_patches/v2.4.0/fix_*.patch; do
-              [ -f "$p" ] || continue
-              base="$(basename "$p")"
-              [[ "$base" == fix_50_add_susfs* ]] && continue
-              echo "  Applying WildKernels fix: $base"
-              (cd KernelSU-Next && patch -p1 --forward < "$p" || true)
-            done
-          fi
-
-          echo "=== [3/4] Applying SuSFS v2.4.0 kernel patch for Linux 5.4 ==="
+          echo "=== [2/3] Applying SuSFS v2.4.0 kernel patch for Linux 5.4 ==="
           git clone --depth=1 -b mainline https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git /tmp/nongki
           cp /tmp/nongki/Patches/Patch/susfs_patch_to_5.4.patch ./
           patch -p1 --forward < susfs_patch_to_5.4.patch || true
           rm -f susfs_patch_to_5.4.patch
 
-          echo "=== [4/4] Applying SuSFS inline manual hook patches ==="
+          echo "=== [3/3] Applying SuSFS inline manual hook patches ==="
           if [ -f /tmp/nongki/Patches/susfs_inline_hook_patches.sh ]; then
             bash /tmp/nongki/Patches/susfs_inline_hook_patches.sh || true
           fi
@@ -152,7 +140,6 @@ jobs:
           curl -fSL "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/master/kernel/setup.sh" \
             -o /tmp/nomount_setup.sh
           bash /tmp/nomount_setup.sh master
-          # Guard: ensure fs/Makefile & fs/Kconfig actually reference nomount
           grep -q 'CONFIG_NOMOUNT' fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
           grep -q 'fs/nomount/Kconfig' fs/Kconfig || sed -i '/^endmenu/i source "fs/nomount/Kconfig"' fs/Kconfig
           test -L fs/nomount || test -d fs/nomount
@@ -174,17 +161,47 @@ jobs:
             sed -i '/^endmenu/i source "drivers/fgetpriority/Kconfig"' drivers/Kconfig
           echo "[OK] fgetpriority integrated cleanly."
 
+      - name: Integrate Baseband Guard (partition write protection)
+        if: ${{ inputs.strip_debug }}
+        run: |
+          set -euo pipefail
+          cd kernel
+          curl -fSL "https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh" -o /tmp/bbg_setup.sh
+          bash /tmp/bbg_setup.sh
+          echo "[OK] Baseband Guard integrated cleanly."
+
+      - name: Integrate Re:Kernel (binder freezer helper)
+        if: ${{ inputs.ram_vm_tuning }}
+        run: |
+          set -euo pipefail
+          cd kernel
+          if grep -q "cgroup_task_frozen" kernel/cgroup/cgroup.c 2>/dev/null; then
+            if [ ! -d /tmp/nongki ]; then
+              git clone --depth=1 -b mainline https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git /tmp/nongki
+            fi
+            cp /tmp/nongki/Patches/Rekernel/rekernel_patches.sh ./
+            bash rekernel_patches.sh
+            cp /tmp/nongki/Patches/Rekernel/rekernel_extra.patch ./
+            patch -p1 --forward < rekernel_extra.patch || true
+            rm -f rekernel_patches.sh rekernel_extra.patch
+            find . -name '*.rej' -o -name '*.orig' -delete
+            echo "[OK] Re:Kernel integrated cleanly."
+          else
+            echo "[WARN] cgroup_task_frozen not found; skipping Re:Kernel."
+          fi
+
       - name: Apply ColorOS 17 native source patches & release defconfig
         run: |
           python3 scripts/apply_cos17_patches.py \
             --kernel-root kernel \
             --defconfig taoyao_defconfig \
-            --localversion "${{ inputs.localversion }}" \
+            --localversion="${{ inputs.localversion }}" \
             ${{ inputs.coloros17_mode && '--coloros17-mode' || '' }} \
             ${{ inputs.ram_vm_tuning && '--ram-vm-tuning' || '' }} \
             ${{ inputs.enable_ksu_susfs && '--enable-ksu-susfs' || '' }} \
             ${{ inputs.enable_nomount && '--enable-nomount' || '' }} \
             ${{ inputs.enable_fgetpriority && '--enable-fgetpriority' || '' }} \
+            ${{ inputs.strip_debug && '--enable-bbg' || '' }} \
             ${{ inputs.strip_debug && '--strip-debug' || '' }}
 
       - name: Configure & Verify out/.config
@@ -210,9 +227,11 @@ jobs:
           make "${MAKE_ARGS[@]}" taoyao_defconfig
 
           echo "=== Key Config Verification ==="
-          grep -E '^(CONFIG_KSU|CONFIG_KSU_MANUAL_HOOK|CONFIG_KSU_SUSFS|CONFIG_NOMOUNT|CONFIG_FGETPRIORITY|CONFIG_LRU_GEN|CONFIG_MEMCG|CONFIG_EROFS_FS|CONFIG_DM_USER|CONFIG_BOOT_CONFIG|CONFIG_DEFAULT_TCP_CONG|CONFIG_DEBUG_KERNEL|CONFIG_DEBUG_FS|CONFIG_IKHEADERS|CONFIG_PAGE_OWNER|CONFIG_UPROBES)' out/.config || true
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_MANUAL_HOOK|CONFIG_KSU_SUSFS|CONFIG_NOMOUNT|CONFIG_FGETPRIORITY|CONFIG_BBG|CONFIG_REKERNEL|CONFIG_PSI|CONFIG_CGROUP_FREEZER|CONFIG_IKCONFIG_PROC|CONFIG_LRU_GEN|CONFIG_MEMCG|CONFIG_EROFS_FS|CONFIG_DM_USER|CONFIG_BOOT_CONFIG|CONFIG_DEFAULT_TCP_CONG|CONFIG_DEBUG_KERNEL|CONFIG_DEBUG_FS|CONFIG_IKHEADERS|CONFIG_PAGE_OWNER|CONFIG_UPROBES)' out/.config || true
 
           grep -q '^CONFIG_EROFS_FS=y$' out/.config
+          grep -q '^CONFIG_PSI=y$' out/.config
+          grep -q '^CONFIG_CGROUP_FREEZER=y$' out/.config
           if grep -q '^config DM_USER' drivers/md/Kconfig; then
             grep -q '^CONFIG_DM_USER=y$' out/.config
           fi
@@ -227,7 +246,12 @@ jobs:
           if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
             grep -q '^CONFIG_FGETPRIORITY=y$' out/.config
           fi
+          if [ "${{ inputs.ram_vm_tuning }}" = "true" ] && [ -f drivers/net/rekernel/Kconfig ]; then
+            grep -q '^CONFIG_REKERNEL=y$' out/.config
+          fi
           if [ "${{ inputs.strip_debug }}" = "true" ]; then
+            grep -q '^CONFIG_BBG=y$' out/.config
+            ! grep -q '^CONFIG_IKCONFIG_PROC=y$' out/.config
             ! grep -q '^CONFIG_DEBUG_KERNEL=y$' out/.config
             ! grep -q '^CONFIG_DEBUG_FS=y$' out/.config
             ! grep -q '^CONFIG_IKHEADERS=y$' out/.config
