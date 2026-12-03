@@ -1,4 +1,3 @@
-
 #!/usr/bin/env python3
 """
 Native source patcher for Xiaomi 12 Lite (taoyao, SM7325) Linux 5.4 kernel
@@ -254,6 +253,215 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
     print(f"[OK] Updated defconfig: {defcfg}")
 
 
+def patch_ksu_next_manual_hooks(kroot: str) -> None:
+    """Apply exact KernelSU-Next v3.4.0-legacy manual hooks + Linux 5.4 path_umount backport."""
+    # 1. fs/internal.h: declare path_umount
+    def _internal_h(txt: str) -> str:
+        if "path_umount(" in txt:
+            return txt
+        target = "extern void __init mnt_init(void);"
+        assert target in txt, "Anchor mnt_init not found in fs/internal.h"
+        return txt.replace(target, target + "\nextern int path_umount(struct path *path, int flags);", 1)
+
+    patch_file(os.path.join(kroot, "fs/internal.h"), "declare path_umount", _internal_h)
+
+    # 2. fs/namespace.c: backport can_umount + path_umount for Linux 5.4
+    def _namespace(txt: str) -> str:
+        if "int path_umount(" in txt:
+            return txt
+        target = "static bool is_mnt_ns_file(struct dentry *dentry)"
+        assert target in txt, "Anchor is_mnt_ns_file not found in fs/namespace.c"
+        backport = """static int can_umount(const struct path *path, int flags)
+{
+\tstruct mount *mnt = real_mount(path->mnt);
+
+\tif (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))
+\t\treturn -EINVAL;
+\tif (!may_mount())
+\t\treturn -EPERM;
+\tif (path->dentry != path->mnt->mnt_root)
+\t\treturn -EINVAL;
+\tif (!check_mnt(mnt))
+\t\treturn -EINVAL;
+\tif (mnt->mnt.mnt_flags & MNT_LOCKED)
+\t\treturn -EINVAL;
+\tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
+\t\treturn -EPERM;
+\treturn 0;
+}
+
+int path_umount(struct path *path, int flags)
+{
+\tstruct mount *mnt = real_mount(path->mnt);
+\tint ret;
+
+\tret = can_umount(path, flags);
+\tif (!ret)
+\t\tret = do_umount(mnt, flags);
+\tdput(path->dentry);
+\tmntput_no_expire(mnt);
+\treturn ret;
+}
+
+"""
+        return txt.replace(target, backport + target, 1)
+
+    patch_file(os.path.join(kroot, "fs/namespace.c"), "backport path_umount", _namespace)
+
+    # 3. drivers/input/input.c: ksu_handle_input_handle_event
+    def _input(txt: str) -> str:
+        if "ksu_handle_input_handle_event" in txt:
+            return txt
+        sig = "void input_event(struct input_dev *dev,"
+        body = "if (is_event_supported(type, dev->evbit, EV_MAX)) {"
+        assert sig in txt and body in txt, "Anchor missing in drivers/input/input.c"
+        ext = (
+            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
+            "extern bool ksu_input_hook __read_mostly;\n"
+            "extern int ksu_handle_input_handle_event(unsigned int *type,\n"
+            "\t\t\t\t\t unsigned int *code, int *value);\n"
+            "#endif\n\n"
+        )
+        call = (
+            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
+            "\tif (unlikely(ksu_input_hook))\n"
+            "\t\tksu_handle_input_handle_event(&type, &code, &value);\n"
+            "#endif\n\n\t"
+        )
+        txt = txt.replace(sig, ext + sig, 1)
+        return txt.replace(body, call + body, 1)
+
+    patch_file(os.path.join(kroot, "drivers/input/input.c"), "KSU-Next input hook", _input)
+
+    # 4. fs/exec.c: ksu_handle_execveat_ksud + ksu_handle_execveat_sucompat
+    def _exec(txt: str) -> str:
+        if "ksu_handle_execveat_sucompat" in txt:
+            return txt
+        sig = "static int __do_execve_file(int fd, struct filename *filename,"
+        body = "if (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);"
+        assert sig in txt and body in txt, "Anchor missing in fs/exec.c"
+        ext = (
+            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
+            "extern bool ksu_execveat_hook __read_mostly;\n"
+            "extern int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr,\n"
+            "\t\t\t\t    struct user_arg_ptr *argv,\n"
+            "\t\t\t\t    struct user_arg_ptr *envp, int *flags);\n"
+            "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,\n"
+            "\t\t\t\t\tvoid *__never_use_argv,\n"
+            "\t\t\t\t\tvoid *__never_use_envp,\n"
+            "\t\t\t\t\tint *__never_use_flags);\n"
+            "#endif\n\n"
+        )
+        call = (
+            "\n\n#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
+            "\tif (filename) {\n"
+            "\t\tif (unlikely(ksu_execveat_hook))\n"
+            "\t\t\tksu_handle_execveat_ksud(&fd, &filename, &argv, &envp, &flags);\n"
+            "\t\tksu_handle_execveat_sucompat(&fd, &filename, NULL, NULL, &flags);\n"
+            "\t}\n"
+            "#endif"
+        )
+        txt = txt.replace(sig, ext + sig, 1)
+        return txt.replace(body, body + call, 1)
+
+    patch_file(os.path.join(kroot, "fs/exec.c"), "KSU-Next execveat hooks", _exec)
+
+    # 5. fs/open.c: ksu_handle_faccessat
+    def _open(txt: str) -> str:
+        if "ksu_handle_faccessat" in txt:
+            return txt
+        sig = "long do_faccessat(int dfd, const char __user *filename, int mode)"
+        body = "if (mode & ~S_IRWXO)"
+        assert sig in txt and body in txt, "Anchor missing in fs/open.c"
+        ext = (
+            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
+            "__attribute__((hot))\n"
+            "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,\n"
+            "\t\t\t\tint *mode, int *flags);\n"
+            "#endif\n\n"
+        )
+        call = (
+            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
+            "\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n"
+            "#endif\n\n\t"
+        )
+        txt = txt.replace(sig, ext + sig, 1)
+        return txt.replace(body, call + body, 1)
+
+    patch_file(os.path.join(kroot, "fs/open.c"), "KSU-Next faccessat hook", _open)
+
+    # 6. fs/read_write.c: ksu_handle_vfs_read
+    def _rw(txt: str) -> str:
+        if "ksu_handle_vfs_read" in txt:
+            return txt
+        sig = "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)"
+        body = sig + "\n{\n\tssize_t ret;"
+        assert body in txt, "Anchor missing in fs/read_write.c"
+        ext = (
+            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
+            "extern bool ksu_init_rc_hook __read_mostly;\n"
+            "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,\n"
+            "\t\t\t       size_t *count_ptr, loff_t **pos);\n"
+            "#endif\n\n"
+        )
+        call = (
+            "\n\n#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
+            "\tif (unlikely(ksu_init_rc_hook))\n"
+            "\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n"
+            "#endif"
+        )
+        return txt.replace(body, ext + body + call, 1)
+
+    patch_file(os.path.join(kroot, "fs/read_write.c"), "KSU-Next vfs_read hook", _rw)
+
+    # 7. fs/stat.c: ksu_handle_stat
+    def _stat(txt: str) -> str:
+        if "ksu_handle_stat" in txt:
+            return txt
+        sig = "int vfs_statx(int dfd, const char __user *filename, int flags,"
+        body = "if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |"
+        assert sig in txt and body in txt, "Anchor missing in fs/stat.c"
+        ext = (
+            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
+            "__attribute__((hot))\n"
+            "extern int ksu_handle_stat(int *dfd, const char __user **filename_user,\n"
+            "\t\t\t   int *flags);\n"
+            "#endif\n\n"
+        )
+        call = (
+            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
+            "\tksu_handle_stat(&dfd, &filename, &flags);\n"
+            "#endif\n\n\t"
+        )
+        txt = txt.replace(sig, ext + sig, 1)
+        return txt.replace(body, call + body, 1)
+
+    patch_file(os.path.join(kroot, "fs/stat.c"), "KSU-Next vfs_statx hook", _stat)
+
+    # 8. kernel/reboot.c: ksu_handle_sys_reboot
+    def _reboot(txt: str) -> str:
+        if "ksu_handle_sys_reboot" in txt:
+            return txt
+        sig = "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,"
+        body = "if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))"
+        assert sig in txt and body in txt, "Anchor missing in kernel/reboot.c"
+        ext = (
+            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
+            "extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,\n"
+            "\t\t\t\t void __user **arg);\n"
+            "#endif\n\n"
+        )
+        call = (
+            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
+            "\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
+            "#endif\n\n\t"
+        )
+        txt = txt.replace(sig, ext + sig, 1)
+        return txt.replace(body, call + body, 1)
+
+    patch_file(os.path.join(kroot, "kernel/reboot.c"), "KSU-Next sys_reboot hook", _reboot)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kernel-root", required=True)
@@ -268,6 +476,8 @@ def main():
     ap.add_argument("--strip-debug", action="store_true")
     args = ap.parse_args()
 
+    if args.enable_ksu_susfs:
+        patch_ksu_next_manual_hooks(args.kernel_root)
     if args.coloros17_mode:
         patch_uts_510(args.kernel_root, args.localversion)
         patch_coloros17_selinux_gate(args.kernel_root)
