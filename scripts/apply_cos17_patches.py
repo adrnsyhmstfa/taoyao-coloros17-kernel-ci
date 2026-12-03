@@ -167,6 +167,7 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
         "F2FS_FS", "F2FS_FS_XATTR", "F2FS_FS_POSIX_ACL", "F2FS_FS_SECURITY",
         "OVERLAY_FS", "OVERLAY_FS_REDIRECT_ALWAYS_FOLLOW",
         "COMPAT", "COMPAT_VDSO", "DM_USER", "BOOT_CONFIG", "LIBXBC",
+        "IKCONFIG", "IKCONFIG_PROC",
         "BPF", "BPF_SYSCALL", "BPF_JIT", "BPF_JIT_ALWAYS_ON",
         "SECURITY_SELINUX", "SECURITY_SELINUX_DEVELOP",
         "ZRAM", "CRYPTO_ZSTD", "CRYPTO_LZ4", "PSI", "FREEZER", "CGROUP_FREEZER",
@@ -216,10 +217,10 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
     if args.enable_fgetpriority:
         sc("--enable", "FGETPRIORITY")
 
-    # Strip debug / profiler overhead + hide /proc/config.gz for banking stealth
+    # Strip debug / profiler overhead (keep IKCONFIG_PROC=y for Android 17 system_server;
+    # app-level stealth is enforced in kernel/configs.c via uid >= 10000 gate)
     if args.strip_debug:
         for opt in (
-            "IKCONFIG_PROC",
             "DEBUG_KERNEL", "DEBUG_FS", "DEBUG_BUGVERBOSE", "DEBUG_STACK_USAGE",
             "DEBUG_MISC", "IKHEADERS", "PAGE_OWNER", "PAGE_EXTENSION", "STACKDEPOT",
             "BLK_DEBUG_FS", "BT_DEBUGFS", "CMA_DEBUGFS", "REGMAP_ALLOW_WRITE_DEBUGFS",
@@ -462,6 +463,26 @@ int path_umount(struct path *path, int flags)
     patch_file(os.path.join(kroot, "kernel/reboot.c"), "KSU-Next sys_reboot hook", _reboot)
 
 
+def patch_ikconfig_app_stealth(kroot: str) -> None:
+    """Keep /proc/config.gz working for Android system_server (uid < 10000) while blocking user/banking apps (uid >= 10000)."""
+    def _configs(txt: str) -> str:
+        if "/* COS17_STEALTH_IKCONFIG */" in txt:
+            return txt
+        inc_anchor = "#include <linux/uaccess.h>"
+        fn_anchor = "return simple_read_from_buffer(buf, len, offset,"
+        assert inc_anchor in txt and fn_anchor in txt, "Anchors missing in kernel/configs.c"
+        if "#include <linux/cred.h>" not in txt:
+            txt = txt.replace(inc_anchor, inc_anchor + "\n#include <linux/cred.h>", 1)
+        gate = (
+            "/* COS17_STEALTH_IKCONFIG */\n"
+            "\tif (current_uid().val >= 10000)\n"
+            "\t\treturn -EACCES;\n\n\t"
+        )
+        return txt.replace(fn_anchor, gate + fn_anchor, 1)
+
+    patch_file(os.path.join(kroot, "kernel/configs.c"), "ikconfig app-UID stealth gate", _configs)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kernel-root", required=True)
@@ -483,6 +504,8 @@ def main():
         patch_coloros17_selinux_gate(args.kernel_root)
     if args.ram_vm_tuning:
         patch_ram_vm_zram(args.kernel_root)
+    if args.strip_debug:
+        patch_ikconfig_app_stealth(args.kernel_root)
     apply_defconfig_tweaks(args.kernel_root, args)
 
 
