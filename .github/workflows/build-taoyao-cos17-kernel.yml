@@ -8,18 +8,18 @@ on:
         required: true
         default: "taoyao-labs/kernel_xiaomi_taoyao"
       kernel_branch:
-        description: "Kernel branch (arunika = 5.4.305 latest; lineage-24.0 = 5.4.302 w/ MGLRU+BBR2)"
+        description: "Kernel branch (lineage-24.0 = 5.4.302 w/ MGLRU+BBR2; arunika = 5.4.305 latest)"
         type: choice
-        default: "arunika"
+        default: "lineage-24.0"
         options:
-          - "arunika"
           - "lineage-24.0"
+          - "arunika"
       localversion:
         description: "Kernel LOCALVERSION suffix"
         required: true
         default: "-Arunika-COS17"
       enable_ksu_susfs:
-        description: "Integrate KernelSU-Next (legacy, manual hook) + SuSFS v2.4.0"
+        description: "Integrate BakaSU (main, UAPI 6, inline hook) + SuSFS v2.4.0"
         type: boolean
         default: true
       enable_nomount:
@@ -52,7 +52,7 @@ permissions:
 
 jobs:
   build:
-    name: Build taoyao 5.4 Kernel (KSU-Next + SuSFS 2.4.0 + NoMount + fgetpriority)
+    name: Build taoyao 5.4 Kernel (BakaSU + SuSFS 2.4.0 + NoMount + fgetpriority)
     runs-on: ubuntu-24.04
 
     steps:
@@ -100,39 +100,53 @@ jobs:
           cd kernel
           git log -n 3 --oneline
 
-      - name: Integrate KernelSU-Next (legacy) + SuSFS v2.4.0 (Linux 5.4)
+      - name: Integrate BakaSU (main, UAPI 6) + SuSFS v2.4.0 Inline Hook (Linux 5.4)
         if: ${{ inputs.enable_ksu_susfs }}
         run: |
           set -euo pipefail
           cd kernel
 
-          echo "=== [1/2] Fetching 5.4-ready KernelSU-Next (v3.4.0-legacy + SuSFS v2.4.0) ==="
-          git clone --depth=1 --filter=blob:none --sparse \
-            https://github.com/rizalefendii/Damselette_Kernel_B2Q.git /tmp/ksun_src
-          (cd /tmp/ksun_src && git sparse-checkout set KernelSU-Next)
-          cp -a /tmp/ksun_src/KernelSU-Next ./KernelSU-Next
-          rm -rf /tmp/ksun_src
-          ln -sfn "../KernelSU-Next/kernel" drivers/kernelsu
+          echo "=== [1/3] Cloning BakaSU (main, UAPI 6) ==="
+          # Full clone keeping .git is required by BakaSU Kbuild (LOCAL_GIT_EXISTS + rev-list --count)
+          git clone -b main https://github.com/Baka-SU/BakaSU.git ./KernelSU
+          BAKASU_SHA=$(git -C KernelSU rev-parse --short=8 HEAD)
+          BAKASU_CNT=$(git -C KernelSU rev-list --count HEAD)
+          echo "[INFO] BakaSU main @ ${BAKASU_SHA}, version code will be $((30000 + BAKASU_CNT + 700))"
+          grep -q 'KERNEL_SU_UAPI_VERSION = 6' KernelSU/uapi/supercall.h
+          ln -sfn "../KernelSU/kernel" drivers/kernelsu
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
             sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
           grep -q 'CONFIG_KSU' drivers/Makefile || \
             echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
 
-          echo "=== [2/2] Applying SuSFS v2.4.0 kernel patch for Linux 5.4 ==="
+          echo "=== [2/3] Applying SuSFS v2.4.0 kernel patch for Linux 5.4 ==="
           git clone --depth=1 -b mainline https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git /tmp/nongki
           cp /tmp/nongki/Patches/Patch/susfs_patch_to_5.4.patch ./
           patch -p1 --forward < susfs_patch_to_5.4.patch || true
           rm -f susfs_patch_to_5.4.patch
-
-          # Verify SuSFS v2.4.0 header landed
           grep -q 'SUSFS_VERSION "v2.4.0"' include/linux/susfs.h
           REJ_CNT=$(find . -name '*.rej' | wc -l)
-          echo "[INFO] SuSFS v2.4.0 integrated (remaining .rej files: $REJ_CNT)"
+          echo "[INFO] SuSFS v2.4.0 applied (remaining .rej files: $REJ_CNT)"
           if [ "$REJ_CNT" -gt 0 ]; then
-            echo "[WARN] Inspecting .rej files:"
             find . -name '*.rej' -print -exec head -n 40 {} \;
             find . -name '*.rej' -o -name '*.orig' -delete
           fi
+
+          echo "=== [3/3] Applying SuSFS inline hook patches for BakaSU ==="
+          cp /tmp/nongki/Patches/susfs_inline_hook_patches.sh ./
+          bash susfs_inline_hook_patches.sh
+          rm -f susfs_inline_hook_patches.sh
+
+          # Fail-fast verification matching BakaSU kernel/tools/inline_hook_check.mk
+          grep -q 'ksu_handle_setresuid' kernel/sys.c
+          grep -q 'ksu_handle_execveat' fs/exec.c
+          grep -q 'ksu_handle_faccessat' fs/open.c
+          grep -q 'ksu_handle_sys_read' fs/read_write.c
+          grep -q 'ksu_handle_stat' fs/stat.c
+          grep -q 'ksu_handle_vfs_fstat' fs/stat.c
+          grep -q 'ksu_handle_sys_reboot' kernel/reboot.c
+          grep -q 'ksu_handle_input_handle_event' drivers/input/input.c
+          echo "[OK] Verified all 8 BakaSU SuSFS inline hooks landed cleanly."
 
       - name: Integrate NoMount (built-in VFS redirect)
         if: ${{ inputs.enable_nomount }}
@@ -229,7 +243,7 @@ jobs:
           make "${MAKE_ARGS[@]}" taoyao_defconfig
 
           echo "=== Key Config Verification ==="
-          grep -E '^(CONFIG_KSU|CONFIG_KSU_MANUAL_HOOK|CONFIG_KSU_SUSFS|CONFIG_NOMOUNT|CONFIG_FGETPRIORITY|CONFIG_BBG|CONFIG_REKERNEL|CONFIG_PSI|CONFIG_CGROUP_FREEZER|CONFIG_IKCONFIG_PROC|CONFIG_LRU_GEN|CONFIG_MEMCG|CONFIG_EROFS_FS|CONFIG_DM_USER|CONFIG_BOOT_CONFIG|CONFIG_DEFAULT_TCP_CONG|CONFIG_DEBUG_KERNEL|CONFIG_DEBUG_FS|CONFIG_IKHEADERS|CONFIG_PAGE_OWNER|CONFIG_UPROBES)' out/.config || true
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_KSU_MULTI_MANAGER_SUPPORT|CONFIG_KPROBES|CONFIG_KRETPROBES|CONFIG_KALLSYMS_ALL|CONFIG_NOMOUNT|CONFIG_FGETPRIORITY|CONFIG_BBG|CONFIG_REKERNEL|CONFIG_PSI|CONFIG_CGROUP_FREEZER|CONFIG_IKCONFIG_PROC|CONFIG_LRU_GEN|CONFIG_MEMCG|CONFIG_EROFS_FS|CONFIG_DM_USER|CONFIG_BOOT_CONFIG|CONFIG_DEFAULT_TCP_CONG|CONFIG_DEBUG_KERNEL|CONFIG_DEBUG_FS|CONFIG_IKHEADERS|CONFIG_PAGE_OWNER|CONFIG_UPROBES)' out/.config || true
 
           grep -q '^CONFIG_EROFS_FS=y$' out/.config
           grep -q '^CONFIG_PSI=y$' out/.config
@@ -239,8 +253,11 @@ jobs:
           fi
           if [ "${{ inputs.enable_ksu_susfs }}" = "true" ]; then
             grep -q '^CONFIG_KSU=y$' out/.config
-            grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
             grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+            grep -q '^CONFIG_KSU_MULTI_MANAGER_SUPPORT=y$' out/.config
+            ! grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y$' out/.config
+            ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
+            ! grep -q '^CONFIG_KPROBES=y$' out/.config
           fi
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
             grep -q '^CONFIG_NOMOUNT=y$' out/.config
@@ -302,7 +319,7 @@ jobs:
             grep -qw 'kernelsu_init' "$MAP"
             grep -qw 'susfs_init' "$MAP"
             strings "$IMG" | grep -q 'v2.4.0'
-            echo "[OK] Verified KernelSU-Next + SuSFS v2.4.0 symbols"
+            echo "[OK] Verified BakaSU (UAPI 6) + SuSFS v2.4.0 symbols"
           fi
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
             grep -qi 'nomount' "$MAP"
@@ -318,7 +335,7 @@ jobs:
           set -euo pipefail
           DATE_TAG="$(date -u +%Y%m%d-%H%M)"
           MODE_TAG="${{ inputs.coloros17_mode == true && 'COS17_BootOnly' || 'AOSP_Full' }}"
-          ZIP_NAME="taoyao${{ inputs.localversion }}_${MODE_TAG}_KSUN_SuSFS240_NoMount_fgetpriority_${DATE_TAG}.zip"
+          ZIP_NAME="taoyao${{ inputs.localversion }}_${MODE_TAG}_BakaSU_SuSFS240_NoMount_fgetpriority_${DATE_TAG}.zip"
           mkdir -p dist
 
           DTB_OUT="kernel/out/arch/arm64/boot/dtb"
@@ -332,7 +349,7 @@ jobs:
           scripts/pack_ak3.sh \
             "kernel/out/arch/arm64/boot/Image" \
             "$PWD/dist/$ZIP_NAME" \
-            "taoyao${{ inputs.localversion }} (SuSFS v2.4.0 + NoMount + fgetpriority)" \
+            "taoyao${{ inputs.localversion }} (BakaSU + SuSFS v2.4.0 + NoMount + fgetpriority)" \
             "$FULL_MODE" \
             "$DTB_OUT" \
             "$DTBO_OUT"
@@ -365,7 +382,7 @@ jobs:
             Automated build for **Xiaomi 12 Lite (`taoyao`, SM7325)**
             - Base: `${{ inputs.kernel_repo }}@${{ inputs.kernel_branch }}`
             - ColorOS 17 mode (5.10 UTS + SELinux Enforcing gate + Boot-Only AK3): `${{ inputs.coloros17_mode }}`
-            - KernelSU-Next + SuSFS v2.4.0: `${{ inputs.enable_ksu_susfs }}`
+            - BakaSU (main, UAPI 6, inline hook) + SuSFS v2.4.0: `${{ inputs.enable_ksu_susfs }}`
             - NoMount: `${{ inputs.enable_nomount }}`
             - fgetpriority: `${{ inputs.enable_fgetpriority }}`
             - MGLRU + MEMCG + ZRAM zstd + VM tuning: `${{ inputs.ram_vm_tuning }}`
