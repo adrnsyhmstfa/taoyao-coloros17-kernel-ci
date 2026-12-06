@@ -6,7 +6,7 @@ on:
       kernel_repo:
         description: "Upstream kernel GitHub repo (owner/repo)"
         required: true
-        default: "taoyao-labs/kernel_xiaomi_taoyao"
+        default: "adrnsyhmstfa/kernel_xiaomi_taoyao"
       kernel_branch:
         description: "Kernel branch (lineage-24.0, lineage-24.0-arunika for fork, or arunika 5.4.305)"
         type: choice
