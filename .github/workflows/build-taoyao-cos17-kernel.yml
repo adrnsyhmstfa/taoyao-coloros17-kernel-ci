@@ -8,11 +8,12 @@ on:
         required: true
         default: "taoyao-labs/kernel_xiaomi_taoyao"
       kernel_branch:
-        description: "Kernel branch (lineage-24.0 = 5.4.302 w/ MGLRU+BBR2; arunika = 5.4.305 latest)"
+        description: "Kernel branch (lineage-24.0, lineage-24.0-arunika for fork, or arunika 5.4.305)"
         type: choice
         default: "lineage-24.0"
         options:
           - "lineage-24.0"
+          - "lineage-24.0-arunika"
           - "arunika"
       localversion:
         description: "Kernel LOCALVERSION suffix"
@@ -281,8 +282,8 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$RUNNER_TEMP/clang/bin:$PATH"
-          export KBUILD_BUILD_USER=build-user
-          export KBUILD_BUILD_HOST=build-host
+          export KBUILD_BUILD_USER=android
+          export KBUILD_BUILD_HOST=localhost
           cd kernel
           MAKE_ARGS=(
             -j"$(nproc)"
@@ -315,7 +316,7 @@ jobs:
 
           if [ "${{ inputs.coloros17_mode }}" = "true" ]; then
             strings "$IMG" | grep -q 'Linux version 5\.10\.'
-            strings "$IMG" | grep -q '(build-user@build-host)'
+            strings "$IMG" | grep -q '(android@localhost)'
             echo "[OK] Verified Android 17 UTS 5.10.x in compiled Image"
           fi
           if [ "${{ inputs.enable_ksu_susfs }}" = "true" ]; then
