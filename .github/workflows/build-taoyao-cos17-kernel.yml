@@ -281,6 +281,8 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$RUNNER_TEMP/clang/bin:$PATH"
+          export KBUILD_BUILD_USER=build-user
+          export KBUILD_BUILD_HOST=build-host
           cd kernel
           MAKE_ARGS=(
             -j"$(nproc)"
@@ -313,6 +315,7 @@ jobs:
 
           if [ "${{ inputs.coloros17_mode }}" = "true" ]; then
             strings "$IMG" | grep -q 'Linux version 5\.10\.'
+            strings "$IMG" | grep -q '(build-user@build-host)'
             echo "[OK] Verified Android 17 UTS 5.10.x in compiled Image"
           fi
           if [ "${{ inputs.enable_ksu_susfs }}" = "true" ]; then
