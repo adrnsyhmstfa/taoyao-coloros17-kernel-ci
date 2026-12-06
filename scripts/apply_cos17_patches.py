@@ -6,7 +6,7 @@ targeting ColorOS 17 / Android 17 (SDK 37):
      WITHOUT touching Makefile LINUX_VERSION_CODE (preserves 100% 5.4 driver/KSU/SuSFS ABI!)
   2. Native ColorOS 17 SELinux Enforcing gate in security/selinux/{hooks.c,selinuxfs.c}
   3. Native ZRAM zstd default + page_cluster=0 + MGLRU 1000ms + VM tuning
-  4. Release defconfig hygiene (MGLRU + MEMCG + BBR2 + EROFS HIPRI + KSU-Next + SuSFS 2.4.0
+  4. Release defconfig hygiene (MGLRU + MEMCG + BBR2 + EROFS HIPRI + BakaSU + SuSFS 2.4.0
      + NoMount + fgetpriority + Zero Debug overhead)
 """
 import argparse
@@ -193,21 +193,33 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
         sc("--disable", "LRU_GEN_STATS")
         sc("--disable", "SLUB_MEMCG_SYSFS_ON")
 
-    # KernelSU-Next + SuSFS 2.4.0
+    # BakaSU (main, UAPI 6, inline hook) + SuSFS v2.4.0
     if args.enable_ksu_susfs:
         for opt in (
-            "KSU", "KSU_MANUAL_HOOK", "KSU_SUSFS",
-            "KSU_SUSFS_SUS_PATH", "KSU_SUSFS_SUS_MOUNT",
-            "KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT", "KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT",
-            "KSU_SUSFS_SUS_KSTAT", "KSU_SUSFS_SUS_MAP",
-            "KSU_SUSFS_SPOOF_UNAME", "KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS",
-            "KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG", "KSU_SUSFS_OPEN_REDIRECT",
+            "KSU",
+            "KSU_MULTI_MANAGER_SUPPORT",
+            "KSU_SUSFS",
+            "KSU_SUSFS_SUS_PATH",
+            "KSU_SUSFS_SUS_MOUNT",
+            "KSU_SUSFS_SUS_KSTAT",
+            "KSU_SUSFS_SUS_MAP",
+            "KSU_SUSFS_SPOOF_UNAME",
+            "KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS",
+            "KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG",
+            "KSU_SUSFS_OPEN_REDIRECT",
             "KSU_SUSFS_PRIORITY_UID_FILTER",
+            "KALLSYMS",
         ):
             sc("--enable", opt)
-        sc("--disable", "KSU_DEBUG")
-        sc("--disable", "KSU_KPROBES_HOOK")
-        sc("--disable", "KSU_SUSFS_ENABLE_LOG")
+        for opt in (
+            "KSU_DEBUG",
+            "KSU_TRACEPOINT_HOOK",
+            "KSU_MANUAL_HOOK",
+            "KSU_SUSFS_ENABLE_LOG",
+            "KPROBES",
+            "KRETPROBES",
+        ):
+            sc("--disable", opt)
 
     # NoMount
     if args.enable_nomount:
@@ -254,8 +266,8 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
     print(f"[OK] Updated defconfig: {defcfg}")
 
 
-def patch_ksu_next_manual_hooks(kroot: str) -> None:
-    """Apply exact KernelSU-Next v3.4.0-legacy manual hooks + Linux 5.4 path_umount backport."""
+def patch_bakasu_54_compat(kroot: str) -> None:
+    """Apply Linux 5.4 path_umount backport + SELinux static exports for BakaSU (KALLSYMS_ALL=n)."""
     # 1. fs/internal.h: declare path_umount
     def _internal_h(txt: str) -> str:
         if "path_umount(" in txt:
@@ -309,158 +321,57 @@ int path_umount(struct path *path, int flags)
 
     patch_file(os.path.join(kroot, "fs/namespace.c"), "backport path_umount", _namespace)
 
-    # 3. drivers/input/input.c: ksu_handle_input_handle_event
-    def _input(txt: str) -> str:
-        if "ksu_handle_input_handle_event" in txt:
-            return txt
-        sig = "void input_event(struct input_dev *dev,"
-        body = "if (is_event_supported(type, dev->evbit, EV_MAX)) {"
-        assert sig in txt and body in txt, "Anchor missing in drivers/input/input.c"
-        ext = (
-            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
-            "extern bool ksu_input_hook __read_mostly;\n"
-            "extern int ksu_handle_input_handle_event(unsigned int *type,\n"
-            "\t\t\t\t\t unsigned int *code, int *value);\n"
-            "#endif\n\n"
-        )
-        call = (
-            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
-            "\tif (unlikely(ksu_input_hook))\n"
-            "\t\tksu_handle_input_handle_event(&type, &code, &value);\n"
-            "#endif\n\n\t"
-        )
-        txt = txt.replace(sig, ext + sig, 1)
-        return txt.replace(body, call + body, 1)
+    # 3. security/selinux/selinuxfs.c: export sel_handle_status_ops & write_op for static_export_check.mk
+    def _selinuxfs(txt: str) -> str:
+        status_pat = "static const struct file_operations sel_handle_status_ops = {"
+        if status_pat in txt:
+            txt = txt.replace(status_pat, "struct file_operations sel_handle_status_ops = {", 1)
+        else:
+            assert "struct file_operations sel_handle_status_ops = {" in txt, (
+                "Anchor sel_handle_status_ops not found in security/selinux/selinuxfs.c"
+            )
 
-    patch_file(os.path.join(kroot, "drivers/input/input.c"), "KSU-Next input hook", _input)
+        write_pat = "static ssize_t (*const write_op[])(struct file *, char *, size_t) = {"
+        if write_pat in txt:
+            txt = txt.replace(write_pat, "ssize_t (*const write_op[])(struct file *, char *, size_t) = {", 1)
+        else:
+            assert "ssize_t (*const write_op[])(struct file *, char *, size_t) = {" in txt, (
+                "Anchor write_op not found in security/selinux/selinuxfs.c"
+            )
+        return txt
 
-    # 4. fs/exec.c: ksu_handle_execveat_ksud + ksu_handle_execveat_sucompat
-    def _exec(txt: str) -> str:
-        if "ksu_handle_execveat_sucompat" in txt:
-            return txt
-        sig = "static int __do_execve_file(int fd, struct filename *filename,"
-        body = "if (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);"
-        assert sig in txt and body in txt, "Anchor missing in fs/exec.c"
-        ext = (
-            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
-            "extern bool ksu_execveat_hook __read_mostly;\n"
-            "extern int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr,\n"
-            "\t\t\t\t    struct user_arg_ptr *argv,\n"
-            "\t\t\t\t    struct user_arg_ptr *envp, int *flags);\n"
-            "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,\n"
-            "\t\t\t\t\tvoid *__never_use_argv,\n"
-            "\t\t\t\t\tvoid *__never_use_envp,\n"
-            "\t\t\t\t\tint *__never_use_flags);\n"
-            "#endif\n\n"
-        )
-        call = (
-            "\n\n#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
-            "\tif (filename) {\n"
-            "\t\tif (unlikely(ksu_execveat_hook))\n"
-            "\t\t\tksu_handle_execveat_ksud(&fd, &filename, &argv, &envp, &flags);\n"
-            "\t\tksu_handle_execveat_sucompat(&fd, &filename, NULL, NULL, &flags);\n"
-            "\t}\n"
-            "#endif"
-        )
-        txt = txt.replace(sig, ext + sig, 1)
-        return txt.replace(body, body + call, 1)
+    patch_file(
+        os.path.join(kroot, "security/selinux/selinuxfs.c"),
+        "export sel_handle_status_ops & write_op",
+        _selinuxfs,
+    )
 
-    patch_file(os.path.join(kroot, "fs/exec.c"), "KSU-Next execveat hooks", _exec)
+    # 4. security/selinux/ss/services.c: export context_struct_compute_av & security_dump_masked_av
+    def _services(txt: str) -> str:
+        compute_pat = "static void context_struct_compute_av("
+        if compute_pat in txt:
+            cnt = txt.count(compute_pat)
+            assert cnt >= 2, f"Expected >= 2 occurrences of '{compute_pat}' in services.c, got {cnt}"
+            txt = txt.replace(compute_pat, "void context_struct_compute_av(")
+        else:
+            assert "void context_struct_compute_av(" in txt, (
+                "Anchor context_struct_compute_av not found in security/selinux/ss/services.c"
+            )
 
-    # 5. fs/open.c: ksu_handle_faccessat
-    def _open(txt: str) -> str:
-        if "ksu_handle_faccessat" in txt:
-            return txt
-        sig = "long do_faccessat(int dfd, const char __user *filename, int mode)"
-        body = "if (mode & ~S_IRWXO)"
-        assert sig in txt and body in txt, "Anchor missing in fs/open.c"
-        ext = (
-            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
-            "__attribute__((hot))\n"
-            "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,\n"
-            "\t\t\t\tint *mode, int *flags);\n"
-            "#endif\n\n"
-        )
-        call = (
-            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
-            "\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n"
-            "#endif\n\n\t"
-        )
-        txt = txt.replace(sig, ext + sig, 1)
-        return txt.replace(body, call + body, 1)
+        dump_pat = "static void security_dump_masked_av("
+        if dump_pat in txt:
+            txt = txt.replace(dump_pat, "void security_dump_masked_av(", 1)
+        else:
+            assert "void security_dump_masked_av(" in txt, (
+                "Anchor security_dump_masked_av not found in security/selinux/ss/services.c"
+            )
+        return txt
 
-    patch_file(os.path.join(kroot, "fs/open.c"), "KSU-Next faccessat hook", _open)
-
-    # 6. fs/read_write.c: ksu_handle_vfs_read
-    def _rw(txt: str) -> str:
-        if "ksu_handle_vfs_read" in txt:
-            return txt
-        sig = "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)"
-        body = sig + "\n{\n\tssize_t ret;"
-        assert body in txt, "Anchor missing in fs/read_write.c"
-        ext = (
-            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
-            "extern bool ksu_init_rc_hook __read_mostly;\n"
-            "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,\n"
-            "\t\t\t       size_t *count_ptr, loff_t **pos);\n"
-            "#endif\n\n"
-        )
-        call = (
-            "\n\n#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
-            "\tif (unlikely(ksu_init_rc_hook))\n"
-            "\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n"
-            "#endif"
-        )
-        return txt.replace(body, ext + body + call, 1)
-
-    patch_file(os.path.join(kroot, "fs/read_write.c"), "KSU-Next vfs_read hook", _rw)
-
-    # 7. fs/stat.c: ksu_handle_stat
-    def _stat(txt: str) -> str:
-        if "ksu_handle_stat" in txt:
-            return txt
-        sig = "int vfs_statx(int dfd, const char __user *filename, int flags,"
-        body = "if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |"
-        assert sig in txt and body in txt, "Anchor missing in fs/stat.c"
-        ext = (
-            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
-            "__attribute__((hot))\n"
-            "extern int ksu_handle_stat(int *dfd, const char __user **filename_user,\n"
-            "\t\t\t   int *flags);\n"
-            "#endif\n\n"
-        )
-        call = (
-            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
-            "\tksu_handle_stat(&dfd, &filename, &flags);\n"
-            "#endif\n\n\t"
-        )
-        txt = txt.replace(sig, ext + sig, 1)
-        return txt.replace(body, call + body, 1)
-
-    patch_file(os.path.join(kroot, "fs/stat.c"), "KSU-Next vfs_statx hook", _stat)
-
-    # 8. kernel/reboot.c: ksu_handle_sys_reboot
-    def _reboot(txt: str) -> str:
-        if "ksu_handle_sys_reboot" in txt:
-            return txt
-        sig = "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,"
-        body = "if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))"
-        assert sig in txt and body in txt, "Anchor missing in kernel/reboot.c"
-        ext = (
-            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
-            "extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,\n"
-            "\t\t\t\t void __user **arg);\n"
-            "#endif\n\n"
-        )
-        call = (
-            "#if defined(CONFIG_KSU) && defined(CONFIG_KSU_MANUAL_HOOK)\n"
-            "\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
-            "#endif\n\n\t"
-        )
-        txt = txt.replace(sig, ext + sig, 1)
-        return txt.replace(body, call + body, 1)
-
-    patch_file(os.path.join(kroot, "kernel/reboot.c"), "KSU-Next sys_reboot hook", _reboot)
+    patch_file(
+        os.path.join(kroot, "security/selinux/ss/services.c"),
+        "export context_struct_compute_av & security_dump_masked_av",
+        _services,
+    )
 
 
 def patch_ikconfig_app_stealth(kroot: str) -> None:
@@ -498,7 +409,7 @@ def main():
     args = ap.parse_args()
 
     if args.enable_ksu_susfs:
-        patch_ksu_next_manual_hooks(args.kernel_root)
+        patch_bakasu_54_compat(args.kernel_root)
     if args.coloros17_mode:
         patch_uts_510(args.kernel_root, args.localversion)
         patch_coloros17_selinux_gate(args.kernel_root)
