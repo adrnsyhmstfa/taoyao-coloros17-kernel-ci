@@ -373,6 +373,25 @@ int path_umount(struct path *path, int flags)
         _services,
     )
 
+    # 5. security/selinux/hooks.c: export inode_doinit_with_dentry (used by selinux_hide_auto.c when KALLSYMS_ALL=n)
+    def _selinux_hooks(txt: str) -> str:
+        pat = "static int inode_doinit_with_dentry("
+        if pat in txt:
+            cnt = txt.count(pat)
+            assert cnt >= 2, f"Expected >= 2 occurrences of '{pat}' in security/selinux/hooks.c, got {cnt}"
+            txt = txt.replace(pat, "int inode_doinit_with_dentry(")
+        else:
+            assert "int inode_doinit_with_dentry(" in txt, (
+                "Anchor inode_doinit_with_dentry not found in security/selinux/hooks.c"
+            )
+        return txt
+
+    patch_file(
+        os.path.join(kroot, "security/selinux/hooks.c"),
+        "export inode_doinit_with_dentry",
+        _selinux_hooks,
+    )
+
 
 def patch_ikconfig_app_stealth(kroot: str) -> None:
     """Keep /proc/config.gz working for Android system_server (uid < 10000) while blocking user/banking apps (uid >= 10000)."""
