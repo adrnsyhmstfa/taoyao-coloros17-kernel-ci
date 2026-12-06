@@ -8,9 +8,9 @@ on:
         required: true
         default: "adrnsyhmstfa/kernel_xiaomi_taoyao"
       kernel_branch:
-        description: "Kernel branch (lineage-24.0, lineage-24.0-arunika for fork, or arunika 5.4.305)"
+        description: "Kernel branch (lineage-24.0-arunika default, lineage-24.0, or arunika 5.4.305)"
         type: choice
-        default: "lineage-24.0"
+        default: "lineage-24.0-arunika"
         options:
           - "lineage-24.0"
           - "lineage-24.0-arunika"
@@ -244,11 +244,22 @@ jobs:
           make "${MAKE_ARGS[@]}" taoyao_defconfig
 
           echo "=== Key Config Verification ==="
-          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_KSU_MULTI_MANAGER_SUPPORT|CONFIG_KPROBES|CONFIG_KRETPROBES|CONFIG_KALLSYMS_ALL|CONFIG_NOMOUNT|CONFIG_FGETPRIORITY|CONFIG_BBG|CONFIG_REKERNEL|CONFIG_PSI|CONFIG_CGROUP_FREEZER|CONFIG_IKCONFIG_PROC|CONFIG_LRU_GEN|CONFIG_MEMCG|CONFIG_EROFS_FS|CONFIG_DM_USER|CONFIG_BOOT_CONFIG|CONFIG_DEFAULT_TCP_CONG|CONFIG_DEBUG_KERNEL|CONFIG_DEBUG_FS|CONFIG_IKHEADERS|CONFIG_PAGE_OWNER|CONFIG_UPROBES)' out/.config || true
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_KSU_MULTI_MANAGER_SUPPORT|CONFIG_KPROBES|CONFIG_KRETPROBES|CONFIG_KALLSYMS_ALL|CONFIG_NOMOUNT|CONFIG_FGETPRIORITY|CONFIG_BBG|CONFIG_REKERNEL|CONFIG_PSI|CONFIG_CGROUP_FREEZER|CONFIG_IKCONFIG_PROC|CONFIG_LRU_GEN|CONFIG_MEMCG|CONFIG_EROFS_FS|CONFIG_F2FS_FS_COMPRESSION|CONFIG_ZRAM_WRITEBACK|CONFIG_NET_SCH_FQ|CONFIG_DEFAULT_FQ|CONFIG_DEFAULT_NET_SCH|CONFIG_MQ_IOSCHED_KYBER|CONFIG_DM_USER|CONFIG_BOOT_CONFIG|CONFIG_DEFAULT_TCP_CONG|CONFIG_DEBUG_KERNEL|CONFIG_DEBUG_FS|CONFIG_DEBUG_INFO|CONFIG_IKHEADERS|CONFIG_PAGE_OWNER|CONFIG_UPROBES)' out/.config || true
 
           grep -q '^CONFIG_EROFS_FS=y$' out/.config
+          grep -q '^CONFIG_ZRAM_WRITEBACK=y$' out/.config
+          grep -q '^CONFIG_F2FS_FS_COMPRESSION=y$' out/.config
+          grep -q '^CONFIG_F2FS_FS_LZ4=y$' out/.config
+          grep -q '^CONFIG_F2FS_FS_ZSTD=y$' out/.config
+          grep -q '^CONFIG_NET_SCH_FQ=y$' out/.config
+          grep -q '^CONFIG_NET_SCH_FQ_CODEL=y$' out/.config
+          grep -q '^CONFIG_MQ_IOSCHED_KYBER=y$' out/.config
           grep -q '^CONFIG_PSI=y$' out/.config
           grep -q '^CONFIG_CGROUP_FREEZER=y$' out/.config
+          if [ -f net/ipv4/tcp_bbr2.c ]; then
+            grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
+            grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config
+          fi
           if grep -q '^config DM_USER' drivers/md/Kconfig; then
             grep -q '^CONFIG_DM_USER=y$' out/.config
           fi
@@ -259,6 +270,8 @@ jobs:
             ! grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y$' out/.config
             ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
             ! grep -q '^CONFIG_KPROBES=y$' out/.config
+            grep -q 'susfs_sus_kstat_spoof_proc_fd_seq_show' fs/proc/fd.c
+            grep -q 'bypass_orig_flow:' fs/proc/fd.c
           fi
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
             grep -q '^CONFIG_NOMOUNT=y$' out/.config
@@ -274,6 +287,7 @@ jobs:
             grep -q '^CONFIG_IKCONFIG_PROC=y$' out/.config
             ! grep -q '^CONFIG_DEBUG_KERNEL=y$' out/.config
             ! grep -q '^CONFIG_DEBUG_FS=y$' out/.config
+            ! grep -q '^CONFIG_DEBUG_INFO=y$' out/.config
             ! grep -q '^CONFIG_IKHEADERS=y$' out/.config
             ! grep -q '^CONFIG_UPROBES=y$' out/.config
           fi
@@ -389,7 +403,7 @@ jobs:
             - BakaSU (main, UAPI 6, inline hook) + SuSFS v2.4.0: `${{ inputs.enable_ksu_susfs }}`
             - NoMount: `${{ inputs.enable_nomount }}`
             - fgetpriority: `${{ inputs.enable_fgetpriority }}`
-            - MGLRU + MEMCG + ZRAM zstd + VM tuning: `${{ inputs.ram_vm_tuning }}`
+            - MGLRU + MEMCG + ZRAM zstd+writeback + F2FS compression + FQ/FQ-CoDel + Kyber + VM tuning: `${{ inputs.ram_vm_tuning }}`
             - Zero-debug release strip: `${{ inputs.strip_debug }}`
           files: |
             dist/${{ env.ZIP_NAME }}

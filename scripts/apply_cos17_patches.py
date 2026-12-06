@@ -165,23 +165,32 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
         "EROFS_FS", "EROFS_FS_ZIP", "EROFS_FS_XATTR", "EROFS_FS_POSIX_ACL",
         "EROFS_FS_SECURITY", "EROFS_FS_PCPU_KTHREAD", "EROFS_FS_PCPU_KTHREAD_HIPRI",
         "F2FS_FS", "F2FS_FS_XATTR", "F2FS_FS_POSIX_ACL", "F2FS_FS_SECURITY",
+        "F2FS_FS_COMPRESSION", "F2FS_FS_LZ4", "F2FS_FS_ZSTD",
         "OVERLAY_FS", "OVERLAY_FS_REDIRECT_ALWAYS_FOLLOW",
         "COMPAT", "COMPAT_VDSO", "DM_USER", "BOOT_CONFIG", "LIBXBC",
         "IKCONFIG", "IKCONFIG_PROC",
         "BPF", "BPF_SYSCALL", "BPF_JIT", "BPF_JIT_ALWAYS_ON",
         "SECURITY_SELINUX", "SECURITY_SELINUX_DEVELOP",
-        "ZRAM", "CRYPTO_ZSTD", "CRYPTO_LZ4", "PSI", "FREEZER", "CGROUP_FREEZER",
+        "ZRAM", "ZRAM_WRITEBACK", "CRYPTO_ZSTD", "CRYPTO_LZ4",
+        "NET_SCH_FQ", "NET_SCH_FQ_CODEL", "NET_SCH_DEFAULT",
+        "PSI", "FREEZER", "CGROUP_FREEZER",
         "LTO", "LTO_CLANG", "THINLTO", "LLVM_POLLY",
         "SCHED_WALT", "HZ_250", "WQ_POWER_EFFICIENT_DEFAULT", "SUSPEND_SKIP_SYNC",
-        "BLK_CGROUP_IOCOST", "BLK_CGROUP_IOPRIO",
+        "BLK_CGROUP_IOCOST", "BLK_CGROUP_IOPRIO", "MQ_IOSCHED_KYBER",
     ):
         sc("--enable", opt)
 
-    # Enable BBR2 only if tcp_bbr2.c exists in this branch (present on lineage-24.0)
+    # Enable BBR2 + FQ default qdisc if tcp_bbr2.c exists (otherwise fallback default qdisc to FQ-CoDel)
     if os.path.exists(os.path.join(kroot, "net/ipv4/tcp_bbr2.c")):
-        for opt in ("TCP_CONG_ADVANCED", "TCP_CONG_BBR", "TCP_CONG_BBR2", "DEFAULT_BBR2"):
+        for opt in ("TCP_CONG_ADVANCED", "TCP_CONG_BBR", "TCP_CONG_BBR2", "DEFAULT_BBR2", "DEFAULT_FQ"):
             sc("--enable", opt)
+        for opt in ("DEFAULT_PFIFO_FAST", "DEFAULT_FQ_CODEL"):
+            sc("--disable", opt)
         sc("--set-str", "DEFAULT_TCP_CONG", "bbr2")
+    else:
+        sc("--enable", "DEFAULT_FQ_CODEL")
+        for opt in ("DEFAULT_PFIFO_FAST", "DEFAULT_FQ"):
+            sc("--disable", opt)
     sc("--set-str", "CMDLINE", "quiet")
 
     # MGLRU + MEMCG + Re:Kernel
@@ -234,7 +243,9 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
     if args.strip_debug:
         for opt in (
             "DEBUG_KERNEL", "DEBUG_FS", "DEBUG_BUGVERBOSE", "DEBUG_STACK_USAGE",
-            "DEBUG_MISC", "IKHEADERS", "PAGE_OWNER", "PAGE_EXTENSION", "STACKDEPOT",
+            "DEBUG_MISC", "DEBUG_INFO", "DEBUG_INFO_DWARF4", "DEBUG_INFO_REDUCED",
+            "DEBUG_INFO_SPLIT", "DEBUG_INFO_BTF",
+            "IKHEADERS", "PAGE_OWNER", "PAGE_EXTENSION", "STACKDEPOT",
             "BLK_DEBUG_FS", "BT_DEBUGFS", "CMA_DEBUGFS", "REGMAP_ALLOW_WRITE_DEBUGFS",
             "QCOM_KGSL_CONTEXT_DEBUG", "ARM_QCOM_CPUFREQ_HW_DEBUG", "COMMON_CLK_QCOM_DEBUG",
             "REGMAP_QTI_DEBUG", "REGULATOR_QTI_DEBUG", "QMP_DEBUGFS_CLIENT",
@@ -415,6 +426,84 @@ int path_umount(struct path *path, int flags)
     )
 
 
+def patch_susfs_proc_fd(kroot: str) -> None:
+    """Apply SuSFS v2.4.0 fdinfo spoofing cleanly onto Android 5.4 fs/proc/fd.c (which has extra ino line)."""
+    def _fd(txt: str) -> str:
+        if "bypass_orig_flow:" in txt and "susfs_sus_kstat_spoof_proc_fd_seq_show(" in txt:
+            return txt
+
+        # Defensive check for Hunk #1 declarations (normally applied by susfs_patch_to_5.4.patch)
+        if "#include <linux/susfs_def.h>" not in txt:
+            inc_anchor = "#include <linux/proc_fs.h>"
+            assert inc_anchor in txt, "Anchor proc_fs.h not found in fs/proc/fd.c"
+            txt = txt.replace(
+                inc_anchor,
+                inc_anchor + "\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif // #ifdef CONFIG_KSU_SUSFS",
+                1,
+            )
+        if "susfs_sus_kstat_spoof_proc_fd_seq_show" not in txt:
+            fn_anchor = "static int seq_show(struct seq_file *m, void *v)"
+            assert fn_anchor in txt, "Anchor seq_show not found in fs/proc/fd.c"
+            decls = (
+                "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                "extern int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt);\n"
+                "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n\n"
+                "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+                "extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);\n"
+                "extern void susfs_sus_kstat_spoof_proc_fd_seq_show(int *out_target_mnt_id, unsigned long *out_target_ino, dev_t target_dev);\n"
+                "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+            )
+            txt = txt.replace(fn_anchor, decls + fn_anchor, 1)
+
+        assert "#include <linux/susfs_def.h>" in txt, "Missing susfs_def.h include in fs/proc/fd.c"
+        assert "susfs_sus_kstat_spoof_proc_fd_seq_show" in txt, "Missing susfs fd externs in fs/proc/fd.c"
+
+        target = (
+            '\tseq_printf(m, "pos:\\t%lli\\nflags:\\t0%o\\nmnt_id:\\t%i\\nino:\\t%lu\\n",\n'
+            "\t\t   (long long)file->f_pos, f_flags,\n"
+            "\t\t   real_mount(file->f_path.mnt)->mnt_id,\n"
+            "\t\t   file_inode(file)->i_ino);"
+        )
+        assert target in txt, "Anchor seq_printf(pos/flags/mnt_id/ino) not found in fs/proc/fd.c"
+
+        replacement = (
+            "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+            "\tif (susfs_is_current_app_uid()) {\n"
+            "\t\tstruct inode *inode = file_inode(file);\n"
+            "\t\tbool is_fuse = false;\n"
+            "\t\tif (susfs_is_inode_sus_kstat(inode, &is_fuse)) {\n"
+            "\t\t\tint mnt_id = real_mount(file->f_path.mnt)->mnt_id;\n"
+            "\t\t\tunsigned long ino = inode->i_ino;\n"
+            "\t\t\tsusfs_sus_kstat_spoof_proc_fd_seq_show(&mnt_id, &ino, inode->i_sb->s_dev);\n"
+            '\t\t\tseq_printf(m, "pos:\\t%lli\\nflags:\\t0%o\\nmnt_id:\\t%i\\nino:\\t%lu\\n",\n'
+            "\t\t\t\t\t(long long)file->f_pos, f_flags,\n"
+            "\t\t\t\t\tmnt_id, ino);\n"
+            "\t\t\tgoto bypass_orig_flow;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n\n"
+            "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+            "\tif (likely(susfs_is_current_proc_umounted())) {\n"
+            "\t\tstruct mount *mnt = real_mount(file->f_path.mnt);\n"
+            "\t\tif (mnt->mnt_id >= DEFAULT_KSU_MNT_ID) {\n"
+            '\t\t\tseq_printf(m, "pos:\\t%lli\\nflags:\\t0%o\\nmnt_id:\\t%i\\nino:\\t%lu\\n",\n'
+            "\t\t\t\t\t(long long)file->f_pos, f_flags,\n"
+            "\t\t\t\t\tsusfs_get_non_sus_mnt_id_from_mnt(mnt),\n"
+            "\t\t\t\t\tfile_inode(file)->i_ino);\n"
+            "\t\t\tgoto bypass_orig_flow;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n\n"
+            + target
+            + "\n\n#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)\n"
+            "bypass_orig_flow:\n"
+            "#endif // #if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)"
+        )
+        return txt.replace(target, replacement, 1)
+
+    patch_file(os.path.join(kroot, "fs/proc/fd.c"), "SuSFS v2.4.0 proc fdinfo spoofing", _fd)
+
+
 def patch_ikconfig_app_stealth(kroot: str) -> None:
     """Keep /proc/config.gz working for Android system_server (uid < 10000) while blocking user/banking apps (uid >= 10000)."""
     def _configs(txt: str) -> str:
@@ -451,6 +540,7 @@ def main():
 
     if args.enable_ksu_susfs:
         patch_bakasu_54_compat(args.kernel_root)
+        patch_susfs_proc_fd(args.kernel_root)
     if args.coloros17_mode:
         patch_uts_510(args.kernel_root, args.localversion)
         patch_coloros17_selinux_gate(args.kernel_root)
