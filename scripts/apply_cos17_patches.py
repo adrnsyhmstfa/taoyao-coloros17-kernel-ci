@@ -392,6 +392,28 @@ int path_umount(struct path *path, int flags)
         _selinux_hooks,
     )
 
+    # 6. KernelSU/kernel/supercall/supercall.c: restrict KSU_INSTALL_MAGIC2 fd install to root/manager/allowed_for_su
+    #    (closes Duck Detector ksuReadonlySupercall leak, matching KernelSU-Next privilege gate)
+    def _bakasu_supercall(txt: str) -> str:
+        if "/* COS17_STEALTH_SUPERCALL */" in txt:
+            return txt
+        target = "    if (magic2 == KSU_INSTALL_MAGIC2) {\n        int fd = ksu_install_fd();"
+        assert target in txt, "Anchor KSU_INSTALL_MAGIC2 not found in KernelSU/kernel/supercall/supercall.c"
+        replacement = (
+            "    if (magic2 == KSU_INSTALL_MAGIC2) {\n"
+            "        /* COS17_STEALTH_SUPERCALL */\n"
+            "        if (ksu_get_uid_t(current_uid()) != 0 && !allowed_for_su())\n"
+            "            return 0;\n"
+            "        int fd = ksu_install_fd();"
+        )
+        return txt.replace(target, replacement, 1)
+
+    patch_file(
+        os.path.join(kroot, "KernelSU/kernel/supercall/supercall.c"),
+        "BakaSU supercall fd privilege gate",
+        _bakasu_supercall,
+    )
+
 
 def patch_ikconfig_app_stealth(kroot: str) -> None:
     """Keep /proc/config.gz working for Android system_server (uid < 10000) while blocking user/banking apps (uid >= 10000)."""
