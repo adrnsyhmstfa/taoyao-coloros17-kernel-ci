@@ -2,6 +2,7 @@
 
 ## 1. User Preferences & Communication
 - **Language:** Respond in **Bahasa Indonesia**, concise, honest, evidence-based (never guess or overpromise before checking binaries/configs/logs).
+- **Hard rules:** ALWAYS remind FULL REBOOT (never Soft Reboot). NEVER use `resetprop` (even in comments) in shell/.rc. NEVER re-sign `SystemUI.apk`. NEVER touch `ro.sf.lcd_density=440`. NEVER enable `skiavk`/`use_vulkan`. KEEP `persist.renderengine.window_blur_kawase2_preallocate_buffers=false`. `UnlockClockSmoothFix` stays SKIPPED.
 - **Security:** NEVER print, commit, or write tokens, API keys, or credentials into any file, script, or log. NEVER instruct the user to relock the bootloader.
 
 ## 2. Target Hardware (`taoyao`)
@@ -16,16 +17,9 @@
   - `.github/workflows/build-taoyao-cos17-kernel.yml` — Manual `workflow_dispatch` CI (`ubuntu-24.04`, AOSP Clang `r547379` LLVM 20).
   - `scripts/apply_cos17_patches.py` — Native C source & `taoyao_defconfig` patcher.
   - `scripts/pack_ak3.sh` — ColorOS 17-safe **Boot-Only AnyKernel3** packager.
-- **Upstream Kernel Tree:** `taoyao-labs/kernel_xiaomi_taoyao`
-  - `lineage-24.0` (`5.4.302-Arunika`): **Preferred for ColorOS 17** — includes **MGLRU** (`CONFIG_LRU_GEN`), **TCP BBR2**, `CONFIG_DM_USER`, `CONFIG_BOOT_CONFIG`, `CONFIG_LLVM_POLLY`.
-  - `arunika` (`5.4.305-Arunika`): Latest upstream 5.4.305, but lacks MGLRU, BBR2, and `DM_USER` in source.
-- **Integrated Stack:**
-  - **KernelSU-Next `v3.4.0-legacy`** (`CONFIG_KSU_MANUAL_HOOK=y`, official manager cert `79e590113c4c4c0c222978e413a5faa801666957b1212a328e46c00c69821bf7`) + **SuSFS `v2.4.0`** (`JackA1ltman/NonGKI_Kernel_Build_2nd` `susfs_patch_to_5.4.patch` + `susfs_inline_hook_patches.sh`).
-  - **NoMount** (`maxsteeel/nomount`, `CONFIG_NOMOUNT=y`).
-  - **`fgetpriority`** (`aerath-stuff/fgetpriority`, `CONFIG_FGETPRIORITY=y`).
-  - **Baseband Guard** (`vc-teahouse/Baseband-guard`, `CONFIG_BBG=y`, `CONFIG_BBG_BLOCK_BOOT=n`, LSM `baseband_guard`).
-  - **Re:Kernel** (`CONFIG_REKERNEL=y` + `CONFIG_PSI=y` + `CONFIG_FREEZER=y` + `CONFIG_CGROUP_FREEZER=y`).
-  - **RAM / ZRAM / Stealth:** ZRAM default `zstd` + 90s boot-guard in `comp_algorithm_store`, `page_cluster=0`, MGLRU `min_ttl=1000ms`, `vm_swappiness=110`, `vfs_cache_pressure=80`, `watermark_scale_factor=125`, `CONFIG_IKCONFIG_PROC=n` (hides `/proc/config.gz`), and all debug/profiler/UPROBES/IKHEADERS/KGSL_DEBUG configs disabled.
+- **Kernel Tree:** `adrnsyhmstfa/kernel_xiaomi_taoyao` (branch `lineage-24.0`, latest `afb4a99`), `5.10.305-Arunika-COS17`.
+- **Integrated Stack:** **BakaSU** (`main`, UAPI 6; Manager `BakaSU_v4.2.0-rc3_35304-arm64-v8a-release.apk`, Drive `1PY38qUAcTFCImtcKMyaOSl2rgV_4iOXr`) + **SuSFS v2.4.0** inline hook (incl. `fs/proc/fd.c` fdinfo fix), NoMount, `fgetpriority`, Baseband Guard, Re:Kernel, ZRAM writeback, F2FS LZ4/ZSTD, BBR2+FQ, Kyber, no DWARF/debugfs/ftrace, `CONFIG_IKCONFIG_PROC=n`.
+- **Latest green CI:** run `#47678243790` (commit `da138e0`), `Image` SHA-256 `53ff158b1fac72a9391bad25267469239054e8535cc858e53653719632406e63`.
 - **CRITICAL CI RULES (DO NOT BREAK!):**
   1. **NEVER touch `Makefile` `PATCHLEVEL`** (breaks `LINUX_VERSION_CODE` across 5.4 drivers/KSU/SuSFS). Spoof Android 17 `5.10.xxx` UTS **ONLY** in `init/version.c`.
   2. **NEVER overwrite `vendor_boot` or `dtbo`** in ColorOS 17 AnyKernel3 ZIPs (`coloros17_mode=true` MUST stay Boot-Only).
@@ -39,15 +33,17 @@
 - Always verify ALL partition SHA-256s + ALL 6 LP metadata slots directly from the final sparse `super.img` (using `repack_super_all.py`, never raw `lpunpack` on sparse images), and run `unzip -tq` (0 errors) before release.
 - `vbmeta.img` & `vbmeta_system.img` must be flashed with `--disable-verity --disable-verification`.
 
-## 5. Google Drive 400 GB Asset Inventory (Primary Archive)
-- **Full Technical Handoff (Sections 1–81):** `HANDOFF_TAOYAO_COLOROS17_PORT.md` — Drive ID `1eBHguy6oZkimdm3PLB1FvHIvCHAvxJHm`
-- **Root Folders:**
-  - `OxygenOS17_OP13R_Xiaomi12Lite_taoyao_Port`: `1v_azplT-EBozRdngOVVr8olYDfJ3ce05`
-    - `Kernel_and_Recovery`: `1QMwZnCl7loSU-GVzGTBN5BHLMiIue9CN` (includes `taoyao_coloros17_kernel_ci.zip` `1sNQfeH6TUsoTnFcsgoG6qGNqktmccCZb`, Arunika v5.1 `boot.img`/AK3, OrangeFox R12.0)
-    - `KSU_Modules_and_Fixes`: `1Y59XkcNA4FLvYFetvq5pPHzNVfNYXdHh`
-    - `Archive_MDs_and_Scripts`: `15KNxYXI103dyH-5ki_mm84mO7W_a0wA6`
-    - Master ROM ColorOS 17 v1.9 (`0` KSU modules): `1ce22khzPn59Dn7-Tsef2k7qxxgX9jV5F` (PixelDrain mirror: `https://pixeldrain.com/u/QC9zqGjw`; Telegraph Changelog: `https://telegra.ph/ColorOS-17-Xiaomi-12-Lite-12-03`)
-  - `PixelOS17_lisa_Xiaomi12Lite_taoyao_Port`: `1_b4e1dtwnWxqQG0flk6NcqKtgto3hLjR`
-    - `PixelOS_17.0_lisa_Port_Xiaomi12Lite_taoyao_v1.0.zip`: `1MOwsAY_Fkiet2nir7tgMFcmPUil0lbBe` (`3.342 GiB`, SHA-256 `872b2a8f875f8b799d45e37c20c415f58dc4645e6ca4f9563a267603f9410dbb`)
-  - `Taoyao_HyperOS3_Port`: `1IqC5dTulsVTdqqwJDTZUOTkmNN3nsC9W`
-  - `NothingOS5_Asteroids_Xiaomi12Lite_taoyao_Port`: `14aCvez4fu_iAao1upL8Shpr5mIDKi4k1`
+## 4b. ROM State (Master ROM v2.2, `0` KSU modules)
+- **`Port_ColorOS_OP13R_17.0.0.105_Xiaomi12Lite.zip`** (6,080,627,551 B, SHA-256 `bb5de6944d29e0d9252e3f9ebedc567971ce50fb8be9df35522f4486c9b20e4b`). Builder: `scripts/polish_v22_bake.py`.
+- Bakes: BrightnessHapticsFix v1.0, FodStuckIconFix v1.2 (+ APEX dm guard), LockscreenColorModeFix v1.0, ControlCenterSize480 v1.3 (`TaoyaoControlCenterOpt480RRO`, priority 997, blur_radius 140, BlurService 120Hz pacing 2/1/8/16), kernel `#47678243790`, BakaSU APK in `Root/`.
+- **Pending polish (HANDOFF §84.A):** Instagram Story cutout overlap (Android 17 edge-to-edge). Live fix: `Settings.Global cutout_hide_app_list` (comma-separated). Optional RRO `config_mainBuiltInDisplayCutoutRectApproximation` → literal rect `M 480,0 h 98 v 98 h -98 Z @left`.
+- Upload large files sequentially; separate `zip -r -1`; always `unzip -tq`.
+
+## 5. Google Drive Inventory
+- **Full Handoff (Sections 1–84.A):** `HANDOFF_TAOYAO_COLOROS17_PORT.md` — `1eBHguy6oZkimdm3PLB1FvHIvCHAvxJHm`
+- `AGENTS.md`: `117Qb1wH47AIb8kDMLz6LxT8ZtXhZ4zbW`; scripts backup `taoyao_all_scripts_20261207.tar.gz`: `1VLiksLsMvFfI5twNZLICqw8Nmir9MG9s` in `Archive_MDs_and_Scripts` `15KNxYXI103dyH-5ki_mm84mO7W_a0wA6`
+- ROM folder `OxygenOS17_OP13R_Xiaomi12Lite_taoyao_Port`: `1v_azplT-EBozRdngOVVr8olYDfJ3ce05`
+  - **v2.2:** Drive `16v3kf85GT2Jfsanq4iIpEfkrlMGf2IIB` (.sha256 `1gS87KRjjjmrzgVwpzH6o0vWAbGXQMsrr`), PixelDrain `https://pixeldrain.com/u/6Htib7F4`
+  - v2.1 `1Xr38-_vLZ0Lmr5mJdLI5iFg5i42KPmdt`, v2.0 `1k5K6QTBMHJ-uvmx9iNFcGdON3egBic9V`, v1.9 `1ce22khzPn59Dn7-Tsef2k7qxxgX9jV5F`
+  - `KSU_Modules_and_Fixes` `1Y59XkcNA4FLvYFetvq5pPHzNVfNYXdHh`; `Kernel_and_Recovery` `1QMwZnCl7loSU-GVzGTBN5BHLMiIue9CN`
+- `PixelOS17_lisa_Xiaomi12Lite_taoyao_Port` `1_b4e1dtwnWxqQG0flk6NcqKtgto3hLjR`; `Taoyao_HyperOS3_Port` `1IqC5dTulsVTdqqwJDTZUOTkmNN3nsC9W`; `NothingOS5_Asteroids_Xiaomi12Lite_taoyao_Port` `14aCvez4fu_iAao1upL8Shpr5mIDKi4k1`
