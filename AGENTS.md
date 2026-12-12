@@ -47,3 +47,9 @@
   - v2.1 `1Xr38-_vLZ0Lmr5mJdLI5iFg5i42KPmdt`, v2.0 `1k5K6QTBMHJ-uvmx9iNFcGdON3egBic9V`, v1.9 `1ce22khzPn59Dn7-Tsef2k7qxxgX9jV5F`
   - `KSU_Modules_and_Fixes` `1Y59XkcNA4FLvYFetvq5pPHzNVfNYXdHh`; `Kernel_and_Recovery` `1QMwZnCl7loSU-GVzGTBN5BHLMiIue9CN`
 - `PixelOS17_lisa_Xiaomi12Lite_taoyao_Port` `1_b4e1dtwnWxqQG0flk6NcqKtgto3hLjR`; `Taoyao_HyperOS3_Port` `1IqC5dTulsVTdqqwJDTZUOTkmNN3nsC9W`; `NothingOS5_Asteroids_Xiaomi12Lite_taoyao_Port` `14aCvez4fu_iAao1upL8Shpr5mIDKi4k1`
+
+## 6. Session Handoff (2026-12-12)
+- **CI repo `main`:** `d4743fb` (docs on top of `da138e0`). **Kernel repo `lineage-24.0-arunika`:** `d531f31` (clean, do not touch; test only in `/tmp` clones).
+- **Builds:** green `#47678243790` (`da138e0`). New run `#48982801588` triggered 2026-12-12 (picks BakaSU `main` `ee6f4c6d`, ksud/manager-only changes after `8b98ae91`; no kernel-side change, UAPI 6, no new release beyond `v4.2.0-rc3`). Check: `gh run view 48982801588 --repo adrnsyhmstfa/taoyao-coloros17-kernel-ci --json status,conclusion`.
+- **Open items:** Duck Detector `@localhost` left as-is (false positive); KeyMint VINTF mismatch is TEE/TrickyStore layer (check `/data/adb/tricky_store/target.txt`); optional audit of user's 10 KSU modules; Instagram Story cutout polish (HANDOFF §84.A).
+- **Reminders:** answer in Bahasa Indonesia; always remind FULL reboot after flashing/module changes; use `/usr/bin/python3` for PyYAML checks; never print tokens.
