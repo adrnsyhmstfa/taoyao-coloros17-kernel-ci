@@ -17,7 +17,7 @@
   - `.github/workflows/build-taoyao-cos17-kernel.yml` — Manual `workflow_dispatch` CI (`ubuntu-24.04`, AOSP Clang `r547379` LLVM 20).
   - `scripts/apply_cos17_patches.py` — Native C source & `taoyao_defconfig` patcher.
   - `scripts/pack_ak3.sh` — ColorOS 17-safe **Boot-Only AnyKernel3** packager.
-- **Kernel Tree:** `adrnsyhmstfa/kernel_xiaomi_taoyao` (branch `lineage-24.0`, latest `afb4a99`), `5.10.305-Arunika-COS17`.
+- **Kernel Tree:** `adrnsyhmstfa/kernel_xiaomi_taoyao` (branch `lineage-24.0-arunika`, latest `d531f31`; lineage-24.0 + 42 arunika driver fixes + OpenELA 5.4.305), `5.10.305-Arunika-COS17`.
 - **Integrated Stack:** **BakaSU** (`main`, UAPI 6; Manager `BakaSU_v4.2.0-rc3_35304-arm64-v8a-release.apk`, Drive `1PY38qUAcTFCImtcKMyaOSl2rgV_4iOXr`) + **SuSFS v2.4.0** inline hook (incl. `fs/proc/fd.c` fdinfo fix), NoMount, `fgetpriority`, Baseband Guard, Re:Kernel, ZRAM writeback, F2FS LZ4/ZSTD, BBR2+FQ, Kyber, no DWARF/debugfs/ftrace, `CONFIG_IKCONFIG_PROC=n`.
 - **Latest green CI:** run `#47678243790` (commit `da138e0`), `Image` SHA-256 `53ff158b1fac72a9391bad25267469239054e8535cc858e53653719632406e63`.
 - **CRITICAL CI RULES (DO NOT BREAK!):**
