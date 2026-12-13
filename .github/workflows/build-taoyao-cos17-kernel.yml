@@ -306,14 +306,15 @@ jobs:
             ! grep -q '^CONFIG_SPMI_MSM_PMIC_ARB_DEBUG=y$' out/.config
             ! grep -q '^CONFIG_SPMI_QTI_GLINK_DEBUG=y$' out/.config
             ! grep -q '^CONFIG_PRINTK_CALLER=y$' out/.config
+            grep -q 'COS17_STEALTH_PROC_VERSION' fs/proc/version.c
           fi
 
       - name: Compile Kernel Image, DTBs & DTBO
         run: |
           set -euo pipefail
           export PATH="$RUNNER_TEMP/clang/bin:$PATH"
-          export KBUILD_BUILD_USER=android
-          export KBUILD_BUILD_HOST=localhost
+          export KBUILD_BUILD_USER=build-user
+          export KBUILD_BUILD_HOST=build-host
           cd kernel
           MAKE_ARGS=(
             -j"$(nproc)"
@@ -346,7 +347,7 @@ jobs:
 
           if [ "${{ inputs.coloros17_mode }}" = "true" ]; then
             strings "$IMG" | grep -q 'Linux version 5\.10\.'
-            strings "$IMG" | grep -q '(android@localhost)'
+            strings "$IMG" | grep -q '(build-user@build-host)'
             echo "[OK] Verified Android 17 UTS 5.10.x in compiled Image"
           fi
           if [ "${{ inputs.enable_ksu_susfs }}" = "true" ]; then

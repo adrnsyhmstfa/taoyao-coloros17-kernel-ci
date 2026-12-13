@@ -551,6 +551,42 @@ def patch_ikconfig_app_stealth(kroot: str) -> None:
     patch_file(os.path.join(kroot, "kernel/configs.c"), "ikconfig app-UID stealth gate", _configs)
 
 
+def patch_proc_version_app_stealth(kroot: str) -> None:
+    """Block unprivileged user apps (app_id >= 10000) from opening /proc/version (-EACCES), matching stock Android SELinux."""
+    def _proc_ver(txt: str) -> str:
+        if "/* COS17_STEALTH_PROC_VERSION */" in txt:
+            return txt
+        inc_anchor = "#include <linux/utsname.h>"
+        fn_anchor = "static int __init proc_version_init(void)"
+        init_anchor = 'proc_create_single("version", 0, NULL, version_proc_show);'
+        assert inc_anchor in txt, "Anchor utsname.h not found in fs/proc/version.c"
+        assert fn_anchor in txt, "Anchor proc_version_init not found in fs/proc/version.c"
+        assert init_anchor in txt, "Anchor proc_create_single not found in fs/proc/version.c"
+        if "#include <linux/cred.h>" not in txt:
+            txt = txt.replace(inc_anchor, inc_anchor + "\n#include <linux/cred.h>", 1)
+        wrapper = (
+            "static int version_proc_open(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "\t/* COS17_STEALTH_PROC_VERSION */\n"
+            "\tif ((current_uid().val % 100000) >= 10000)\n"
+            "\t\treturn -EACCES;\n"
+            "\treturn single_open(file, version_proc_show, NULL);\n"
+            "}\n\n"
+            "static const struct file_operations version_proc_fops = {\n"
+            "\t.open\t\t= version_proc_open,\n"
+            "\t.read\t\t= seq_read,\n"
+            "\t.llseek\t\t= seq_lseek,\n"
+            "\t.release\t= single_release,\n"
+            "};\n\n"
+            + fn_anchor
+        )
+        txt = txt.replace(fn_anchor, wrapper, 1)
+        txt = txt.replace(init_anchor, 'proc_create("version", 0, NULL, &version_proc_fops);', 1)
+        return txt
+
+    patch_file(os.path.join(kroot, "fs/proc/version.c"), "proc/version app-UID stealth gate", _proc_ver)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kernel-root", required=True)
@@ -575,6 +611,7 @@ def main():
         patch_ram_vm_zram(args.kernel_root)
     if args.strip_debug:
         patch_ikconfig_app_stealth(args.kernel_root)
+        patch_proc_version_app_stealth(args.kernel_root)
     apply_defconfig_tweaks(args.kernel_root, args)
 
 
