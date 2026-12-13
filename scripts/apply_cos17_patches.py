@@ -68,7 +68,7 @@ def patch_coloros17_selinux_gate(kroot: str) -> None:
 
     # 2. security/selinux/selinuxfs.c: block early PID1 'init' enforce flip; allow setenforce 1 from userspace
     def _sfs(txt: str) -> str:
-        if "/* COS17_ENFORCE_GATE */" in txt:
+        if "COS17_ENFORCE_GATE" in txt:
             return txt
         # Inject right after `if (sscanf(page, "%d", &new_value) != 1)` block
         m = re.search(r'(if\s*\(sscanf\(page,\s*"%d",\s*&new_value\)\s*!=\s*1\)\s*\n\s*goto out;)', txt)
@@ -82,6 +82,44 @@ def patch_coloros17_selinux_gate(kroot: str) -> None:
         return txt[: m.start()] + inject + txt[m.end() :]
 
     patch_file(os.path.join(kroot, "security/selinux/selinuxfs.c"), "sel_write_enforce ColorOS17 gate", _sfs)
+
+    # 3. security/selinux/selinuxfs.c: report enforcing=1 to Zygote at zygote-start so
+    #    gIsSecurityEnforced=true and apps get Android 17 Seccomp-BPF (Seccomp: 2) while
+    #    real early-boot SELinux stays permissive until boot_completed setenforce 1
+    def _sfs_zygote_seccomp(txt: str) -> str:
+        if "COS17_ZYGOTE_SECCOMP_GATE" in txt:
+            return txt
+        inc_anchor = "#include <linux/string.h>"
+        assert inc_anchor in txt, "Anchor string.h not found in security/selinux/selinuxfs.c"
+        if "#include <linux/cred.h>" not in txt:
+            txt = txt.replace(inc_anchor, inc_anchor + "\n#include <linux/cred.h>", 1)
+        target = (
+            "\tssize_t length;\n\n"
+            '\tlength = scnprintf(tmpbuf, TMPBUFLEN, "%d",\n'
+            "\t\t\t   enforcing_enabled(fsi->state));"
+        )
+        assert target in txt, "Anchor sel_read_enforce scnprintf not found in security/selinux/selinuxfs.c"
+        replacement = (
+            "\tssize_t length;\n"
+            "\tint enforced = enforcing_enabled(fsi->state);\n\n"
+            "\t/* COS17_ZYGOTE_SECCOMP_GATE: Zygote caches security_getenforce() once at\n"
+            "\t * zygote-start (before boot_completed setenforce 1) solely for Seccomp-BPF. */\n"
+            "\tif (!enforced && current &&\n"
+            "\t    ((current_uid().val == 0 &&\n"
+            '\t      (!strcmp(current->comm, "main") ||\n'
+            '\t       !strcmp(current->comm, "zygote64") ||\n'
+            '\t       !strcmp(current->comm, "zygote"))) ||\n'
+            '\t     !strcmp(current->comm, "webview_zygote")))\n'
+            "\t\tenforced = 1;\n\n"
+            '\tlength = scnprintf(tmpbuf, TMPBUFLEN, "%d", enforced);'
+        )
+        return txt.replace(target, replacement, 1)
+
+    patch_file(
+        os.path.join(kroot, "security/selinux/selinuxfs.c"),
+        "sel_read_enforce Zygote Seccomp gate",
+        _sfs_zygote_seccomp,
+    )
 
 
 def patch_ram_vm_zram(kroot: str) -> None:

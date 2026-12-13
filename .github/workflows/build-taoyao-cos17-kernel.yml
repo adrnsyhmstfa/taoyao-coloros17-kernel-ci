@@ -261,12 +261,18 @@ jobs:
           grep -q '^CONFIG_MQ_IOSCHED_KYBER=y$' out/.config
           grep -q '^CONFIG_PSI=y$' out/.config
           grep -q '^CONFIG_CGROUP_FREEZER=y$' out/.config
+          grep -q '^CONFIG_SECCOMP=y$' out/.config
+          grep -q '^CONFIG_SECCOMP_FILTER=y$' out/.config
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
             grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config
           fi
           if grep -q '^config DM_USER' drivers/md/Kconfig; then
             grep -q '^CONFIG_DM_USER=y$' out/.config
+          fi
+          if [ "${{ inputs.coloros17_mode }}" = "true" ]; then
+            grep -q 'COS17_ENFORCE_GATE' security/selinux/selinuxfs.c
+            grep -q 'COS17_ZYGOTE_SECCOMP_GATE' security/selinux/selinuxfs.c
           fi
           if [ "${{ inputs.enable_ksu_susfs }}" = "true" ]; then
             grep -q '^CONFIG_KSU=y$' out/.config
