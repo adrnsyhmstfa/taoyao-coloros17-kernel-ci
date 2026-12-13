@@ -253,6 +253,11 @@ jobs:
           grep -q '^CONFIG_F2FS_FS_ZSTD=y$' out/.config
           grep -q '^CONFIG_NET_SCH_FQ=y$' out/.config
           grep -q '^CONFIG_NET_SCH_FQ_CODEL=y$' out/.config
+          grep -q '^CONFIG_NET_SCH_CAKE=y$' out/.config
+          grep -q '^CONFIG_IP_NF_TARGET_TTL=y$' out/.config
+          grep -q '^CONFIG_IP6_NF_TARGET_HL=y$' out/.config
+          grep -q '^CONFIG_NETFILTER_XT_TARGET_HL=y$' out/.config
+          grep -q '^CONFIG_UID_SYS_STATS=y$' out/.config
           grep -q '^CONFIG_MQ_IOSCHED_KYBER=y$' out/.config
           grep -q '^CONFIG_PSI=y$' out/.config
           grep -q '^CONFIG_CGROUP_FREEZER=y$' out/.config
@@ -292,6 +297,15 @@ jobs:
             ! grep -q '^CONFIG_DEBUG_INFO=y$' out/.config
             ! grep -q '^CONFIG_IKHEADERS=y$' out/.config
             ! grep -q '^CONFIG_UPROBES=y$' out/.config
+            ! grep -q '^CONFIG_MSM_DEBUGCC_LAHAINA=y$' out/.config
+            ! grep -q '^CONFIG_SM_DEBUGCC_SHIMA=y$' out/.config
+            ! grep -q '^CONFIG_SM_DEBUGCC_YUPIK=y$' out/.config
+            ! grep -q '^CONFIG_IOMMU_TLBSYNC_DEBUG=y$' out/.config
+            ! grep -q '^CONFIG_QTI_BATTERY_GLINK_DEBUG=y$' out/.config
+            ! grep -q '^CONFIG_MSM_GPI_DMA_DEBUG=y$' out/.config
+            ! grep -q '^CONFIG_SPMI_MSM_PMIC_ARB_DEBUG=y$' out/.config
+            ! grep -q '^CONFIG_SPMI_QTI_GLINK_DEBUG=y$' out/.config
+            ! grep -q '^CONFIG_PRINTK_CALLER=y$' out/.config
           fi
 
       - name: Compile Kernel Image, DTBs & DTBO
