@@ -272,6 +272,8 @@ jobs:
             ! grep -q '^CONFIG_KPROBES=y$' out/.config
             grep -q 'susfs_sus_kstat_spoof_proc_fd_seq_show' fs/proc/fd.c
             grep -q 'bypass_orig_flow:' fs/proc/fd.c
+            grep -q 'COS17_CLEAN_VERSION_NAME' KernelSU/kernel/Kbuild
+            ! grep -q -- '-dirty' KernelSU/kernel/Kbuild
           fi
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
             grep -q '^CONFIG_NOMOUNT=y$' out/.config

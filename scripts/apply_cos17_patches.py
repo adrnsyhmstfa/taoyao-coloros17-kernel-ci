@@ -425,6 +425,29 @@ int path_umount(struct path *path, int flags)
         _bakasu_supercall,
     )
 
+    # 7. KernelSU/kernel/Kbuild: omit cosmetic dirty suffix caused by our intentional
+    #    supercall privilege-gate patch above while preserving exact upstream SHA & version code
+    def _bakasu_kbuild_no_dirty(txt: str) -> str:
+        marker = "# COS17_CLEAN_VERSION_NAME"
+        if marker in txt:
+            return txt
+        target = (
+            "ifneq ($(shell cd $(KSU_SRC); $(GIT_BIN) diff-index --quiet HEAD; echo $$?),0)\n"
+            "KSU_COMMIT_SHA  := $(KSU_COMMIT_SHA)-dirty\n"
+            "endif\n"
+        )
+        assert target in txt, "Anchor -dirty block not found in KernelSU/kernel/Kbuild"
+        replacement = (
+            f"{marker}: keep upstream SHA clean despite COS17 supercall patch\n"
+        )
+        return txt.replace(target, replacement, 1)
+
+    patch_file(
+        os.path.join(kroot, "KernelSU/kernel/Kbuild"),
+        "BakaSU Kbuild clean version name",
+        _bakasu_kbuild_no_dirty,
+    )
+
 
 def patch_susfs_proc_fd(kroot: str) -> None:
     """Apply SuSFS v2.4.0 fdinfo spoofing cleanly onto Android 5.4 fs/proc/fd.c (which has extra ino line)."""
