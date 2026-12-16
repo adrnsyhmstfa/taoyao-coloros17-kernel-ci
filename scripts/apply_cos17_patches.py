@@ -5,7 +5,7 @@ targeting ColorOS 17 / Android 17 (SDK 37):
   1. Native UTS release spoof (5.4.xxx -> 5.10.xxx) in init/version.c (NetBpfLoad A17)
      WITHOUT touching Makefile LINUX_VERSION_CODE (preserves 100% 5.4 driver/KSU/SuSFS ABI!)
   2. Native ColorOS 17 SELinux Enforcing gate in security/selinux/{hooks.c,selinuxfs.c}
-  3. Native ZRAM zstd default + page_cluster=0 + MGLRU 1000ms + VM tuning
+  3. Native ZRAM lz4 default + page_cluster=0 + MGLRU ON (1000ms) + VM tuning (swappiness=100)
   4. Release defconfig hygiene (MGLRU + MEMCG + BBR2 + EROFS HIPRI + BakaSU + SuSFS 2.4.0
      + NoMount + fgetpriority + Zero Debug overhead)
 """
@@ -123,28 +123,28 @@ def patch_coloros17_selinux_gate(kroot: str) -> None:
 
 
 def patch_ram_vm_zram(kroot: str) -> None:
-    # 1. ZRAM default compressor -> zstd + 90s boot-guard
+    # 1. ZRAM default compressor -> lz4 + 90s boot-guard
     def _zram(txt: str) -> str:
         out, n = re.subn(
             r'static\s+const\s+char\s*\*default_compressor\s*=\s*"[^"]+";',
-            'static const char *default_compressor = "zstd";',
+            'static const char *default_compressor = "lz4";',
             txt,
             count=1,
         )
         assert n == 1, "Anchor default_compressor not found in drivers/block/zram/zram_drv.c"
-        if "/* COS17_ZRAM_GUARD */" not in out:
+        if "COS17_ZRAM_GUARD" not in out:
             target = "strcpy(zram->compressor, compressor);"
             assert target in out, "Anchor strcpy(zram->compressor, compressor) not found"
             guard = (
-                "/* COS17_ZRAM_GUARD: keep zstd during early boot (90s); allow manual runtime change */\n"
-                '\tif (strcmp(compressor, "zstd") && time_before(jiffies, INITIAL_JIFFIES + 90 * HZ))\n'
-                '\t\tstrlcpy(compressor, "zstd", sizeof(compressor));\n'
+                "/* COS17_ZRAM_GUARD: keep lz4 during early boot (90s); allow manual runtime change */\n"
+                '\tif (strcmp(compressor, "lz4") && time_before(jiffies, INITIAL_JIFFIES + 90 * HZ))\n'
+                '\t\tstrlcpy(compressor, "lz4", sizeof(compressor));\n'
                 "\tstrcpy(zram->compressor, compressor);"
             )
             out = out.replace(target, guard, 1)
         return out
 
-    patch_file(os.path.join(kroot, "drivers/block/zram/zram_drv.c"), "ZRAM default zstd + 90s boot-guard", _zram)
+    patch_file(os.path.join(kroot, "drivers/block/zram/zram_drv.c"), "ZRAM default lz4 + 90s boot-guard", _zram)
 
     # 2. page_cluster = 0 in mm/swap.c (no wasteful sequential ZRAM readahead)
     def _swap(txt: str) -> str:
@@ -154,9 +154,10 @@ def patch_ram_vm_zram(kroot: str) -> None:
 
     patch_file(os.path.join(kroot, "mm/swap.c"), "page_cluster -> 0", _swap)
 
-    # 3. vm_swappiness = 110 & MGLRU min_ttl = 1000ms in mm/vmscan.c
+    # 3. vm_swappiness = 100 & MGLRU ON (min_ttl = 1000ms) in mm/vmscan.c
     def _vmscan(txt: str) -> str:
-        out = re.sub(r'\bint\s+vm_swappiness\s*=\s*\d+;', 'int vm_swappiness = 110;', txt, count=1)
+        out = re.sub(r'\bint\s+vm_swappiness\s*=\s*\d+;', 'int vm_swappiness = 100;', txt, count=1)
+        assert "CONFIG_LRU_GEN_ENABLED" in out, "Anchor CONFIG_LRU_GEN_ENABLED not found in mm/vmscan.c"
         if "static unsigned long lru_gen_min_ttl __read_mostly;" in out:
             out = out.replace(
                 "static unsigned long lru_gen_min_ttl __read_mostly;",
@@ -165,7 +166,7 @@ def patch_ram_vm_zram(kroot: str) -> None:
             )
         return out
 
-    patch_file(os.path.join(kroot, "mm/vmscan.c"), "vm_swappiness=110 & lru_gen_min_ttl=1000ms", _vmscan)
+    patch_file(os.path.join(kroot, "mm/vmscan.c"), "vm_swappiness=100 & lru_gen_min_ttl=1000ms (MGLRU ON)", _vmscan)
 
     # 4. vfs_cache_pressure = 80 in fs/dcache.c
     def _dcache(txt: str) -> str:
@@ -210,6 +211,9 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
         "BPF", "BPF_SYSCALL", "BPF_JIT", "BPF_JIT_ALWAYS_ON",
         "SECURITY_SELINUX", "SECURITY_SELINUX_DEVELOP",
         "ZRAM", "ZRAM_WRITEBACK", "CRYPTO_ZSTD", "CRYPTO_LZ4",
+        "ARM64_CRYPTO", "CRYPTO_CHACHA20_NEON", "CRYPTO_POLY1305_NEON",
+        "CRYPTO_NHPOLY1305_NEON", "CRYPTO_GHASH_ARM64_CE", "CRYPTO_AES_ARM64_CE_CCM",
+        "CRYPTO_SHA512_ARM64",
         "NET_SCH_FQ", "NET_SCH_FQ_CODEL", "NET_SCH_CAKE", "NET_SCH_DEFAULT",
         "IP_NF_TARGET_TTL", "IP6_NF_TARGET_HL", "NETFILTER_XT_TARGET_HL",
         "PSI", "FREEZER", "CGROUP_FREEZER",
@@ -278,7 +282,7 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
         sc("--enable", "FGETPRIORITY")
 
     # Strip debug / profiler overhead (keep IKCONFIG_PROC=y for Android 17 system_server;
-    # app-level stealth is enforced in kernel/configs.c via uid >= 10000 gate)
+    # app-level stealth is enforced in kernel/configs.c via app_id >= 10000 gate)
     if args.strip_debug:
         for opt in (
             "DEBUG_KERNEL", "DEBUG_FS", "DEBUG_BUGVERBOSE", "DEBUG_STACK_USAGE",
@@ -291,9 +295,11 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
             "MSM_DEBUGCC_LAHAINA", "SM_DEBUGCC_SHIMA", "SM_DEBUGCC_YUPIK",
             "IOMMU_TLBSYNC_DEBUG", "QTI_BATTERY_GLINK_DEBUG", "MSM_GPI_DMA_DEBUG",
             "SPMI_MSM_PMIC_ARB_DEBUG", "SPMI_QTI_GLINK_DEBUG",
+            "QCOM_RTB", "QCOM_RTB_QGKI", "QCOM_RTB_SEPARATE_CPUS",
             "QTI_TZ_LOG", "MSM_REMOTEQDSS", "MSM_IDLE_STATS",
             "INTERCONNECT_TEST", "USB_EHSET_TEST_FIXTURE", "USB_LINK_LAYER_TEST",
             "UPROBES", "SCHED_DEBUG", "DYNAMIC_DEBUG", "DEBUG_INFO_BTF_SYSFS", "PRINTK_CALLER",
+            "FUNCTION_ERROR_INJECTION", "MAGIC_SYSRQ",
             "STACKPROTECTOR", "STACKPROTECTOR_STRONG", "EROFS_FS_DEBUG", "F2FS_CHECK_FS",
         ):
             sc("--disable", opt)
@@ -570,7 +576,7 @@ def patch_susfs_proc_fd(kroot: str) -> None:
 
 
 def patch_ikconfig_app_stealth(kroot: str) -> None:
-    """Keep /proc/config.gz working for Android system_server (uid < 10000) while blocking user/banking apps (uid >= 10000)."""
+    """Keep /proc/config.gz working for Android system services (app_id < 10000) while blocking user/banking apps (app_id >= 10000)."""
     def _configs(txt: str) -> str:
         if "/* COS17_STEALTH_IKCONFIG */" in txt:
             return txt
@@ -581,7 +587,7 @@ def patch_ikconfig_app_stealth(kroot: str) -> None:
             txt = txt.replace(inc_anchor, inc_anchor + "\n#include <linux/cred.h>", 1)
         gate = (
             "/* COS17_STEALTH_IKCONFIG */\n"
-            "\tif (current_uid().val >= 10000)\n"
+            "\tif ((current_uid().val % 100000) >= 10000)\n"
             "\t\treturn -EACCES;\n\n\t"
         )
         return txt.replace(fn_anchor, gate + fn_anchor, 1)

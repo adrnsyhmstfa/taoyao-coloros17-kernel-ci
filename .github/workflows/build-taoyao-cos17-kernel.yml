@@ -263,6 +263,12 @@ jobs:
           grep -q '^CONFIG_CGROUP_FREEZER=y$' out/.config
           grep -q '^CONFIG_SECCOMP=y$' out/.config
           grep -q '^CONFIG_SECCOMP_FILTER=y$' out/.config
+          grep -q '^CONFIG_CRYPTO_CHACHA20_NEON=y$' out/.config
+          grep -q '^CONFIG_CRYPTO_POLY1305_NEON=y$' out/.config
+          grep -q '^CONFIG_CRYPTO_NHPOLY1305_NEON=y$' out/.config
+          grep -q '^CONFIG_CRYPTO_GHASH_ARM64_CE=y$' out/.config
+          grep -q '^CONFIG_CRYPTO_AES_ARM64_CE_CCM=y$' out/.config
+          grep -q '^CONFIG_CRYPTO_SHA512_ARM64=y$' out/.config
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
             grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config
@@ -292,8 +298,17 @@ jobs:
           if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
             grep -q '^CONFIG_FGETPRIORITY=y$' out/.config
           fi
-          if [ "${{ inputs.ram_vm_tuning }}" = "true" ] && [ -f drivers/net/rekernel/Kconfig ]; then
-            grep -q '^CONFIG_REKERNEL=y$' out/.config
+          if [ "${{ inputs.ram_vm_tuning }}" = "true" ]; then
+            grep -q '^CONFIG_LRU_GEN=y$' out/.config
+            grep -q '^CONFIG_LRU_GEN_ENABLED=y$' out/.config
+            grep -q '^CONFIG_CRYPTO_LZ4=y$' out/.config
+            grep -q 'default_compressor = "lz4";' drivers/block/zram/zram_drv.c
+            grep -q 'strcmp(compressor, "lz4")' drivers/block/zram/zram_drv.c
+            grep -q 'int vm_swappiness = 100;' mm/vmscan.c
+            grep -q 'lru_gen_min_ttl __read_mostly = HZ;' mm/vmscan.c
+            if [ -f drivers/net/rekernel/Kconfig ]; then
+              grep -q '^CONFIG_REKERNEL=y$' out/.config
+            fi
           fi
           if [ "${{ inputs.strip_debug }}" = "true" ]; then
             grep -q '^CONFIG_BBG=y$' out/.config
@@ -312,6 +327,12 @@ jobs:
             ! grep -q '^CONFIG_SPMI_MSM_PMIC_ARB_DEBUG=y$' out/.config
             ! grep -q '^CONFIG_SPMI_QTI_GLINK_DEBUG=y$' out/.config
             ! grep -q '^CONFIG_PRINTK_CALLER=y$' out/.config
+            ! grep -q '^CONFIG_QCOM_RTB=y$' out/.config
+            ! grep -q '^CONFIG_QCOM_RTB_QGKI=y$' out/.config
+            ! grep -q '^CONFIG_QCOM_RTB_SEPARATE_CPUS=y$' out/.config
+            ! grep -q '^CONFIG_FUNCTION_ERROR_INJECTION=y$' out/.config
+            ! grep -q '^CONFIG_MAGIC_SYSRQ=y$' out/.config
+            grep -q 'current_uid().val % 100000' kernel/configs.c
             grep -q 'COS17_STEALTH_PROC_VERSION' fs/proc/version.c
           fi
 
