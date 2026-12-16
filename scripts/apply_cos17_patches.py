@@ -206,10 +206,12 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
         "F2FS_FS", "F2FS_FS_XATTR", "F2FS_FS_POSIX_ACL", "F2FS_FS_SECURITY",
         "F2FS_FS_COMPRESSION", "F2FS_FS_LZ4", "F2FS_FS_ZSTD",
         "OVERLAY_FS", "OVERLAY_FS_REDIRECT_ALWAYS_FOLLOW",
+        "TMPFS_XATTR", "CGROUP_PIDS",
         "COMPAT", "COMPAT_VDSO", "DM_USER", "BOOT_CONFIG", "LIBXBC",
         "IKCONFIG", "IKCONFIG_PROC",
-        "BPF", "BPF_SYSCALL", "BPF_JIT", "BPF_JIT_ALWAYS_ON",
-        "SECURITY_SELINUX", "SECURITY_SELINUX_DEVELOP",
+        "BPF", "BPF_SYSCALL", "BPF_JIT", "BPF_JIT_ALWAYS_ON", "BPF_UNPRIV_DEFAULT_OFF",
+        "SECURITY_SELINUX", "SECURITY_SELINUX_DEVELOP", "SECURITY_DMESG_RESTRICT",
+        "STACKPROTECTOR", "STACKPROTECTOR_STRONG",
         "ZRAM", "ZRAM_WRITEBACK", "CRYPTO_ZSTD", "CRYPTO_LZ4",
         "ARM64_CRYPTO", "CRYPTO_CHACHA20_NEON", "CRYPTO_POLY1305_NEON",
         "CRYPTO_NHPOLY1305_NEON", "CRYPTO_GHASH_ARM64_CE", "CRYPTO_AES_ARM64_CE_CCM",
@@ -218,10 +220,13 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
         "IP_NF_TARGET_TTL", "IP6_NF_TARGET_HL", "NETFILTER_XT_TARGET_HL",
         "PSI", "FREEZER", "CGROUP_FREEZER",
         "LTO", "LTO_CLANG", "THINLTO", "LLVM_POLLY",
-        "SCHED_WALT", "HZ_250", "WQ_POWER_EFFICIENT_DEFAULT", "SUSPEND_SKIP_SYNC",
+        "SCHED_WALT", "HZ_250", "RCU_BOOST", "WQ_POWER_EFFICIENT_DEFAULT", "SUSPEND_SKIP_SYNC",
         "BLK_CGROUP_IOCOST", "BLK_CGROUP_IOPRIO", "MQ_IOSCHED_KYBER",
     ):
         sc("--enable", opt)
+
+    # Finer 5% UCLAMP granularity matching Android 12-17 GKI (instead of coarse 20% with 5 buckets)
+    sc("--set-val", "UCLAMP_BUCKETS_COUNT", "20")
 
     # Enable BBR2 + FQ default qdisc if tcp_bbr2.c exists (otherwise fallback default qdisc to FQ-CoDel)
     if os.path.exists(os.path.join(kroot, "net/ipv4/tcp_bbr2.c")):
@@ -236,12 +241,10 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
             sc("--disable", opt)
     sc("--set-str", "CMDLINE", "quiet")
 
-    # MGLRU + MEMCG + Re:Kernel
+    # MGLRU + MEMCG (Re:Kernel intentionally excluded to eliminate /proc/rekernel & netlink leaks)
     if args.ram_vm_tuning:
         for opt in ("LRU_GEN", "LRU_GEN_ENABLED", "MEMCG", "MEMCG_SWAP", "MEMCG_SWAP_ENABLED"):
             sc("--enable", opt)
-        if os.path.exists(os.path.join(kroot, "drivers/net/rekernel/Kconfig")):
-            sc("--enable", "REKERNEL")
         sc("--disable", "LRU_GEN_STATS")
         sc("--disable", "SLUB_MEMCG_SYSFS_ON")
 
@@ -281,8 +284,9 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
     if args.enable_fgetpriority:
         sc("--enable", "FGETPRIORITY")
 
-    # Strip debug / profiler overhead (keep IKCONFIG_PROC=y for Android 17 system_server;
-    # app-level stealth is enforced in kernel/configs.c via app_id >= 10000 gate)
+    # Strip debug / profiler / dead foreign driver & test overhead
+    # (keep IKCONFIG_PROC=y for Android 17 system_server & STACKPROTECTOR_STRONG=y for kernel hardening;
+    #  app-level stealth is enforced in kernel/configs.c via app_id >= 10000 open+read gate)
     if args.strip_debug:
         for opt in (
             "DEBUG_KERNEL", "DEBUG_FS", "DEBUG_BUGVERBOSE", "DEBUG_STACK_USAGE",
@@ -298,9 +302,12 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
             "QCOM_RTB", "QCOM_RTB_QGKI", "QCOM_RTB_SEPARATE_CPUS",
             "QTI_TZ_LOG", "MSM_REMOTEQDSS", "MSM_IDLE_STATS",
             "INTERCONNECT_TEST", "USB_EHSET_TEST_FIXTURE", "USB_LINK_LAYER_TEST",
+            "SCSI_UFS_HISI", "PCIE_KIRIN", "THERMAL_EMULATION",
+            "NETFILTER_XT_TARGET_TRACE", "NL80211_TESTMODE",
+            "TOUCHSCREEN_SYNAPTICS_DSX_TEST_REPORTING",
             "UPROBES", "SCHED_DEBUG", "DYNAMIC_DEBUG", "DEBUG_INFO_BTF_SYSFS", "PRINTK_CALLER",
             "FUNCTION_ERROR_INJECTION", "MAGIC_SYSRQ",
-            "STACKPROTECTOR", "STACKPROTECTOR_STRONG", "EROFS_FS_DEBUG", "F2FS_CHECK_FS",
+            "EROFS_FS_DEBUG", "F2FS_CHECK_FS",
         ):
             sc("--disable", opt)
 
@@ -576,23 +583,208 @@ def patch_susfs_proc_fd(kroot: str) -> None:
 
 
 def patch_ikconfig_app_stealth(kroot: str) -> None:
-    """Keep /proc/config.gz working for Android system services (app_id < 10000) while blocking user/banking apps (app_id >= 10000)."""
+    """Keep /proc/config.gz working for Android system services (app_id < 10000) while blocking user/banking apps (app_id >= 10000) at both open() and read()."""
     def _configs(txt: str) -> str:
-        if "/* COS17_STEALTH_IKCONFIG */" in txt:
-            return txt
         inc_anchor = "#include <linux/uaccess.h>"
         fn_anchor = "return simple_read_from_buffer(buf, len, offset,"
+        fops_anchor = "static const struct file_operations ikconfig_file_ops = {\n\t.owner = THIS_MODULE,\n\t.read = ikconfig_read_current,"
         assert inc_anchor in txt and fn_anchor in txt, "Anchors missing in kernel/configs.c"
+        assert fops_anchor in txt or "COS17_STEALTH_IKCONFIG_OPEN" in txt, "Anchor ikconfig_file_ops missing in kernel/configs.c"
         if "#include <linux/cred.h>" not in txt:
             txt = txt.replace(inc_anchor, inc_anchor + "\n#include <linux/cred.h>", 1)
-        gate = (
-            "/* COS17_STEALTH_IKCONFIG */\n"
-            "\tif ((current_uid().val % 100000) >= 10000)\n"
-            "\t\treturn -EACCES;\n\n\t"
-        )
-        return txt.replace(fn_anchor, gate + fn_anchor, 1)
+        if "/* COS17_STEALTH_IKCONFIG */" not in txt:
+            gate = (
+                "/* COS17_STEALTH_IKCONFIG */\n"
+                "\tif ((current_uid().val % 100000) >= 10000)\n"
+                "\t\treturn -EACCES;\n\n\t"
+            )
+            txt = txt.replace(fn_anchor, gate + fn_anchor, 1)
+        if "/* COS17_STEALTH_IKCONFIG_OPEN */" not in txt:
+            open_fn = (
+                "static int ikconfig_open_current(struct inode *inode, struct file *file)\n"
+                "{\n"
+                "\t/* COS17_STEALTH_IKCONFIG_OPEN */\n"
+                "\tif ((current_uid().val % 100000) >= 10000)\n"
+                "\t\treturn -EACCES;\n"
+                "\treturn 0;\n"
+                "}\n\n"
+                "static const struct file_operations ikconfig_file_ops = {\n"
+                "\t.owner = THIS_MODULE,\n"
+                "\t.open = ikconfig_open_current,\n"
+                "\t.read = ikconfig_read_current,"
+            )
+            txt = txt.replace(fops_anchor, open_fn, 1)
+        return txt
 
-    patch_file(os.path.join(kroot, "kernel/configs.c"), "ikconfig app-UID stealth gate", _configs)
+    patch_file(os.path.join(kroot, "kernel/configs.c"), "ikconfig app-UID stealth gate (open+read)", _configs)
+
+
+def patch_nomount_stealth(kroot: str) -> None:
+    """Prevent built-in NoMount from creating world-readable /sys/module/nomount/version via __modver."""
+    def _nomount(txt: str) -> str:
+        marker = "COS17_NOMOUNT_NO_SYSFS_MODVER"
+        if marker in txt:
+            return txt
+        target = "MODULE_VERSION(NOMOUNT_VERSION);"
+        assert target in txt, "Anchor MODULE_VERSION(NOMOUNT_VERSION); not found in fs/nomount/nomount.c"
+        return txt.replace(
+            target,
+            f"/* {marker}: omit built-in /sys/module/nomount/version */",
+            1,
+        )
+
+    patch_file(os.path.join(kroot, "fs/nomount/nomount.c"), "NoMount strip built-in MODULE_VERSION sysfs entry", _nomount)
+
+
+def patch_fgetpriority_stealth(kroot: str) -> None:
+    """Keep fgetpriority self-patch independent of kallsyms lookup on gphook_find_user so it can be safely hidden."""
+    def _raw(txt: str) -> str:
+        marker = "COS17_FGETPRIORITY_KALLSYMS_SAFE"
+        if marker in txt:
+            return txt
+        target = "int ret = arm64_b_or_bl_patch(hook_p, get_ksym_size(hook_p, estimate_sz), hook_p, tgt);"
+        assert target in txt, "Anchor self_patch_hook not found in drivers/fgetpriority/routine_raw.c"
+        replacement = (
+            f"/* {marker} */ "
+            "int ret = arm64_b_or_bl_patch(hook_p, estimate_sz, hook_p, tgt);"
+        )
+        return txt.replace(target, replacement, 1)
+
+    patch_file(
+        os.path.join(kroot, "drivers/fgetpriority/routine_raw.c"),
+        "fgetpriority kallsyms-independent self-patch",
+        _raw,
+    )
+
+
+def patch_kallsyms_extra_hide(kroot: str) -> None:
+    """Extend SuSFS build-time scripts/kallsyms.c filter to also hide fgetpriority, NoMount, and Baseband Guard symbols."""
+    def _ksym(txt: str) -> str:
+        marker = "COS17_EXTRA_KALLSYMS_HIDE"
+        if marker in txt:
+            return txt
+        target = (
+            "\tif (ksu_susfs_symbol_hide) {\n"
+            "\t\tconst char * const *p;\n\n"
+            "\t\tfor (p = ksu_susfs_prefixes; *p; p++)\n"
+            "\t\t\tif (!strcmp(sym_name, *p))\n"
+            "\t\t\t\treturn 0;\n"
+            "\t}"
+        )
+        assert target in txt, "Anchor ksu_susfs_symbol_hide loop not found in scripts/kallsyms.c"
+        replacement = (
+            "\tif (ksu_susfs_symbol_hide) {\n"
+            f"\t\t/* {marker}: also strip fgetpriority, NoMount, and Baseband Guard symbols */\n"
+            "\t\tstatic const char * const cos17_extra_hide_prefixes[] = {\n"
+            '\t\t\t"fgetpriority",\n'
+            '\t\t\t"gphook_",\n'
+            '\t\t\t"nomount",\n'
+            '\t\t\t"nm_key_",\n'
+            '\t\t\t"baseband_guard",\n'
+            '\t\t\t"bbg_",\n'
+            '\t\t\t"bb_file_permission",\n'
+            '\t\t\t"bb_file_ioctl",\n'
+            '\t\t\t"bb_inode_setattr",\n'
+            '\t\t\t"bb_bprm_set_creds",\n'
+            '\t\t\t"bb_cred_",\n'
+            '\t\t\t"is_allowed_partition_dev_resolve",\n'
+            "\t\t\tNULL\n"
+            "\t\t};\n"
+            "\t\tconst char * const *p;\n\n"
+            "\t\tfor (p = ksu_susfs_prefixes; *p; p++)\n"
+            "\t\t\tif (!strcmp(sym_name, *p))\n"
+            "\t\t\t\treturn 0;\n"
+            "\t\tfor (p = cos17_extra_hide_prefixes; *p; p++)\n"
+            "\t\t\tif (!strncmp(sym_name, *p, strlen(*p)))\n"
+            "\t\t\t\treturn 0;\n"
+            "\t}"
+        )
+        return txt.replace(target, replacement, 1)
+
+    patch_file(os.path.join(kroot, "scripts/kallsyms.c"), "kallsyms extra add-on symbol hiding", _ksym)
+
+
+def patch_driver_safety_fixes(kroot: str) -> None:
+    """Fix verified memory-safety & crash bugs in Xiaomi 5.4 thermal_core.c and goodix_ts_core.c."""
+    # 1. drivers/thermal/thermal_core.c: fix 4096-into-128 BSS overflow + format-string bugs
+    def _thermal(txt: str) -> str:
+        replacements = [
+            (
+                "\treturn snprintf(buf, PAGE_SIZE, boost_buf);",
+                '\treturn scnprintf(buf, PAGE_SIZE, "%s", boost_buf);',
+            ),
+            (
+                "\tint ret;\n\tret = snprintf(boost_buf, PAGE_SIZE, buf);",
+                '\tscnprintf(boost_buf, sizeof(boost_buf), "%s", buf);',
+            ),
+            (
+                "\treturn snprintf(buf, PAGE_SIZE, board_sensor_temp);",
+                '\treturn scnprintf(buf, PAGE_SIZE, "%s", board_sensor_temp);',
+            ),
+            (
+                "\tsnprintf(board_sensor_temp, PAGE_SIZE, buf);",
+                '\tscnprintf(board_sensor_temp, sizeof(board_sensor_temp), "%s", buf);',
+            ),
+            (
+                "\treturn snprintf(buf, PAGE_SIZE, board_sensor_second_temp);",
+                '\treturn scnprintf(buf, PAGE_SIZE, "%s", board_sensor_second_temp);',
+            ),
+            (
+                "\tsnprintf(board_sensor_second_temp, PAGE_SIZE, buf);",
+                '\tscnprintf(board_sensor_second_temp, sizeof(board_sensor_second_temp), "%s", buf);',
+            ),
+        ]
+        if 'sizeof(boost_buf)' in txt and 'sizeof(board_sensor_second_temp)' in txt:
+            return txt
+        for old, new in replacements:
+            assert old in txt, f"Anchor not found in drivers/thermal/thermal_core.c: {old!r}"
+            txt = txt.replace(old, new, 1)
+        return txt
+
+    patch_file(
+        os.path.join(kroot, "drivers/thermal/thermal_core.c"),
+        "thermal_core.c BSS overflow & format-string fix",
+        _thermal,
+    )
+
+    # 2. drivers/input/touchscreen/goodix_9916/goodix_ts_core.c: fix missing braces + unbalanced pm_runtime_enable
+    def _goodix(txt: str) -> str:
+        if "pm_runtime_enabled(global_spi_parent_device)" in txt:
+            return txt
+        pairs = [
+            (
+                "\t\tif (global_spi_parent_device != NULL)\n"
+                "\t\t\tpm_runtime_set_autosuspend_delay(global_spi_parent_device, 250);\n"
+                "\t\t\tpm_runtime_use_autosuspend(global_spi_parent_device);\n"
+                "\t\t\tpm_runtime_enable(global_spi_parent_device);",
+                "\t\tif (global_spi_parent_device != NULL) {\n"
+                "\t\t\tpm_runtime_set_autosuspend_delay(global_spi_parent_device, 250);\n"
+                "\t\t\tpm_runtime_use_autosuspend(global_spi_parent_device);\n"
+                "\t\t\tif (!pm_runtime_enabled(global_spi_parent_device))\n"
+                "\t\t\t\tpm_runtime_enable(global_spi_parent_device);\n"
+                "\t\t}",
+            ),
+            (
+                "\t\tif (global_spi_parent_device != NULL)\n"
+                "\t\t\tpm_runtime_set_autosuspend_delay(global_spi_parent_device, 50);\n"
+                "\t\t\tpm_runtime_use_autosuspend(global_spi_parent_device);\n"
+                "\t\t\tpm_runtime_enable(global_spi_parent_device);",
+                "\t\tif (global_spi_parent_device != NULL) {\n"
+                "\t\t\tpm_runtime_set_autosuspend_delay(global_spi_parent_device, 50);\n"
+                "\t\t\tpm_runtime_use_autosuspend(global_spi_parent_device);\n"
+                "\t\t\tif (!pm_runtime_enabled(global_spi_parent_device))\n"
+                "\t\t\t\tpm_runtime_enable(global_spi_parent_device);\n"
+                "\t\t}",
+            ),
+        ]
+        for old, new in pairs:
+            assert old in txt, "Anchor global_spi_parent_device block not found in goodix_ts_core.c"
+            txt = txt.replace(old, new, 1)
+        return txt
+
+    goodix_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_ts_core.c")
+    if os.path.exists(goodix_path):
+        patch_file(goodix_path, "goodix_ts_core.c missing braces & pm_runtime_enable guard", _goodix)
 
 
 def patch_proc_version_app_stealth(kroot: str) -> None:
@@ -645,9 +837,15 @@ def main():
     ap.add_argument("--strip-debug", action="store_true")
     args = ap.parse_args()
 
+    patch_driver_safety_fixes(args.kernel_root)
     if args.enable_ksu_susfs:
         patch_bakasu_54_compat(args.kernel_root)
         patch_susfs_proc_fd(args.kernel_root)
+        patch_kallsyms_extra_hide(args.kernel_root)
+    if args.enable_nomount:
+        patch_nomount_stealth(args.kernel_root)
+    if args.enable_fgetpriority:
+        patch_fgetpriority_stealth(args.kernel_root)
     if args.coloros17_mode:
         patch_uts_510(args.kernel_root, args.localversion)
         patch_coloros17_selinux_gate(args.kernel_root)

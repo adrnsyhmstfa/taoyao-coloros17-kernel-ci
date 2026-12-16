@@ -4,7 +4,7 @@ set -euo pipefail
 # Pack a ColorOS 17-safe Boot-Only AnyKernel3 ZIP (NEVER overwrites vendor_boot or dtbo!)
 IMAGE_PATH="${1:?Usage: $0 <Image> <out_zip> <kernel_string> [full_mode:true|false] [dtb_path] [dtbo_path]}"
 OUT_ZIP="${2:?Missing out_zip}"
-KERNEL_STR="${3:-Arunika-COS17 (KSU-Next + SuSFS v2.4.0 + NoMount + fgetpriority)}"
+KERNEL_STR="${3:-Arunika-COS17 (BakaSU + SuSFS v2.4.0 + NoMount + fgetpriority)}"
 FULL_MODE="${4:-false}"
 DTB_PATH="${5:-}"
 DTBO_PATH="${6:-}"

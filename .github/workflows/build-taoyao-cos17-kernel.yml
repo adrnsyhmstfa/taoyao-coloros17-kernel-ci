@@ -36,7 +36,7 @@ on:
         type: boolean
         default: true
       ram_vm_tuning:
-        description: "Enable MGLRU 1000ms + MEMCG + ZRAM zstd + page_cluster=0 + VM tuning"
+        description: "Enable MGLRU 1000ms + MEMCG + ZRAM lz4 + page_cluster=0 + VM tuning"
         type: boolean
         default: true
       strip_debug:
@@ -187,26 +187,6 @@ jobs:
           bash /tmp/bbg_setup.sh
           echo "[OK] Baseband Guard integrated cleanly."
 
-      - name: Integrate Re:Kernel (binder freezer helper)
-        if: ${{ inputs.ram_vm_tuning }}
-        run: |
-          set -euo pipefail
-          cd kernel
-          if grep -q "cgroup_task_frozen" kernel/cgroup/cgroup.c 2>/dev/null; then
-            if [ ! -d /tmp/nongki ]; then
-              git clone --depth=1 -b mainline https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git /tmp/nongki
-            fi
-            cp /tmp/nongki/Patches/Rekernel/rekernel_patches.sh ./
-            bash rekernel_patches.sh
-            cp /tmp/nongki/Patches/Rekernel/rekernel_extra.patch ./
-            patch -p1 --forward < rekernel_extra.patch || true
-            rm -f rekernel_patches.sh rekernel_extra.patch
-            find . -name '*.rej' -o -name '*.orig' -delete
-            echo "[OK] Re:Kernel integrated cleanly."
-          else
-            echo "[WARN] cgroup_task_frozen not found; skipping Re:Kernel."
-          fi
-
       - name: Apply ColorOS 17 native source patches & release defconfig
         run: |
           python3 scripts/apply_cos17_patches.py \
@@ -244,7 +224,7 @@ jobs:
           make "${MAKE_ARGS[@]}" taoyao_defconfig
 
           echo "=== Key Config Verification ==="
-          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_KSU_MULTI_MANAGER_SUPPORT|CONFIG_KPROBES|CONFIG_KRETPROBES|CONFIG_KALLSYMS_ALL|CONFIG_NOMOUNT|CONFIG_FGETPRIORITY|CONFIG_BBG|CONFIG_REKERNEL|CONFIG_PSI|CONFIG_CGROUP_FREEZER|CONFIG_IKCONFIG_PROC|CONFIG_LRU_GEN|CONFIG_MEMCG|CONFIG_EROFS_FS|CONFIG_F2FS_FS_COMPRESSION|CONFIG_ZRAM_WRITEBACK|CONFIG_NET_SCH_FQ|CONFIG_DEFAULT_FQ|CONFIG_DEFAULT_NET_SCH|CONFIG_MQ_IOSCHED_KYBER|CONFIG_DM_USER|CONFIG_BOOT_CONFIG|CONFIG_DEFAULT_TCP_CONG|CONFIG_DEBUG_KERNEL|CONFIG_DEBUG_FS|CONFIG_DEBUG_INFO|CONFIG_IKHEADERS|CONFIG_PAGE_OWNER|CONFIG_UPROBES)' out/.config || true
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_KSU_MULTI_MANAGER_SUPPORT|CONFIG_KPROBES|CONFIG_KRETPROBES|CONFIG_KALLSYMS_ALL|CONFIG_NOMOUNT|CONFIG_FGETPRIORITY|CONFIG_BBG|CONFIG_REKERNEL|CONFIG_PSI|CONFIG_CGROUP_FREEZER|CONFIG_CGROUP_PIDS|CONFIG_TMPFS_XATTR|CONFIG_UCLAMP_BUCKETS_COUNT|CONFIG_RCU_BOOST|CONFIG_BPF_UNPRIV_DEFAULT_OFF|CONFIG_SECURITY_DMESG_RESTRICT|CONFIG_STACKPROTECTOR|CONFIG_IKCONFIG_PROC|CONFIG_LRU_GEN|CONFIG_MEMCG|CONFIG_EROFS_FS|CONFIG_F2FS_FS_COMPRESSION|CONFIG_ZRAM_WRITEBACK|CONFIG_NET_SCH_FQ|CONFIG_DEFAULT_FQ|CONFIG_DEFAULT_NET_SCH|CONFIG_MQ_IOSCHED_KYBER|CONFIG_DM_USER|CONFIG_BOOT_CONFIG|CONFIG_DEFAULT_TCP_CONG|CONFIG_DEBUG_KERNEL|CONFIG_DEBUG_FS|CONFIG_DEBUG_INFO|CONFIG_IKHEADERS|CONFIG_PAGE_OWNER|CONFIG_UPROBES)' out/.config || true
 
           grep -q '^CONFIG_EROFS_FS=y$' out/.config
           grep -q '^CONFIG_ZRAM_WRITEBACK=y$' out/.config
@@ -261,6 +241,14 @@ jobs:
           grep -q '^CONFIG_MQ_IOSCHED_KYBER=y$' out/.config
           grep -q '^CONFIG_PSI=y$' out/.config
           grep -q '^CONFIG_CGROUP_FREEZER=y$' out/.config
+          grep -q '^CONFIG_CGROUP_PIDS=y$' out/.config
+          grep -q '^CONFIG_TMPFS_XATTR=y$' out/.config
+          grep -q '^CONFIG_UCLAMP_BUCKETS_COUNT=20$' out/.config
+          grep -q '^CONFIG_RCU_BOOST=y$' out/.config
+          grep -q '^CONFIG_BPF_UNPRIV_DEFAULT_OFF=y$' out/.config
+          grep -q '^CONFIG_SECURITY_DMESG_RESTRICT=y$' out/.config
+          grep -q '^CONFIG_STACKPROTECTOR=y$' out/.config
+          grep -q '^CONFIG_STACKPROTECTOR_STRONG=y$' out/.config
           grep -q '^CONFIG_SECCOMP=y$' out/.config
           grep -q '^CONFIG_SECCOMP_FILTER=y$' out/.config
           grep -q '^CONFIG_CRYPTO_CHACHA20_NEON=y$' out/.config
@@ -269,6 +257,12 @@ jobs:
           grep -q '^CONFIG_CRYPTO_GHASH_ARM64_CE=y$' out/.config
           grep -q '^CONFIG_CRYPTO_AES_ARM64_CE_CCM=y$' out/.config
           grep -q '^CONFIG_CRYPTO_SHA512_ARM64=y$' out/.config
+          ! grep -q '^CONFIG_REKERNEL=y$' out/.config
+          grep -q 'sizeof(boost_buf)' drivers/thermal/thermal_core.c
+          grep -q 'sizeof(board_sensor_second_temp)' drivers/thermal/thermal_core.c
+          if [ -f drivers/input/touchscreen/goodix_9916/goodix_ts_core.c ]; then
+            grep -q 'pm_runtime_enabled(global_spi_parent_device)' drivers/input/touchscreen/goodix_9916/goodix_ts_core.c
+          fi
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
             grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config
@@ -289,14 +283,18 @@ jobs:
             ! grep -q '^CONFIG_KPROBES=y$' out/.config
             grep -q 'susfs_sus_kstat_spoof_proc_fd_seq_show' fs/proc/fd.c
             grep -q 'bypass_orig_flow:' fs/proc/fd.c
+            grep -q 'COS17_EXTRA_KALLSYMS_HIDE' scripts/kallsyms.c
             grep -q 'COS17_CLEAN_VERSION_NAME' KernelSU/kernel/Kbuild
             ! grep -q -- '-dirty' KernelSU/kernel/Kbuild
           fi
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
             grep -q '^CONFIG_NOMOUNT=y$' out/.config
+            grep -q 'COS17_NOMOUNT_NO_SYSFS_MODVER' fs/nomount/nomount.c
+            ! grep -q '^MODULE_VERSION(' fs/nomount/nomount.c
           fi
           if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
             grep -q '^CONFIG_FGETPRIORITY=y$' out/.config
+            grep -q 'COS17_FGETPRIORITY_KALLSYMS_SAFE' drivers/fgetpriority/routine_raw.c
           fi
           if [ "${{ inputs.ram_vm_tuning }}" = "true" ]; then
             grep -q '^CONFIG_LRU_GEN=y$' out/.config
@@ -306,9 +304,6 @@ jobs:
             grep -q 'strcmp(compressor, "lz4")' drivers/block/zram/zram_drv.c
             grep -q 'int vm_swappiness = 100;' mm/vmscan.c
             grep -q 'lru_gen_min_ttl __read_mostly = HZ;' mm/vmscan.c
-            if [ -f drivers/net/rekernel/Kconfig ]; then
-              grep -q '^CONFIG_REKERNEL=y$' out/.config
-            fi
           fi
           if [ "${{ inputs.strip_debug }}" = "true" ]; then
             grep -q '^CONFIG_BBG=y$' out/.config
@@ -332,7 +327,14 @@ jobs:
             ! grep -q '^CONFIG_QCOM_RTB_SEPARATE_CPUS=y$' out/.config
             ! grep -q '^CONFIG_FUNCTION_ERROR_INJECTION=y$' out/.config
             ! grep -q '^CONFIG_MAGIC_SYSRQ=y$' out/.config
+            ! grep -q '^CONFIG_SCSI_UFS_HISI=y$' out/.config
+            ! grep -q '^CONFIG_PCIE_KIRIN=y$' out/.config
+            ! grep -q '^CONFIG_THERMAL_EMULATION=y$' out/.config
+            ! grep -q '^CONFIG_NETFILTER_XT_TARGET_TRACE=y$' out/.config
+            ! grep -q '^CONFIG_NL80211_TESTMODE=y$' out/.config
+            ! grep -q '^CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_TEST_REPORTING=y$' out/.config
             grep -q 'current_uid().val % 100000' kernel/configs.c
+            grep -q 'COS17_STEALTH_IKCONFIG_OPEN' kernel/configs.c
             grep -q 'COS17_STEALTH_PROC_VERSION' fs/proc/version.c
           fi
 
@@ -385,12 +387,15 @@ jobs:
           fi
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
             grep -qi 'nomount' "$MAP"
-            echo "[OK] Verified NoMount symbols"
+            ! strings "$IMG" | grep -q '^nomount\.version='
+            echo "[OK] Verified NoMount symbols (no /sys/module/nomount/version leak)"
           fi
           if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
             grep -qi 'fgetpriority' "$MAP"
             echo "[OK] Verified fgetpriority symbols"
           fi
+          ! strings "$IMG" | grep -q '/proc/rekernel'
+          echo "[OK] Verified Re:Kernel is completely absent"
 
       - name: Pack AnyKernel3 Flashable ZIP & Checksums
         run: |
@@ -447,8 +452,8 @@ jobs:
             - BakaSU (main, UAPI 6, inline hook) + SuSFS v2.4.0: `${{ inputs.enable_ksu_susfs }}`
             - NoMount: `${{ inputs.enable_nomount }}`
             - fgetpriority: `${{ inputs.enable_fgetpriority }}`
-            - MGLRU + MEMCG + ZRAM zstd+writeback + F2FS compression + FQ/FQ-CoDel + Kyber + VM tuning: `${{ inputs.ram_vm_tuning }}`
-            - Zero-debug release strip: `${{ inputs.strip_debug }}`
+            - MGLRU + MEMCG + ZRAM lz4+writeback + F2FS compression + FQ/FQ-CoDel + Kyber + VM tuning: `${{ inputs.ram_vm_tuning }}`
+            - Zero-debug release strip & hardening: `${{ inputs.strip_debug }}`
           files: |
             dist/${{ env.ZIP_NAME }}
             dist/SHA256SUMS.txt
