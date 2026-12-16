@@ -787,6 +787,39 @@ def patch_driver_safety_fixes(kroot: str) -> None:
         patch_file(goodix_path, "goodix_ts_core.c missing braces & pm_runtime_enable guard", _goodix)
 
 
+def patch_binder_freeze(kroot: str) -> None:
+    """Re-enable BINDER_FREEZE & BINDER_GET_FROZEN_INFO ioctls in drivers/android/binder.c (reverts stale 2023 LineageOS #if 0 hack for Android 17 CachedAppOptimizer)."""
+    def _binder(txt: str) -> str:
+        marker = "/* COS17_BINDER_FREEZE_ENABLED */"
+        if marker in txt:
+            return txt
+        pat_open = "#if 0\n\tcase BINDER_FREEZE: {"
+        pat_close = (
+            "\t\tbreak;\n"
+            "\t}\n"
+            "#endif\n"
+            "\tcase BINDER_ENABLE_ONEWAY_SPAM_DETECTION: {"
+        )
+        if pat_open in txt:
+            assert pat_close in txt, "Anchor '#endif / case BINDER_ENABLE_ONEWAY_SPAM_DETECTION:' not found in drivers/android/binder.c"
+            txt = txt.replace(pat_open, f"\t{marker}\n\tcase BINDER_FREEZE: {{", 1)
+            txt = txt.replace(
+                pat_close,
+                "\t\tbreak;\n\t}\n\tcase BINDER_ENABLE_ONEWAY_SPAM_DETECTION: {",
+                1,
+            )
+            return txt
+        plain_case = "\tcase BINDER_FREEZE: {"
+        assert plain_case in txt, "Anchor 'case BINDER_FREEZE:' not found in drivers/android/binder.c"
+        return txt.replace(plain_case, f"\t{marker}\n{plain_case}", 1)
+
+    patch_file(
+        os.path.join(kroot, "drivers/android/binder.c"),
+        "enable BINDER_FREEZE & BINDER_GET_FROZEN_INFO ioctls",
+        _binder,
+    )
+
+
 def patch_proc_version_app_stealth(kroot: str) -> None:
     """Block unprivileged user apps (app_id >= 10000) from opening /proc/version (-EACCES), matching stock Android SELinux."""
     def _proc_ver(txt: str) -> str:
@@ -838,6 +871,7 @@ def main():
     args = ap.parse_args()
 
     patch_driver_safety_fixes(args.kernel_root)
+    patch_binder_freeze(args.kernel_root)
     if args.enable_ksu_susfs:
         patch_bakasu_54_compat(args.kernel_root)
         patch_susfs_proc_fd(args.kernel_root)

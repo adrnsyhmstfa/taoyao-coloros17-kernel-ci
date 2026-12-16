@@ -258,6 +258,7 @@ jobs:
           grep -q '^CONFIG_CRYPTO_AES_ARM64_CE_CCM=y$' out/.config
           grep -q '^CONFIG_CRYPTO_SHA512_ARM64=y$' out/.config
           ! grep -q '^CONFIG_REKERNEL=y$' out/.config
+          grep -q 'COS17_BINDER_FREEZE_ENABLED' drivers/android/binder.c
           grep -q 'sizeof(boost_buf)' drivers/thermal/thermal_core.c
           grep -q 'sizeof(board_sensor_second_temp)' drivers/thermal/thermal_core.c
           if [ -f drivers/input/touchscreen/goodix_9916/goodix_ts_core.c ]; then
