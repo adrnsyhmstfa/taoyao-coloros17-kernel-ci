@@ -8062,6 +8062,154 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(tfa98xx_pga_path):
         patch_file(tfa98xx_pga_path, "tfa98xx.c fix unsigned int value < 0 check in tfa98xx_dbgfs_pga_gain_get", _tfa98xx_pga)
 
+    def _sleep_stats_null(txt: str) -> str:
+        marker = "/* COS17_SLEEP_STATS_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old1 = (
+            "\toffset_addr = devm_ioremap(&pdev->dev, res->start + config->offset_addr, sizeof(u32));\n"
+            "\tif (IS_ERR(offset_addr)) {\n"
+            "\t\tret = PTR_ERR(offset_addr);\n"
+            "\t\tgoto fail_device_create;\n"
+            "\t}"
+        )
+        new1 = (
+            "\toffset_addr = devm_ioremap(&pdev->dev, res->start + config->offset_addr, sizeof(u32));\n"
+            f"\tif (!offset_addr) {{ {marker}\n"
+            "\t\tret = -ENOMEM;\n"
+            "\t\tgoto fail_device_create;\n"
+            "\t}"
+        )
+        old2 = (
+            "\tstats_data->config = devm_kcalloc(&pdev->dev, config->num_records,\n"
+            "\t\t\t\tsizeof(struct stats_config *), GFP_KERNEL);\n\n"
+            "\tstats_data->reg = devm_kcalloc(&pdev->dev, config->num_records, sizeof(void __iomem *),\n"
+            "\t\t\t\tGFP_KERNEL);\n\n"
+            "\tfor (i = 0; i < config->num_records; i++) {"
+        )
+        new2 = (
+            "\tstats_data->config = devm_kcalloc(&pdev->dev, config->num_records,\n"
+            "\t\t\t\tsizeof(struct stats_config *), GFP_KERNEL);\n\n"
+            "\tstats_data->reg = devm_kcalloc(&pdev->dev, config->num_records, sizeof(void __iomem *),\n"
+            "\t\t\t\tGFP_KERNEL);\n"
+            "\tif (!stats_data->config || !stats_data->reg) {\n"
+            "\t\tret = -ENOMEM;\n"
+            "\t\tgoto fail_device_create;\n"
+            "\t}\n\n"
+            "\tfor (i = 0; i < config->num_records; i++) {"
+        )
+        old3 = (
+            "\toffset_addr = devm_ioremap(&pdev->dev, res->start + config->ddr_offset_addr, sizeof(u32));\n"
+            "\tif (IS_ERR(offset_addr)) {\n"
+            "\t\tret = PTR_ERR(offset_addr);\n"
+            "\t\tgoto fail_device_create;\n"
+            "\t}"
+        )
+        new3 = (
+            "\toffset_addr = devm_ioremap(&pdev->dev, res->start + config->ddr_offset_addr, sizeof(u32));\n"
+            "\tif (!offset_addr) {\n"
+            "\t\tret = -ENOMEM;\n"
+            "\t\tgoto fail_device_create;\n"
+            "\t}"
+        )
+        assert txt.count(old1) == 1, "Anchor old1 not unique in subsystem_sleep_stats.c"
+        assert txt.count(old2) == 1, "Anchor old2 not unique in subsystem_sleep_stats.c"
+        assert txt.count(old3) == 1, "Anchor old3 not unique in subsystem_sleep_stats.c"
+        txt = txt.replace(old1, new1, 1)
+        txt = txt.replace(old2, new2, 1)
+        return txt.replace(old3, new3, 1)
+
+    sleep_stats_path = os.path.join(kroot, "drivers/soc/qcom/subsystem_sleep_stats.c")
+    if os.path.exists(sleep_stats_path):
+        patch_file(sleep_stats_path, "subsystem_sleep_stats.c fix devm_ioremap IS_ERR & devm_kcalloc NULL checks", _sleep_stats_null)
+
+    def _rimps_log_ioremap(txt: str) -> str:
+        marker = "/* COS17_RIMPS_LOG_IOREMAP_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\tmem_base = devm_ioremap(&pdev->dev, res->start,\n"
+            "\t\t\t\t\tresource_size(res));\n"
+            "\t\tif (IS_ERR(mem_base)) {\n"
+            "\t\t\tret =  PTR_ERR(mem_base);\n"
+            "\t\t\tgoto exit;\n"
+            "\t\t}"
+        )
+        new = (
+            "\t\tmem_base = devm_ioremap(&pdev->dev, res->start,\n"
+            "\t\t\t\t\tresource_size(res));\n"
+            f"\t\tif (!mem_base) {{ {marker}\n"
+            "\t\t\tret = -ENOMEM;\n"
+            "\t\t\tgoto exit;\n"
+            "\t\t}"
+        )
+        assert txt.count(old) == 1, "Anchor mem_base devm_ioremap not unique in rimps_log.c"
+        return txt.replace(old, new, 1)
+
+    rimps_log_path = os.path.join(kroot, "drivers/soc/qcom/rimps_log.c")
+    if os.path.exists(rimps_log_path):
+        patch_file(rimps_log_path, "rimps_log.c fix devm_ioremap IS_ERR check", _rimps_log_ioremap)
+
+    def _rimps_memlat_ioremap(txt: str) -> str:
+        marker = "/* COS17_RIMPS_MEMLAT_IOREMAP_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\tmon->perf_base = devm_ioremap(&pdev->dev, res->start,\n"
+            "\t\t\t\t\t\tresource_size(res));\n"
+            "\t\tif (IS_ERR(mon->perf_base)) {\n"
+            '\t\t\tdev_err(dev, "Unable to map perf-base\\n");\n'
+            "\t\t\treturn -ENOMEM;\n"
+            "\t\t}"
+        )
+        new = (
+            "\t\tmon->perf_base = devm_ioremap(&pdev->dev, res->start,\n"
+            "\t\t\t\t\t\tresource_size(res));\n"
+            f"\t\tif (!mon->perf_base) {{ {marker}\n"
+            '\t\t\tdev_err(dev, "Unable to map perf-base\\n");\n'
+            "\t\t\treturn -ENOMEM;\n"
+            "\t\t}"
+        )
+        assert txt.count(old) == 1, "Anchor mon->perf_base devm_ioremap not unique in rimps_memlat.c"
+        return txt.replace(old, new, 1)
+
+    rimps_memlat_path = os.path.join(kroot, "drivers/soc/qcom/rimps_memlat.c")
+    if os.path.exists(rimps_memlat_path):
+        patch_file(rimps_memlat_path, "rimps_memlat.c fix devm_ioremap IS_ERR check", _rimps_memlat_ioremap)
+
+    def _mem_buf_errptr(txt: str) -> str:
+        marker = "/* COS17_MEM_BUF_ERRPTR_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tif (ret < 0) {\n"
+            '\t\tpr_err("%s: failed to send memory allocation response rc: %d\\n",\n'
+            "\t\t       __func__, ret);\n"
+            "\t\tmutex_lock(&mem_buf_xfer_mem_list_lock);\n"
+            "\t\tlist_del(&xfer_mem->entry);\n"
+            "\t\tmutex_unlock(&mem_buf_xfer_mem_list_lock);\n"
+            "\t\tmem_buf_cleanup_alloc_req(xfer_mem);\n"
+            "\t} else {"
+        )
+        new = (
+            "\tif (ret < 0) {\n"
+            '\t\tpr_err("%s: failed to send memory allocation response rc: %d\\n",\n'
+            "\t\t       __func__, ret);\n"
+            f"\t\tif (!IS_ERR_OR_NULL(xfer_mem)) {{ {marker}\n"
+            "\t\t\tmutex_lock(&mem_buf_xfer_mem_list_lock);\n"
+            "\t\t\tlist_del(&xfer_mem->entry);\n"
+            "\t\t\tmutex_unlock(&mem_buf_xfer_mem_list_lock);\n"
+            "\t\t\tmem_buf_cleanup_alloc_req(xfer_mem);\n"
+            "\t\t}\n"
+            "\t} else {"
+        )
+        assert txt.count(old) == 1, "Anchor mem_buf_alloc_work error path not unique in mem-buf.c"
+        return txt.replace(old, new, 1)
+
+    mem_buf_path = os.path.join(kroot, "drivers/soc/qcom/mem-buf.c")
+    if os.path.exists(mem_buf_path):
+        patch_file(mem_buf_path, "mem-buf.c guard ERR_PTR(xfer_mem) deref on hh_msgq_send failure", _mem_buf_errptr)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
