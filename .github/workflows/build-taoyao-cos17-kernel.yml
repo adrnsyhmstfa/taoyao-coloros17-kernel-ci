@@ -329,6 +329,7 @@ jobs:
             grep -q 'timespec64_equal' drivers/misc/cos17_rkpvb.c
             grep -q 'COS17_RKPVB_BUILTIN' drivers/misc/Makefile
             grep -q 'cos17_rkpvb_' scripts/kallsyms.c
+            grep -q '"allow_has"' scripts/kallsyms.c
             assert_absent '^CONFIG_MODULES=y$' out/.config
             grep -q '^CONFIG_HAVE_HW_BREAKPOINT=y$' out/.config
             grep -q '^CONFIG_TRACEPOINTS=y$' out/.config
