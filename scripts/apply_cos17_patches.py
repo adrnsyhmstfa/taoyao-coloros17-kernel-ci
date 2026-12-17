@@ -9720,6 +9720,103 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(dwc3_msm_list_path):
         patch_file(dwc3_msm_list_path, "dwc3-msm.c fix list_for_each_entry OOB cursor check", _dwc3_msm_list_cursor)
 
+    def _q6lsm_list_cursor(txt: str) -> str:
+        marker = "/* COS17_Q6LSM_LIST_CURSOR_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\tif (param_type == LSM_REG_MULTI_SND_MODEL) {\n"
+            "\t\t\tif(list_empty(&client->stage_cfg[p_info->stage_idx].sound_models)) {\n"
+            '\t\t\t\t pr_err("%s: sound_models list is empty \\n",\n'
+            "                                 __func__);\n"
+            "\t\t\t\t return -EINVAL;\n"
+            "\t\t\t}\n\n"
+            "\t\t\tlist_for_each_entry(sm,\n"
+            "\t\t\t\t\t    &client->stage_cfg[p_info->stage_idx].sound_models,\n"
+            "\t\t\t\t\t    list) {\n"
+            '\t\t\t\tpr_debug("%s: current snd_model: %d, looking for snd_model %d\\n",\n'
+            "\t\t\t\t\t__func__, sm->model_id, p_info->model_id);\n"
+            "\t\t\t\tif (sm->model_id == p_info->model_id)\n"
+            "\t\t\t\t\tbreak;\n"
+            "\t\t\t}\n"
+            "\t\t} else {\n"
+            "\t\t\tsm = &client->stage_cfg[p_info->stage_idx].sound_model;\n"
+            "\t\t}"
+        )
+        new = (
+            f"\t\tif (param_type == LSM_REG_MULTI_SND_MODEL) {{ {marker}\n"
+            "\t\t\tstruct lsm_sound_model *sm_iter;\n\n"
+            "\t\t\tif(list_empty(&client->stage_cfg[p_info->stage_idx].sound_models)) {\n"
+            '\t\t\t\t pr_err("%s: sound_models list is empty \\n",\n'
+            "                                 __func__);\n"
+            "\t\t\t\t return -EINVAL;\n"
+            "\t\t\t}\n\n"
+            "\t\t\tlist_for_each_entry(sm_iter,\n"
+            "\t\t\t\t\t    &client->stage_cfg[p_info->stage_idx].sound_models,\n"
+            "\t\t\t\t\t    list) {\n"
+            '\t\t\t\tpr_debug("%s: current snd_model: %d, looking for snd_model %d\\n",\n'
+            "\t\t\t\t\t__func__, sm_iter->model_id, p_info->model_id);\n"
+            "\t\t\t\tif (sm_iter->model_id == p_info->model_id) {\n"
+            "\t\t\t\t\tsm = sm_iter;\n"
+            "\t\t\t\t\tbreak;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n"
+            "\t\t\tif (!sm) {\n"
+            '\t\t\t\tpr_err("%s: snd_model id %d not found\\n",\n'
+            "\t\t\t\t       __func__, p_info->model_id);\n"
+            "\t\t\t\treturn -EINVAL;\n"
+            "\t\t\t}\n"
+            "\t\t} else {\n"
+            "\t\t\tsm = &client->stage_cfg[p_info->stage_idx].sound_model;\n"
+            "\t\t}"
+        )
+        assert txt.count(old) == 1, f"q6lsm.c anchor count={txt.count(old)}"
+        return txt.replace(old, new, 1)
+
+    q6lsm_list_path = os.path.join(kroot, "techpack/audio/dsp/q6lsm.c")
+    if os.path.exists(q6lsm_list_path):
+        patch_file(q6lsm_list_path, "q6lsm.c fix list_for_each_entry OOB cursor deref", _q6lsm_list_cursor)
+
+    def _msm_lsm_list_cursor(txt: str) -> str:
+        marker = "/* COS17_MSM_LSM_LIST_CURSOR_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\tlist_for_each_entry(sm,\n"
+            "\t\t\t\t   &client->stage_cfg[p_info->stage_idx].sound_models,\n"
+            "\t\t\t\t   list) {\n"
+            "\t\t\tdev_dbg(rtd->dev,\n"
+            '\t\t\t\t"%s: current snd_model: %d, looking for snd_model %d\\n",\n'
+            "\t\t\t\t __func__, sm->model_id, p_info->model_id);\n"
+            "\t\t\tif (sm->model_id == p_info->model_id)\n"
+            "\t\t\t\tbreak;\n"
+            "\t\t}\n\n"
+            "\t\tif (sm->model_id == p_info->model_id) {"
+        )
+        new = (
+            "\t\t{\n"
+            "\t\t\tstruct lsm_sound_model *sm_iter;\n\n"
+            "\t\t\tlist_for_each_entry(sm_iter,\n"
+            "\t\t\t\t\t   &client->stage_cfg[p_info->stage_idx].sound_models,\n"
+            "\t\t\t\t\t   list) {\n"
+            "\t\t\t\tdev_dbg(rtd->dev,\n"
+            '\t\t\t\t\t"%s: current snd_model: %d, looking for snd_model %d\\n",\n'
+            "\t\t\t\t\t __func__, sm_iter->model_id, p_info->model_id);\n"
+            "\t\t\t\tif (sm_iter->model_id == p_info->model_id) {\n"
+            "\t\t\t\t\tsm = sm_iter;\n"
+            "\t\t\t\t\tbreak;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n"
+            "\t\t}\n\n"
+            f"\t\tif (sm) {{ {marker}"
+        )
+        assert txt.count(old) == 1, f"msm-lsm-client.c anchor count={txt.count(old)}"
+        return txt.replace(old, new, 1)
+
+    msm_lsm_list_path = os.path.join(kroot, "techpack/audio/asoc/msm-lsm-client.c")
+    if os.path.exists(msm_lsm_list_path):
+        patch_file(msm_lsm_list_path, "msm-lsm-client.c fix list_for_each_entry OOB cursor deref", _msm_lsm_list_cursor)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
