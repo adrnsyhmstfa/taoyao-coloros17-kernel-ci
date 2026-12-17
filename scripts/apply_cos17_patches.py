@@ -9035,6 +9035,78 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(cam_req_mgr_path):
         patch_file(cam_req_mgr_path, "cam_req_mgr_core.c guard negative signed pd before array index", _cam_req_mgr_pd_bounds)
 
+    def _icnss_ce_id_bounds(s: str) -> str:
+        if "COS17_ICNSS_CE_ID_BOUNDS_FIX" in s:
+            return s
+        old = (
+            "int icnss_get_irq(struct device *dev, int ce_id)\n"
+            "{\n"
+            "\tint irq;\n"
+            "\n"
+            "\tif (!penv || !penv->pdev || !dev)\n"
+            "\t\treturn -ENODEV;\n"
+            "\n"
+            "\tif (ce_id >= ICNSS_MAX_IRQ_REGISTRATIONS)\n"
+            "\t\treturn -EINVAL;"
+        )
+        new = (
+            "int icnss_get_irq(struct device *dev, int ce_id)\n"
+            "{\n"
+            "\tint irq;\n"
+            "\n"
+            "\tif (!penv || !penv->pdev || !dev)\n"
+            "\t\treturn -ENODEV;\n"
+            "\n"
+            "\tif (ce_id < 0 || ce_id >= ICNSS_MAX_IRQ_REGISTRATIONS) /* COS17_ICNSS_CE_ID_BOUNDS_FIX */\n"
+            "\t\treturn -EINVAL;"
+        )
+        assert s.count(old) == 1, f"icnss_get_irq anchor count={s.count(old)}"
+        return s.replace(old, new, 1)
+
+    icnss_main_path = os.path.join(kroot, "drivers/soc/qcom/icnss2/main.c")
+    if os.path.exists(icnss_main_path):
+        patch_file(icnss_main_path, "icnss2/main.c guard negative signed ce_id in icnss_get_irq", _icnss_ce_id_bounds)
+
+    def _sde_rsc_index_bounds(s: str) -> str:
+        if "COS17_SDE_RSC_INDEX_BOUNDS_FIX" in s:
+            return s
+        old = (
+            "\tif (rsc_index >= MAX_RSC_COUNT) {\n"
+            '\t\tpr_err("invalid rsc index:%d\\n", rsc_index);'
+        )
+        new = (
+            "\tif (rsc_index < 0 || rsc_index >= MAX_RSC_COUNT) { /* COS17_SDE_RSC_INDEX_BOUNDS_FIX */\n"
+            '\t\tpr_err("invalid rsc index:%d\\n", rsc_index);'
+        )
+        assert s.count(old) == 3, f"sde_rsc signed rsc_index anchor count={s.count(old)}"
+        return s.replace(old, new)
+
+    sde_rsc_path = os.path.join(kroot, "techpack/display/msm/sde_rsc.c")
+    if os.path.exists(sde_rsc_path):
+        patch_file(sde_rsc_path, "sde_rsc.c guard negative signed rsc_index before array index", _sde_rsc_index_bounds)
+
+    def _pcm_routing_fe_bounds(s: str) -> str:
+        if "COS17_PCM_ROUTING_FE_BOUNDS_FIX" in s:
+            return s
+        old = (
+            "\tif (fe_id >= MSM_FRONTEND_DAI_MAX) {\n"
+            '\t\tpr_err("%s: invalid FE %d\\n", __func__, fe_id);\n'
+            "\t\treturn 0;\n"
+            "\t}"
+        )
+        new = (
+            "\tif (fe_id < 0 || fe_id >= MSM_FRONTEND_DAI_MAX) { /* COS17_PCM_ROUTING_FE_BOUNDS_FIX */\n"
+            '\t\tpr_err("%s: invalid FE %d\\n", __func__, fe_id);\n'
+            "\t\treturn 0;\n"
+            "\t}"
+        )
+        assert s.count(old) == 2, f"msm-pcm-routing-v2 signed fe_id anchor count={s.count(old)}"
+        return s.replace(old, new)
+
+    pcm_routing_path = os.path.join(kroot, "techpack/audio/asoc/msm-pcm-routing-v2.c")
+    if os.path.exists(pcm_routing_path):
+        patch_file(pcm_routing_path, "msm-pcm-routing-v2.c guard negative signed fe_id before array index", _pcm_routing_fe_bounds)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
