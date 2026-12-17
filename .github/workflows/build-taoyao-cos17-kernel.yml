@@ -307,6 +307,12 @@ jobs:
             grep -q 'strchr(sym_name' scripts/kallsyms.c
             grep -q 'COS17_CLEAN_VERSION_NAME' KernelSU/kernel/Kbuild
             assert_absent '-dirty' KernelSU/kernel/Kbuild
+            test -s drivers/misc/cos17_rkpvb.c
+            grep -q 'COS17_RKPVB_BUILTIN' drivers/misc/Makefile
+            grep -q 'cos17_rkpvb_' scripts/kallsyms.c
+            assert_absent '^CONFIG_MODULES=y$' out/.config
+            grep -q '^CONFIG_HAVE_HW_BREAKPOINT=y$' out/.config
+            grep -q '^CONFIG_TRACEPOINTS=y$' out/.config
           fi
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
             grep -q '^CONFIG_NOMOUNT=y$' out/.config
@@ -425,8 +431,10 @@ jobs:
           if [ "${{ inputs.enable_ksu_susfs }}" = "true" ]; then
             grep -qw 'kernelsu_init' "$MAP"
             grep -qw 'susfs_init' "$MAP"
+            grep -q 'cos17_rkpvb_init' "$MAP"
             grep -q 'v2.4.0' "$IMG_STRINGS"
-            echo "[OK] Verified BakaSU (UAPI 6) + SuSFS v2.4.0 symbols"
+            assert_img_absent 'rkpvb:'
+            echo "[OK] Verified BakaSU (UAPI 6) + SuSFS v2.4.0 + built-in stealth cos17_rkpvb symbols"
           fi
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
             grep -qi 'nomount' "$MAP"
