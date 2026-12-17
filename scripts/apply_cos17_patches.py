@@ -7876,6 +7876,134 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(cam_cci_path):
         patch_file(cam_cci_path, "cam_cci_core.c fix uint8_t rc in cam_cci_release", _cam_cci_rc)
 
+    _wlan_signed_fixes = [
+        (
+            "drivers/staging/qcacld-3.0/os_if/interop_issues_ap/src/wlan_cfg80211_interop_issues_ap.c",
+            "/* COS17_WLAN_INTEROP_COUNT_SIGNED_FIX */",
+            "wlan_cfg80211_interop_issues_ap.c fix uint32_t count < 0 check",
+            [(
+                "\tuint32_t count = 0;\n"
+                "\tstruct wlan_interop_issues_ap_info interop_issues_ap = {0};",
+                "\tint count = 0; /* COS17_WLAN_INTEROP_COUNT_SIGNED_FIX */\n"
+                "\tstruct wlan_interop_issues_ap_info interop_issues_ap = {0};",
+            )],
+        ),
+        (
+            "drivers/staging/qca-wifi-host-cmn/target_if/spectral/target_if_spectral.c",
+            "/* COS17_WLAN_SPECTRAL_CFREQ2_SIGNED_FIX */",
+            "target_if_spectral.c fix uint32_t cfreq2 < 0 check",
+            [(
+                "\tuint32_t agile_end_freq;\n"
+                "\tuint32_t cfreq2;",
+                "\tuint32_t agile_end_freq;\n"
+                "\tint16_t cfreq2; /* COS17_WLAN_SPECTRAL_CFREQ2_SIGNED_FIX */",
+            )],
+        ),
+        (
+            "drivers/staging/qca-wifi-host-cmn/dp/inc/cdp_txrx_ops.h",
+            "/* COS17_WLAN_MON_VDEV_SIGNED_FIX */",
+            "cdp_txrx_ops.h return int from txrx_get_mon_vdev_from_pdev",
+            [(
+                "\tuint8_t (*txrx_get_mon_vdev_from_pdev)(struct cdp_soc_t *soc,\n"
+                "\t\t\t\t\t       uint8_t pdev_id);",
+                "\tint (*txrx_get_mon_vdev_from_pdev)(struct cdp_soc_t *soc, /* COS17_WLAN_MON_VDEV_SIGNED_FIX */\n"
+                "\t\t\t\t\t   uint8_t pdev_id);",
+            )],
+        ),
+        (
+            "drivers/staging/qca-wifi-host-cmn/dp/inc/cdp_txrx_cmn.h",
+            "/* COS17_WLAN_MON_VDEV_SIGNED_FIX */",
+            "cdp_txrx_cmn.h return int from cdp_get_mon_vdev_from_pdev",
+            [(
+                "static inline uint8_t\n"
+                "cdp_get_mon_vdev_from_pdev(ol_txrx_soc_handle soc, uint8_t pdev_id)",
+                "static inline int /* COS17_WLAN_MON_VDEV_SIGNED_FIX */\n"
+                "cdp_get_mon_vdev_from_pdev(ol_txrx_soc_handle soc, uint8_t pdev_id)",
+            )],
+        ),
+        (
+            "drivers/staging/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c",
+            "/* COS17_WLAN_MON_VDEV_SIGNED_FIX */",
+            "dp_main.c return int from dp_get_mon_vdev_from_pdev_wifi3",
+            [(
+                "static uint8_t dp_get_mon_vdev_from_pdev_wifi3(struct cdp_soc_t *soc_hdl,\n"
+                "\t\t\t\t\t       uint8_t pdev_id)",
+                "static int dp_get_mon_vdev_from_pdev_wifi3(struct cdp_soc_t *soc_hdl, /* COS17_WLAN_MON_VDEV_SIGNED_FIX */\n"
+                "\t\t\t\t\t   uint8_t pdev_id)",
+            )],
+        ),
+        (
+            "drivers/staging/qcacld-3.0/core/dp/txrx/ol_txrx.h",
+            "/* COS17_WLAN_MON_VDEV_SIGNED_FIX */",
+            "ol_txrx.h declare int return for ol_txrx_get_mon_vdev_from_pdev",
+            [(
+                "uint8_t ol_txrx_get_mon_vdev_from_pdev(struct cdp_soc_t *soc,\n"
+                "\t\t\t\t       uint8_t pdev_id);",
+                "int ol_txrx_get_mon_vdev_from_pdev(struct cdp_soc_t *soc, /* COS17_WLAN_MON_VDEV_SIGNED_FIX */\n"
+                "\t\t\t\t   uint8_t pdev_id);",
+            )],
+        ),
+        (
+            "drivers/staging/qcacld-3.0/core/dp/txrx/ol_txrx.c",
+            "/* COS17_WLAN_MON_VDEV_SIGNED_FIX */",
+            "ol_txrx.c return int and guard monitor_vdev NULL in ol_txrx_get_mon_vdev_from_pdev",
+            [(
+                "uint8_t ol_txrx_get_mon_vdev_from_pdev(struct cdp_soc_t *soc_hdl,\n"
+                "\t\t\t\t       uint8_t pdev_id)\n"
+                "{\n"
+                "\tstruct ol_txrx_soc_t *soc = (struct ol_txrx_soc_t *)soc_hdl;\n"
+                "\tol_txrx_pdev_handle pdev = ol_txrx_get_pdev_from_pdev_id(soc, pdev_id);\n\n"
+                "\tif (qdf_unlikely(!pdev))\n"
+                "\t\treturn -EINVAL;",
+                "int ol_txrx_get_mon_vdev_from_pdev(struct cdp_soc_t *soc_hdl, /* COS17_WLAN_MON_VDEV_SIGNED_FIX */\n"
+                "\t\t\t\t   uint8_t pdev_id)\n"
+                "{\n"
+                "\tstruct ol_txrx_soc_t *soc = (struct ol_txrx_soc_t *)soc_hdl;\n"
+                "\tol_txrx_pdev_handle pdev = ol_txrx_get_pdev_from_pdev_id(soc, pdev_id);\n\n"
+                "\tif (qdf_unlikely(!pdev || !pdev->monitor_vdev))\n"
+                "\t\treturn -EINVAL;",
+            )],
+        ),
+        (
+            "drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_rx_monitor.c",
+            "/* COS17_WLAN_MON_VDEV_SIGNED_FIX */",
+            "wlan_hdd_rx_monitor.c fix uint8_t vdev_id < 0 check",
+            [(
+                "\tvoid *soc = cds_get_context(QDF_MODULE_ID_SOC);\n"
+                "\tuint8_t vdev_id;\n\n"
+                "\thdd_enter_dev(dev);\n\n"
+                "\tvdev_id = cdp_get_mon_vdev_from_pdev(soc, OL_TXRX_PDEV_ID);\n"
+                "\tif (vdev_id < 0)\n"
+                "\t\treturn -EINVAL;\n\n"
+                "\treturn cdp_set_monitor_mode(soc, vdev_id, false);",
+                "\tvoid *soc = cds_get_context(QDF_MODULE_ID_SOC);\n"
+                "\tint vdev_id; /* COS17_WLAN_MON_VDEV_SIGNED_FIX */\n\n"
+                "\thdd_enter_dev(dev);\n\n"
+                "\tvdev_id = cdp_get_mon_vdev_from_pdev(soc, OL_TXRX_PDEV_ID);\n"
+                "\tif (vdev_id < 0)\n"
+                "\t\treturn -EINVAL;\n\n"
+                "\treturn cdp_set_monitor_mode(soc, (uint8_t)vdev_id, false);",
+            )],
+        ),
+    ]
+
+    for rel_path, marker, desc, pairs in _wlan_signed_fixes:
+        full_path = os.path.join(kroot, rel_path)
+        if not os.path.exists(full_path):
+            continue
+
+        def _make_wlan_xform(m=marker, p_list=pairs, rp=rel_path):
+            def _xform(txt: str) -> str:
+                if m in txt:
+                    return txt
+                for old, new in p_list:
+                    assert txt.count(old) == 1, f"Anchor not unique in {rp}: {old!r}"
+                    txt = txt.replace(old, new, 1)
+                return txt
+            return _xform
+
+        patch_file(full_path, desc, _make_wlan_xform())
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
