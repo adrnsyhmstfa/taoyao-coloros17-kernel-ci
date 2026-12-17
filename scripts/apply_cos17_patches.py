@@ -318,6 +318,7 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
             "FUNCTION_ERROR_INJECTION", "MAGIC_SYSRQ",
             "CLEANCACHE",
             "TOUCHSCREEN_SYNAPTICS_DSX", "TOUCHSCREEN_USB_COMPOSITE",
+            "RC_MAP", "DRM_LONTIUM_LT9611UXC",
             "EROFS_FS_DEBUG", "F2FS_CHECK_FS",
         ):
             sc("--disable", opt)

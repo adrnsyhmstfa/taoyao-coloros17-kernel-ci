@@ -419,6 +419,9 @@ jobs:
             assert_absent '^CONFIG_XZ_DEC_X86=y$' out/.config
             assert_absent '^CONFIG_MEDIA_RADIO_SUPPORT=y$' out/.config
             assert_absent '^CONFIG_MEDIA_TUNER=y$' out/.config
+            assert_absent '^CONFIG_RC_MAP=y$' out/.config
+            assert_absent '^CONFIG_DRM_LONTIUM_LT9611UXC=y$' out/.config
+            grep -q '^CONFIG_IR_SPI=y$' out/.config
             grep -q 'current_uid().val % 100000' kernel/configs.c
             grep -q 'COS17_STEALTH_IKCONFIG_OPEN' kernel/configs.c
             grep -q 'COS17_STEALTH_PROC_VERSION' fs/proc/version.c
