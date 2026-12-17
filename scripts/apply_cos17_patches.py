@@ -644,6 +644,118 @@ def patch_nomount_stealth(kroot: str) -> None:
     patch_file(os.path.join(kroot, "fs/nomount/nomount.c"), "NoMount strip built-in MODULE_VERSION sysfs entry", _nomount)
 
 
+def patch_bbg_safety(kroot: str) -> None:
+    """Serialize Baseband-guard allowed_devs hashtable, zero-init deny cmdbuf, and avoid sticky -EINVAL ksu_sid cache."""
+    bbg_c = os.path.join(kroot, "security/baseband-guard/baseband_guard.c")
+    if os.path.exists(bbg_c):
+        def _bbg_main(txt: str) -> str:
+            marker = "/* COS17_BBG_LOCK_FIX */"
+            if marker not in txt:
+                inc_anchor = "#include <linux/hashtable.h>"
+                assert inc_anchor in txt, "Anchor hashtable.h not found in baseband_guard.c"
+                if "#include <linux/spinlock.h>" not in txt:
+                    txt = txt.replace(inc_anchor, inc_anchor + "\n#include <linux/spinlock.h>", 1)
+
+                ht_old = (
+                    "struct device_hash_node { dev_t dev; struct hlist_node h; };\n"
+                    "DEFINE_HASHTABLE(allowed_devs, 7);\n\n"
+                    "static bool allow_has(dev_t dev)\n"
+                    "{\n"
+                    "\tstruct device_hash_node *p;\n\n"
+                    "\thash_for_each_possible(allowed_devs, p, h, (u64)dev)\n"
+                    "\t\tif (p->dev == dev) return true;\n"
+                    "\treturn false;\n"
+                    "}\n\n"
+                    "static void allow_add(dev_t dev)\n"
+                    "{\n"
+                    "\tstruct device_hash_node *n;\n"
+                    "\tif (!dev || allow_has(dev)) return;\n"
+                    "\tn = kmalloc(sizeof(*n), GFP_ATOMIC);\n"
+                    "\tif (!n) return;\n"
+                    "\tn->dev = dev;\n"
+                    "\thash_add(allowed_devs, &n->h, (u64)dev);\n"
+                    '\tbb_pr("allow-cache dev %u:%u\\n", MAJOR(dev), MINOR(dev));\n'
+                    "}"
+                )
+                assert ht_old in txt, "Anchor allowed_devs hashtable not found in baseband_guard.c"
+                ht_new = (
+                    "struct device_hash_node { dev_t dev; struct hlist_node h; };\n"
+                    f"static DEFINE_HASHTABLE(bbg_allowed_devs, 7); {marker}\n"
+                    "static DEFINE_SPINLOCK(bbg_allowed_devs_lock);\n\n"
+                    "static bool bbg_allow_has_locked(dev_t dev)\n"
+                    "{\n"
+                    "\tstruct device_hash_node *p;\n\n"
+                    "\thash_for_each_possible(bbg_allowed_devs, p, h, (u64)dev)\n"
+                    "\t\tif (p->dev == dev) return true;\n"
+                    "\treturn false;\n"
+                    "}\n\n"
+                    "static bool allow_has(dev_t dev)\n"
+                    "{\n"
+                    "\tunsigned long flags;\n"
+                    "\tbool found;\n\n"
+                    "\tspin_lock_irqsave(&bbg_allowed_devs_lock, flags);\n"
+                    "\tfound = bbg_allow_has_locked(dev);\n"
+                    "\tspin_unlock_irqrestore(&bbg_allowed_devs_lock, flags);\n"
+                    "\treturn found;\n"
+                    "}\n\n"
+                    "static void allow_add(dev_t dev)\n"
+                    "{\n"
+                    "\tstruct device_hash_node *n;\n"
+                    "\tunsigned long flags;\n"
+                    "\tbool added = false;\n\n"
+                    "\tif (!dev || allow_has(dev)) return;\n"
+                    "\tn = kmalloc(sizeof(*n), GFP_ATOMIC);\n"
+                    "\tif (!n) return;\n"
+                    "\tn->dev = dev;\n"
+                    "\tspin_lock_irqsave(&bbg_allowed_devs_lock, flags);\n"
+                    "\tif (!bbg_allow_has_locked(dev)) {\n"
+                    "\t\thash_add(bbg_allowed_devs, &n->h, (u64)dev);\n"
+                    "\t\tadded = true;\n"
+                    "\t}\n"
+                    "\tspin_unlock_irqrestore(&bbg_allowed_devs_lock, flags);\n"
+                    "\tif (!added) {\n"
+                    "\t\tkfree(n);\n"
+                    "\t\treturn;\n"
+                    "\t}\n"
+                    '\tbb_pr("allow-cache dev %u:%u\\n", MAJOR(dev), MINOR(dev));\n'
+                    "}"
+                )
+                txt = txt.replace(ht_old, ht_new, 1)
+
+            cmd_old = "\tchar *cmdbuf  = kmalloc(CMD_BUFLEN,  GFP_ATOMIC);"
+            if cmd_old in txt:
+                txt = txt.replace(cmd_old, "\tchar *cmdbuf  = kzalloc(CMD_BUFLEN,  GFP_ATOMIC);", 1)
+            return txt
+
+        patch_file(bbg_c, "Baseband-guard spinlock & kzalloc cmdbuf fix", _bbg_main)
+
+    bbg_tr = os.path.join(kroot, "security/baseband-guard/tracing/tracing.c")
+    if os.path.exists(bbg_tr):
+        def _bbg_tr(txt: str) -> str:
+            marker = "/* COS17_BBG_KSUSID_FIX */"
+            if marker in txt:
+                return txt
+            ks_pat = re.compile(
+                r'\tif \(ksu_sid == -1\) \{\n'
+                r'[ \t]+if \(security_secctx_to_secid\("u:r:ksu:s0", strlen\("u:r:ksu:s0"\), &ksu_sid\) != 0\) \{\n'
+                r'[ \t]+ksu_sid = -EINVAL;\n'
+                r'[ \t]+\}\n'
+                r'[ \t]+\}'
+            )
+            ks_new = (
+                f"\tif (READ_ONCE(ksu_sid) < 0) {{ {marker}\n"
+                "\t\tu32 tmp_sid = 0;\n\n"
+                '\t\tif (!security_secctx_to_secid("u:r:ksu:s0", strlen("u:r:ksu:s0"), &tmp_sid))\n'
+                "\t\t\tWRITE_ONCE(ksu_sid, (int)tmp_sid);\n"
+                "\t}"
+            )
+            txt, cnt = ks_pat.subn(ks_new, txt, count=1)
+            assert cnt == 1, "Anchor ksu_sid lookup block not found in baseband-guard/tracing/tracing.c"
+            return txt
+
+        patch_file(bbg_tr, "Baseband-guard non-sticky ksu_sid lookup fix", _bbg_tr)
+
+
 def patch_fgetpriority_stealth(kroot: str) -> None:
     """Keep fgetpriority self-patch independent of kallsyms lookup on gphook_find_user so it can be safely hidden."""
     def _raw(txt: str) -> str:
@@ -2333,6 +2445,8 @@ def main():
         patch_nomount_stealth(args.kernel_root)
     if args.enable_fgetpriority:
         patch_fgetpriority_stealth(args.kernel_root)
+    if args.enable_bbg:
+        patch_bbg_safety(args.kernel_root)
     if args.coloros17_mode:
         patch_uts_510(args.kernel_root, args.localversion)
         patch_coloros17_selinux_gate(args.kernel_root)

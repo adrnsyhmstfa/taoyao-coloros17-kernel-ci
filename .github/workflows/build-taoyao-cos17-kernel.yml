@@ -339,6 +339,8 @@ jobs:
           fi
           if [ "${{ inputs.strip_debug }}" = "true" ]; then
             grep -q '^CONFIG_BBG=y$' out/.config
+            grep -q 'COS17_BBG_LOCK_FIX' security/baseband-guard/baseband_guard.c
+            grep -q 'COS17_BBG_KSUSID_FIX' security/baseband-guard/tracing/tracing.c
             grep -q '^CONFIG_IKCONFIG_PROC=y$' out/.config
             assert_absent '^CONFIG_DEBUG_KERNEL=y$' out/.config
             assert_absent '^CONFIG_DEBUG_FS=y$' out/.config
