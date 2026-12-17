@@ -8354,6 +8354,124 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(cam_soc_util_path):
         patch_file(cam_soc_util_path, "cam_soc_util.c fix clk_get IS_ERR vs NULL check", _cam_soc_util_clk)
 
+    def _dsi_phy_oom_rc(txt: str) -> str:
+        marker = "/* COS17_DSI_PHY_OOM_RC_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tregs = &phy->pwr_info.digital;\n"
+            "\tregs->vregs = devm_kzalloc(&pdev->dev, sizeof(struct dsi_vreg),\n"
+            "\t\t\t\t   GFP_KERNEL);\n"
+            "\tif (!regs->vregs)\n"
+            "\t\tgoto error;"
+        )
+        new = (
+            "\tregs = &phy->pwr_info.digital;\n"
+            "\tregs->vregs = devm_kzalloc(&pdev->dev, sizeof(struct dsi_vreg),\n"
+            "\t\t\t\t   GFP_KERNEL);\n"
+            f"\tif (!regs->vregs) {{ {marker}\n"
+            "\t\trc = -ENOMEM;\n"
+            "\t\tgoto error;\n"
+            "\t}"
+        )
+        assert txt.count(old) == 1, "Anchor dsi_phy_supplies_init OOM not unique in dsi_phy.c"
+        return txt.replace(old, new, 1)
+
+    dsi_phy_oom_path = os.path.join(kroot, "techpack/display/msm/dsi/dsi_phy.c")
+    if os.path.exists(dsi_phy_oom_path):
+        patch_file(dsi_phy_oom_path, "dsi_phy.c return -ENOMEM in dsi_phy_supplies_init on OOM", _dsi_phy_oom_rc)
+
+    def _vidc_probe_oom_rc(txt: str) -> str:
+        marker = "/* COS17_VIDC_PROBE_OOM_RC_FIX */"
+        if marker in txt:
+            return txt
+        old1 = (
+            "\tvidc_driver->ctxt = kcalloc(core->platform_data->max_inst_count,\n"
+            "\t\tsizeof(*vidc_driver->ctxt), GFP_KERNEL);\n"
+            "\tif (!vidc_driver->ctxt)\n"
+            "\t\tgoto err_vidc_context;"
+        )
+        new1 = (
+            "\tvidc_driver->ctxt = kcalloc(core->platform_data->max_inst_count,\n"
+            "\t\tsizeof(*vidc_driver->ctxt), GFP_KERNEL);\n"
+            f"\tif (!vidc_driver->ctxt) {{ {marker}\n"
+            "\t\trc = -ENOMEM;\n"
+            "\t\tgoto err_vidc_context;\n"
+            "\t}"
+        )
+        old2 = (
+            "\tif (vidc_driver->num_cores  + 1 > MSM_VIDC_CORES_MAX) {\n"
+            "\t\tmutex_unlock(&vidc_driver->lock);\n"
+            '\t\td_vpr_e("Maximum cores already exist, core_no = %d\\n",\n'
+            "\t\t\tvidc_driver->num_cores);\n"
+            "\t\tgoto err_cores_exceeded;\n"
+            "\t}"
+        )
+        new2 = (
+            "\tif (vidc_driver->num_cores  + 1 > MSM_VIDC_CORES_MAX) {\n"
+            "\t\tmutex_unlock(&vidc_driver->lock);\n"
+            '\t\td_vpr_e("Maximum cores already exist, core_no = %d\\n",\n'
+            "\t\t\tvidc_driver->num_cores);\n"
+            "\t\trc = -EINVAL;\n"
+            "\t\tgoto err_cores_exceeded;\n"
+            "\t}"
+        )
+        old3 = (
+            "\tcore->vidc_core_workq = create_singlethread_workqueue(\n"
+            '\t\t\t"vidc_core_workq");\n'
+            "\tif (!core->vidc_core_workq) {\n"
+            '\t\td_vpr_e("%s: create core workq failed\\n", __func__);\n'
+            "\t\tgoto err_core_workq;\n"
+            "\t}"
+        )
+        new3 = (
+            "\tcore->vidc_core_workq = create_singlethread_workqueue(\n"
+            '\t\t\t"vidc_core_workq");\n'
+            "\tif (!core->vidc_core_workq) {\n"
+            '\t\td_vpr_e("%s: create core workq failed\\n", __func__);\n'
+            "\t\trc = -ENOMEM;\n"
+            "\t\tgoto err_core_workq;\n"
+            "\t}"
+        )
+        assert txt.count(old1) == 1, "Anchor old1 not unique in msm_v4l2_vidc.c"
+        assert txt.count(old2) == 1, "Anchor old2 not unique in msm_v4l2_vidc.c"
+        assert txt.count(old3) == 1, "Anchor old3 not unique in msm_v4l2_vidc.c"
+        txt = txt.replace(old1, new1, 1)
+        txt = txt.replace(old2, new2, 1)
+        return txt.replace(old3, new3, 1)
+
+    vidc_probe_path = os.path.join(kroot, "techpack/video/msm/vidc/msm_v4l2_vidc.c")
+    if os.path.exists(vidc_probe_path):
+        patch_file(vidc_probe_path, "msm_v4l2_vidc.c set rc on ctxt/cores/workq failure paths", _vidc_probe_oom_rc)
+
+    def _dai_q6_auxpcm_oom(txt: str) -> str:
+        marker = "/* COS17_DAI_Q6_AUXPCM_OOM_RC_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tauxpcm_pdata = kzalloc(sizeof(struct msm_dai_auxpcm_pdata),\n"
+            "\t\t\t\tGFP_KERNEL);\n\n"
+            "\tif (!auxpcm_pdata) {\n"
+            '\t\tdev_err(&pdev->dev, "Failed to allocate memory for platform data\\n");\n'
+            "\t\tgoto fail_pdata_nomem;\n"
+            "\t}"
+        )
+        new = (
+            "\tauxpcm_pdata = kzalloc(sizeof(struct msm_dai_auxpcm_pdata),\n"
+            "\t\t\t\tGFP_KERNEL);\n\n"
+            f"\tif (!auxpcm_pdata) {{ {marker}\n"
+            '\t\tdev_err(&pdev->dev, "Failed to allocate memory for platform data\\n");\n'
+            "\t\trc = -ENOMEM;\n"
+            "\t\tgoto fail_pdata_nomem;\n"
+            "\t}"
+        )
+        assert txt.count(old) == 1, "Anchor auxpcm_pdata OOM not unique in msm-dai-q6-v2.c"
+        return txt.replace(old, new, 1)
+
+    dai_q6_path = os.path.join(kroot, "techpack/audio/asoc/msm-dai-q6-v2.c")
+    if os.path.exists(dai_q6_path):
+        patch_file(dai_q6_path, "msm-dai-q6-v2.c return -ENOMEM on auxpcm_pdata OOM", _dai_q6_auxpcm_oom)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
