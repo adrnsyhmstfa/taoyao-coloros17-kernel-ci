@@ -4,7 +4,7 @@ set -euo pipefail
 # Pack a ColorOS 17-safe Boot-Only AnyKernel3 ZIP (NEVER overwrites vendor_boot or dtbo!)
 IMAGE_PATH="${1:?Usage: $0 <Image> <out_zip> <kernel_string> [full_mode:true|false] [dtb_path] [dtbo_path]}"
 OUT_ZIP="${2:?Missing out_zip}"
-KERNEL_STR="${3:-Arunika-COS17 (BakaSU + SuSFS v2.4.0 + NoMount + fgetpriority)}"
+KERNEL_STR="${3:-taoyao-Arunika-COS17}"
 FULL_MODE="${4:-false}"
 DTB_PATH="${5:-}"
 DTBO_PATH="${6:-}"
@@ -23,10 +23,10 @@ if [[ "$FULL_MODE" == "true" ]]; then
   FLASH_EXTRA='
 [ -f dtbo.img ] && flash_dtbo;
 '
-  MODE_DESC="Full AOSP/Lineage mode (boot + dtbo)"
+  MODE_DESC="Boot + DTBO"
 else
   FLASH_EXTRA=""
-  MODE_DESC="ColorOS 17 Safe Boot-Only mode (preserves vendor_boot & dtbo)"
+  MODE_DESC="Boot-Only"
 fi
 
 cat > "$WORK/ak3/anykernel.sh" <<EOF
@@ -50,10 +50,7 @@ RAMDISK_COMPRESSION=auto;
 
 . tools/ak3-core.sh;
 
-ui_print "--------------------------------------------------";
-ui_print " ${KERNEL_STR}";
-ui_print " Mode: ${MODE_DESC}";
-ui_print "--------------------------------------------------";
+ui_print "Mode: ${MODE_DESC}";
 
 split_boot;
 flash_boot;

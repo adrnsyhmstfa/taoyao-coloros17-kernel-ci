@@ -455,7 +455,7 @@ jobs:
           scripts/pack_ak3.sh \
             "kernel/out/arch/arm64/boot/Image" \
             "$PWD/dist/$ZIP_NAME" \
-            "taoyao${{ inputs.localversion }} (BakaSU + SuSFS v2.4.0 + NoMount + fgetpriority)" \
+            "taoyao${{ inputs.localversion }}" \
             "$FULL_MODE" \
             "$DTB_OUT" \
             "$DTBO_OUT"
