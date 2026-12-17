@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 5 / 127 (3.9%)
-- **Audited Compiled `.c` Files:** 210 / 3,860 (5.4%)
-- **New Bugs Fixed (Post-`199352c`):** 31
+- **Audited Folders:** 6 / 127 (4.7%)
+- **Audited Compiled `.c` Files:** 347 / 3,860 (9.0%)
+- **New Bugs Fixed (Post-`199352c`):** 49
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -50,8 +50,8 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `techpack/datarmnet` | 13 | 1 | `[x]` Fixed | 8 | `47c9d29` | `rmnet_genl` div0 & skb leak, `rmnet_descriptor` ack OOB/NULL deinit, `rmnet_config` RCU teardown/err leak, `rmnet_handlers` & `rmnet_map_data` u16 underflows, `rmnet_map_command` bounds (13/13 `.o` OK) |
 | `techpack/video` | 19 | 1 | `[x]` Fixed | 7 | `63bec7e` | `hfi_common` ioremap rc=0 & `__handle_reset_clk` ERR_PTR/rc=0, `res_parse` `of_parse_phandle` NULL/`of_node_put`/`cb_lock`, `msm_vidc_common` `dpb_extra_binfo` leak & `!inst` order, `msm_vidc_debug` EINVAL fallthrough (19/19 `.o` OK) |
 | `techpack/dataipa` | 49 | 1 | `[x]` Fixed | 10 | `619baff` | `ipa_wdi3_i` ioremap NULL+leak, `ipa.c` `log_buffer[0]` OOM/RM ioctl refcount leak/compat copy, `ipa_odl` & `rmnet_ipa` stack leaks/copy_to_user, `ipa_gsb` skb bounds, `ipa_flt`/`ipa_wigig_i` neg index, `ipa_qmi_service` OOM leak (8/8 modified `.o` OK, 49/49 AST pass) |
-| `techpack/audio` | 128 | 23 | `[x]` Fixed | 6 | `techpack_audio` | `msm-cdc-supply` `of_node_put(regulator_node)`, `lahaina` `int dev_num` check, `q6lsm` deref before NULL check, `audio_wmapro` `\|\|`->`&&` `asfpacketlength`, `q6afe` 2x `clk_src_name` empty checks (5/5 modified `.o` OK, 128/128 AST pass) |
-| `techpack/display` | 137 | 23 | `[ ]` Pending | 0 | — | — |
+| `techpack/audio` | 128 | 23 | `[x]` Fixed | 6 | `34dc96d` | `msm-cdc-supply` `of_node_put(regulator_node)`, `lahaina` `int dev_num` check, `q6lsm` deref before NULL check, `audio_wmapro` `\|\|`->`&&` `asfpacketlength`, `q6afe` 2x `clk_src_name` empty checks (5/5 modified `.o` OK, 128/128 AST pass) |
+| `techpack/display` | 137 | 23 | `[x]` Fixed | 18 | `techpack_display` | `dsi_panel` DSC overlap & `!panel` order, `sde_hw_intf`/`pingpong`/`vdc` NULL order, `sde_vm_common` `ERR_PTR(-ENOMEM)`, `sde_hw_reg_dma_v1` `ctl->idx`, `sde_kms` bool check & DT puts, `dp_debug`/`sde_dbg_evtlog` `scnprintf`, `dp_audio`/`dsi_display`/`dsi_pwr`/`msm_drv` DT/dev refcount fixes (13/13 modified `.o` OK, 137/137 AST pass) |
 | `techpack/camera` | 140 | 15 | `[ ]` Pending | 0 | — | — |
 
 ### Tier 2 — Qualcomm / Xiaomi / Android / Staging Drivers (Waves 2–3)
