@@ -6370,6 +6370,251 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(slim_msm_path):
         patch_file(slim_msm_path, "slim-msm.c msm_hw_set_port OOB & NULL check order fix", _slim_msm_oob)
 
+    # 38. Round 4 Display & FastRPC NULL-deref fixes
+    def _sde_plane_ctl_null(txt: str) -> str:
+        marker = "/* COS17_SDE_PLANE_CTL_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tctl = mixer->hw_ctl;\n"
+            "\tif (!mixer) {\n"
+            '\t\tDRM_ERROR("invalid ctl %pK\\n", ctl);'
+        )
+        new = (
+            "\tctl = mixer->hw_ctl;\n"
+            f"\tif (!ctl) {{ {marker}\n"
+            '\t\tDRM_ERROR("invalid ctl %pK\\n", ctl);'
+        )
+        assert old in txt, "Anchor invalid ctl !mixer copy-paste bug not found in sde_plane.c"
+        return txt.replace(old, new, 1)
+
+    sde_plane_path = os.path.join(kroot, "techpack/display/msm/sde/sde_plane.c")
+    if os.path.exists(sde_plane_path):
+        patch_file(sde_plane_path, "sde_plane.c ctl NULL check copy-paste fix", _sde_plane_ctl_null)
+
+    def _dsi_display_null(txt: str) -> str:
+        marker = "/* COS17_DSI_DISPLAY_NULL_FIX */"
+        if marker in txt:
+            return txt
+        s1_old = (
+            "\tstruct dsi_display *display = file->private_data;\n"
+            "\tchar *buf;\n"
+            "\tint rc = 0;\n"
+            "\tstruct drm_panel_esd_config *esd_config = &display->panel->esd_config;\n"
+            "\tu32 esd_trigger;\n"
+            "\tsize_t len;\n\n"
+            "\tif (!display)\n"
+            "\t\treturn -ENODEV;"
+        )
+        s1_new = (
+            "\tstruct dsi_display *display = file->private_data;\n"
+            "\tchar *buf;\n"
+            "\tint rc = 0;\n"
+            f"\tstruct drm_panel_esd_config *esd_config; {marker}\n"
+            "\tu32 esd_trigger;\n"
+            "\tsize_t len;\n\n"
+            "\tif (!display || !display->panel)\n"
+            "\t\treturn -ENODEV;\n"
+            "\tesd_config = &display->panel->esd_config;"
+        )
+        assert s1_old in txt, "Anchor debugfs esd deref before NULL not found in dsi_display.c"
+        txt = txt.replace(s1_old, s1_new, 1)
+
+        s2_old = (
+            "\tstruct dsi_display_ctrl *ctrl;\n"
+            "\tstruct dsi_host_common_cfg *host = &display->panel->host_config;\n"
+            "\tbool is_split_link, is_cmd_mode;\n"
+            "\tu32 num_dfps_rates, timing_mode_count, display_mode_count;\n"
+            "\tu32 sublinks_count, mode_idx, array_idx = 0;\n"
+            "\tstruct dsi_dyn_clk_caps *dyn_clk_caps;\n"
+            "\tint i, start, end, rc = -EINVAL;\n\n"
+            "\tif (!display || !out_modes) {\n"
+            '\t\tDSI_ERR("Invalid params\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}"
+        )
+        s2_new = (
+            "\tstruct dsi_display_ctrl *ctrl;\n"
+            "\tstruct dsi_host_common_cfg *host;\n"
+            "\tbool is_split_link, is_cmd_mode;\n"
+            "\tu32 num_dfps_rates, timing_mode_count, display_mode_count;\n"
+            "\tu32 sublinks_count, mode_idx, array_idx = 0;\n"
+            "\tstruct dsi_dyn_clk_caps *dyn_clk_caps;\n"
+            "\tint i, start, end, rc = -EINVAL;\n\n"
+            "\tif (!display || !display->panel || !out_modes) {\n"
+            '\t\tDSI_ERR("Invalid params\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n"
+            "\thost = &display->panel->host_config;"
+        )
+        assert s2_old in txt, "Anchor dsi_display_get_modes deref before NULL not found in dsi_display.c"
+        return txt.replace(s2_old, s2_new, 1)
+
+    dsi_display_path = os.path.join(kroot, "techpack/display/msm/dsi/dsi_display.c")
+    if os.path.exists(dsi_display_path):
+        patch_file(dsi_display_path, "dsi_display.c defer panel derefs until after NULL checks", _dsi_display_null)
+
+    def _dsi_panel_ops_null(txt: str) -> str:
+        marker = "/* COS17_DSI_PANEL_OPS_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tstruct dsi_display_mode *mode;\n"
+            "\tconst struct mipi_dsi_host_ops *ops = panel->host->ops;\n\n"
+            "\tif (!panel || !panel->cur_mode)\n"
+            "\t\treturn -EINVAL;"
+        )
+        new = (
+            "\tstruct dsi_display_mode *mode;\n"
+            f"\tconst struct mipi_dsi_host_ops *ops; {marker}\n\n"
+            "\tif (!panel || !panel->host || !panel->cur_mode)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tops = panel->host->ops;"
+        )
+        assert old in txt, "Anchor panel->host->ops not found in dsi_panel.c"
+        return txt.replace(old, new, 1)
+
+    dsi_panel_path = os.path.join(kroot, "techpack/display/msm/dsi/dsi_panel.c")
+    if os.path.exists(dsi_panel_path):
+        patch_file(dsi_panel_path, "dsi_panel.c defer host->ops deref after NULL check", _dsi_panel_ops_null)
+
+    def _midsi_panel_ops_null(txt: str) -> str:
+        marker = "/* COS17_MIDSI_PANEL_OPS_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tstruct dsi_display_mode *mode;\n"
+            "\tconst struct mipi_dsi_host_ops *ops = panel->host->ops;\n\n"
+            "\tif (!panel || !panel->cur_mode) {\n"
+            '\t\tDISP_ERROR("invalid params\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}"
+        )
+        new = (
+            "\tstruct dsi_display_mode *mode;\n"
+            f"\tconst struct mipi_dsi_host_ops *ops; {marker}\n\n"
+            "\tif (!panel || !panel->host || !panel->cur_mode) {\n"
+            '\t\tDISP_ERROR("invalid params\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n"
+            "\tops = panel->host->ops;"
+        )
+        assert old in txt, "Anchor panel->host->ops not found in mi_dsi_panel.c"
+        return txt.replace(old, new, 1)
+
+    if os.path.exists(midsi_panel_path):
+        patch_file(midsi_panel_path, "mi_dsi_panel.c defer host->ops deref after NULL check", _midsi_panel_ops_null)
+
+    def _sde_core_perf_null(txt: str) -> str:
+        marker = "/* COS17_SDE_CORE_PERF_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tstruct sde_core_perf *perf = file->private_data;\n"
+            "\tstruct sde_perf_cfg *cfg = &perf->catalog->perf;\n"
+            "\tu32 perf_mode = 0;\n"
+            "\tchar buf[10];\n"
+            "\tint ret = 0;\n\n"
+            "\tif (!perf)\n"
+            "\t\treturn -ENODEV;"
+        )
+        new = (
+            "\tstruct sde_core_perf *perf = file->private_data;\n"
+            f"\tstruct sde_perf_cfg *cfg; {marker}\n"
+            "\tu32 perf_mode = 0;\n"
+            "\tchar buf[10];\n"
+            "\tint ret = 0;\n\n"
+            "\tif (!perf || !perf->catalog)\n"
+            "\t\treturn -ENODEV;\n"
+            "\tcfg = &perf->catalog->perf;"
+        )
+        assert old in txt, "Anchor _sde_core_perf_mode_write not found in sde_core_perf.c"
+        return txt.replace(old, new, 1)
+
+    sde_perf_path = os.path.join(kroot, "techpack/display/msm/sde/sde_core_perf.c")
+    if os.path.exists(sde_perf_path):
+        patch_file(sde_perf_path, "sde_core_perf.c defer catalog->perf deref after NULL check", _sde_core_perf_null)
+
+    def _sde_enc_cmd_null(txt: str) -> str:
+        marker = "/* COS17_SDE_ENC_CMD_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tstruct sde_encoder_phys_cmd *cmd_enc =\n"
+            "\t\tto_sde_encoder_phys_cmd(phys_enc);\n"
+            "\tstruct sde_rm *rm = &phys_enc->sde_kms->rm;\n"
+            "\tstruct sde_rm_hw_iter iter;\n"
+            "\tint i, instance;\n\n"
+            "\tif (!phys_enc || !mode || !adj_mode) {\n"
+            '\t\tSDE_ERROR("invalid args\\n");\n'
+            "\t\treturn;\n"
+            "\t}"
+        )
+        new = (
+            f"\tstruct sde_encoder_phys_cmd *cmd_enc; {marker}\n"
+            "\tstruct sde_rm *rm;\n"
+            "\tstruct sde_rm_hw_iter iter;\n"
+            "\tint i, instance;\n\n"
+            "\tif (!phys_enc || !phys_enc->sde_kms || !mode || !adj_mode) {\n"
+            '\t\tSDE_ERROR("invalid args\\n");\n'
+            "\t\treturn;\n"
+            "\t}\n"
+            "\tcmd_enc = to_sde_encoder_phys_cmd(phys_enc);\n"
+            "\trm = &phys_enc->sde_kms->rm;"
+        )
+        assert old in txt, "Anchor phys_enc->sde_kms->rm not found in sde_encoder_phys_cmd.c"
+        return txt.replace(old, new, 1)
+
+    sde_enc_cmd_path = os.path.join(kroot, "techpack/display/msm/sde/sde_encoder_phys_cmd.c")
+    if os.path.exists(sde_enc_cmd_path):
+        patch_file(sde_enc_cmd_path, "sde_encoder_phys_cmd.c defer sde_kms deref after NULL check", _sde_enc_cmd_null)
+
+    def _adsprpc_mmap_null(txt: str) -> str:
+        marker = "/* COS17_ADSPRPC_MMAP_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tstruct fastrpc_apps *apps = fl->apps;\n"
+            "\tint cid = fl->cid;\n"
+            "\tstruct fastrpc_channel_ctx *chan = NULL;\n"
+            "\tstruct fastrpc_mmap *map = NULL;\n"
+            "\tdma_addr_t region_phys = 0;\n"
+            "\tvoid *region_vaddr = NULL;\n"
+            "\tunsigned long flags;\n"
+            "\tint err = 0, vmid, sgl_index = 0;\n"
+            "\tstruct scatterlist *sgl = NULL;\n"
+            "\tbool take_ref = true;\n\n"
+            "\tif (!fl) {\n"
+            "\t\terr = -EBADF;\n"
+            "\t\tgoto bail;\n"
+            "\t}\n"
+            "\tcid = fl->cid;"
+        )
+        new = (
+            f"\tstruct fastrpc_apps *apps; {marker}\n"
+            "\tint cid;\n"
+            "\tstruct fastrpc_channel_ctx *chan = NULL;\n"
+            "\tstruct fastrpc_mmap *map = NULL;\n"
+            "\tdma_addr_t region_phys = 0;\n"
+            "\tvoid *region_vaddr = NULL;\n"
+            "\tunsigned long flags;\n"
+            "\tint err = 0, vmid, sgl_index = 0;\n"
+            "\tstruct scatterlist *sgl = NULL;\n"
+            "\tbool take_ref = true;\n\n"
+            "\tif (!fl) {\n"
+            "\t\terr = -EBADF;\n"
+            "\t\tgoto bail;\n"
+            "\t}\n"
+            "\tapps = fl->apps;\n"
+            "\tcid = fl->cid;"
+        )
+        assert old in txt, "Anchor fastrpc_mmap_create not found in adsprpc.c"
+        return txt.replace(old, new, 1)
+
+    adsprpc_path = os.path.join(kroot, "drivers/char/adsprpc.c")
+    if os.path.exists(adsprpc_path):
+        patch_file(adsprpc_path, "adsprpc.c defer fl->apps/cid deref after NULL check", _adsprpc_mmap_null)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""

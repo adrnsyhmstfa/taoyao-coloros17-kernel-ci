@@ -384,9 +384,18 @@ jobs:
           if [ -f techpack/display/msm/dsi/dsi_ctrl.c ]; then
             grep -q 'COS17_DSI_CTRL_MUTEX_FIX' techpack/display/msm/dsi/dsi_ctrl.c
             grep -q 'COS17_DSI_PHY_MUTEX_FIX' techpack/display/msm/dsi/dsi_phy.c
+            grep -q 'COS17_DSI_DISPLAY_NULL_FIX' techpack/display/msm/dsi/dsi_display.c
+            grep -q 'COS17_DSI_PANEL_OPS_NULL_FIX' techpack/display/msm/dsi/dsi_panel.c
             grep -q 'COS17_SDE_DBG_MUTEX_FIX' techpack/display/msm/sde_dbg.c
             grep -q 'COS17_MIDSI_NOLP_NULL_FIX' techpack/display/msm/mi_disp/mi_dsi_panel.c
+            grep -q 'COS17_MIDSI_PANEL_OPS_NULL_FIX' techpack/display/msm/mi_disp/mi_dsi_panel.c
             grep -q 'COS17_SDE_CATALOG_NULL_FIX' techpack/display/msm/sde/sde_hw_catalog.c
+            grep -q 'COS17_SDE_PLANE_CTL_NULL_FIX' techpack/display/msm/sde/sde_plane.c
+            grep -q 'COS17_SDE_CORE_PERF_NULL_FIX' techpack/display/msm/sde/sde_core_perf.c
+            grep -q 'COS17_SDE_ENC_CMD_NULL_FIX' techpack/display/msm/sde/sde_encoder_phys_cmd.c
+          fi
+          if [ -f drivers/char/adsprpc.c ]; then
+            grep -q 'COS17_ADSPRPC_MMAP_NULL_FIX' drivers/char/adsprpc.c
           fi
           if [ -f drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_trace.c ]; then
             grep -q 'COS17_QDF_TRACE_SPINLOCK_FIX' drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_trace.c
