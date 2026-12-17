@@ -344,6 +344,18 @@ jobs:
             grep -q 'COS17_NFC_I2C_FIX' drivers/nfc/qti/nfc_i2c_drv.c
             grep -q 'COS17_NFC_COMMON_FIX' drivers/nfc/qti/nfc_common.c
           fi
+          if [ -f drivers/power/supply/qti_battery_charger.c ]; then
+            grep -q 'COS17_QTI_BATT_WLS_REG_FIX' drivers/power/supply/qti_battery_charger.c
+          fi
+          if [ -f drivers/input/touchscreen/focaltech_3680/focaltech_test/focaltech_test.c ]; then
+            grep -q 'COS17_FOCALTECH_SELFTEST_FIX' drivers/input/touchscreen/focaltech_3680/focaltech_test/focaltech_test.c
+          fi
+          if [ -f drivers/thermal/mi_thermal_interface.c ]; then
+            grep -q 'COS17_MI_THERMAL_FIX' drivers/thermal/mi_thermal_interface.c
+          fi
+          if [ -f techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c ]; then
+            grep -q 'COS17_TFA98XX_STRCPY_FIX' techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c
+          fi
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
             grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config

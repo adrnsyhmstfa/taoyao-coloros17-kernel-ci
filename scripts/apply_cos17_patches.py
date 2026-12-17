@@ -5007,6 +5007,270 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(nfc_common_path):
         patch_file(nfc_common_path, "nfc_common.c probe init order fix", _nfc_common)
 
+    # 23. drivers/power/supply/qti_battery_charger.c, focaltech_test.c,
+    #     drivers/thermal/mi_thermal_interface.c, techpack/audio/.../tfa98xx.c:
+    #     fix strsep NULL deref, selftest simple_read_from_buffer/bounds,
+    #     mi_thermal 0444/NULL/refcount leak, and bounded strlcpy in tfa98xx
+    def _qti_batt_wls(txt: str) -> str:
+        marker = "/* COS17_QTI_BATT_WLS_REG_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tif (kstrtou16(token, 0, &reg_addr) || !reg_addr)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tif (kstrtou8(p, 0, &reg_val))\n"
+            "\t\treturn -EINVAL;"
+        )
+        new = (
+            "\tif (kstrtou16(token, 0, &reg_addr) || !reg_addr)\n"
+            "\t\treturn -EINVAL;\n\n"
+            f"\tif (!p || kstrtou8(p, 0, &reg_val)) {{ {marker}\n"
+            "\t\treturn -EINVAL;\n"
+            "\t}"
+        )
+        assert old in txt, "Anchor wireless_register_store not found in qti_battery_charger.c"
+        return txt.replace(old, new, 1)
+
+    qti_batt_path = os.path.join(kroot, "drivers/power/supply/qti_battery_charger.c")
+    if os.path.exists(qti_batt_path):
+        patch_file(qti_batt_path, "qti_battery_charger.c wireless_register NULL deref fix", _qti_batt_wls)
+
+    def _focaltech_selftest(txt: str) -> str:
+        marker = "/* COS17_FOCALTECH_SELFTEST_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "static ssize_t tp_selftest_read(struct file *file, char __user *buf, size_t count, loff_t *pos)\n"
+            "{\n"
+            "    char tmp[5];\n"
+            "    int cnt;\n\n"
+            "    if (*pos != 0)\n"
+            "        return 0;\n\n"
+            '    cnt = snprintf(tmp, sizeof(tp_selftest_result), "%d\\n", tp_selftest_result);\n'
+            "    if (copy_to_user(buf, tmp, strlen(tmp)))\n"
+            "        return -EFAULT;\n"
+            "    *pos += cnt;\n"
+            "    return cnt;\n"
+            "}\n\n"
+            "ssize_t tp_selftest_write(struct file *file, const char __user *buf, size_t count, loff_t *pos)\n"
+            "{\n"
+            "    char tmp[6];\n"
+            "    int ret;\n"
+            "    struct fts_test *tdata = fts_ftest;\n"
+            "    struct fts_ts_data *ts_data = fts_data;\n"
+            "    struct input_dev *input_dev;\n"
+            '    char *ini_file_name = "Conf_MultipleTest.ini";\n\n'
+            "    tp_selftest_result = SELFTEST_INVALID;\n"
+            "    if (ts_data->suspended) {\n"
+            '        FTS_INFO("In suspend, no test, return now");\n'
+            "        return -EINVAL;\n"
+            "    }\n\n"
+            "    input_dev = ts_data->input_dev;\n\n"
+            "    if (!tdata || !tdata->func || count > sizeof(tmp)) {"
+        )
+        new = (
+            "static ssize_t tp_selftest_read(struct file *file, char __user *buf, size_t count, loff_t *pos)\n"
+            "{\n"
+            f"    char tmp[16]; {marker}\n"
+            "    int cnt;\n\n"
+            '    cnt = scnprintf(tmp, sizeof(tmp), "%d\\n", tp_selftest_result);\n'
+            "    return simple_read_from_buffer(buf, count, pos, tmp, cnt);\n"
+            "}\n\n"
+            "ssize_t tp_selftest_write(struct file *file, const char __user *buf, size_t count, loff_t *pos)\n"
+            "{\n"
+            "    char tmp[8] = { 0 };\n"
+            "    int ret;\n"
+            "    struct fts_test *tdata = fts_ftest;\n"
+            "    struct fts_ts_data *ts_data = fts_data;\n"
+            "    struct input_dev *input_dev;\n"
+            '    char *ini_file_name = "Conf_MultipleTest.ini";\n\n'
+            "    tp_selftest_result = SELFTEST_INVALID;\n"
+            "    if (!ts_data)\n"
+            "        return -ENODEV;\n"
+            "    if (ts_data->suspended) {\n"
+            '        FTS_INFO("In suspend, no test, return now");\n'
+            "        return -EINVAL;\n"
+            "    }\n\n"
+            "    input_dev = ts_data->input_dev;\n\n"
+            "    if (!tdata || !tdata->func || !count || count > 6) {"
+        )
+        assert old in txt, "Anchor tp_selftest_read/write not found in focaltech_test.c"
+        return txt.replace(old, new, 1)
+
+    fts_test_path = os.path.join(kroot, "drivers/input/touchscreen/focaltech_3680/focaltech_test/focaltech_test.c")
+    if os.path.exists(fts_test_path):
+        patch_file(fts_test_path, "focaltech_test.c tp_selftest_read/write bounds fix", _focaltech_selftest)
+
+    def _mi_thermal(txt: str) -> str:
+        marker = "/* COS17_MI_THERMAL_FIX */"
+        if marker in txt:
+            return txt
+        attr_old = (
+            "static DEVICE_ATTR(screen_state, 0664,\n"
+            "\t\tthermal_screen_state_show, NULL);\n\n"
+            "static ssize_t thermal_usb_online_show(struct device *dev,\n"
+            "\t\tstruct device_attribute *attr, char *buf)\n"
+            "{\n"
+            '\treturn snprintf(buf, PAGE_SIZE, "%d\\n", mi_thermal_dev.usb_online);\n'
+            "}\n\n"
+            "static DEVICE_ATTR(usb_online, 0664,\n"
+            "\t\tthermal_usb_online_show, NULL);"
+        )
+        attr_new = (
+            f"static DEVICE_ATTR(screen_state, 0444, {marker}\n"
+            "\t\tthermal_screen_state_show, NULL);\n\n"
+            "static ssize_t thermal_usb_online_show(struct device *dev,\n"
+            "\t\tstruct device_attribute *attr, char *buf)\n"
+            "{\n"
+            '\treturn snprintf(buf, PAGE_SIZE, "%d\\n", mi_thermal_dev.usb_online);\n'
+            "}\n\n"
+            "static DEVICE_ATTR(usb_online, 0444,\n"
+            "\t\tthermal_usb_online_show, NULL);"
+        )
+        assert attr_old in txt, "Anchor DEVICE_ATTR not found in mi_thermal_interface.c"
+        txt = txt.replace(attr_old, attr_new, 1)
+
+        cb_old = (
+            '\tsysfs_notify(&mi_thermal_dev.dev->kobj, NULL, "screen_state");\n\n'
+            "\treturn NOTIFY_OK;\n"
+            "}\n\n"
+            "static int usb_online_callback(struct notifier_block *nb,\n"
+            "\t\tunsigned long val, void *data)\n"
+            "{\n"
+            "\tstatic struct power_supply *usb_psy;\n"
+            "\tstruct power_supply *psy = data;\n"
+            "\tunion power_supply_propval ret = {0,};\n"
+            "\tint err = 0;\n\n"
+            '\tif (strcmp(psy->desc->name, "usb"))\n'
+            "\t\treturn NOTIFY_OK;\n\n"
+            "\tif (!usb_psy)\n"
+            '\t\tusb_psy = power_supply_get_by_name("usb");\n'
+            "\tif (usb_psy) {\n"
+            "\t\terr = power_supply_get_property(usb_psy,\n"
+            "\t\t\t\tPOWER_SUPPLY_PROP_ONLINE, &ret);\n"
+            "\t\tif (err) {\n"
+            '\t\t\tpr_err("usb online read error:%d\\n",err);\n'
+            "\t\t\treturn err;\n"
+            "\t\t}\n"
+            "\t\tmi_thermal_dev.usb_online = ret.intval;\n"
+            '\t\tsysfs_notify(&mi_thermal_dev.dev->kobj, NULL, "usb_online");\n'
+            "\t}\n\n"
+            "\treturn NOTIFY_OK;\n"
+            "}\n\n"
+            "static int create_thermal_message_node(void)\n"
+            "{\n"
+            "\tint ret = 0;\n"
+            "\tmi_thermal_dev.class = &thermal_class;\n"
+            "\tmi_thermal_dev.dev = &thermal_message_dev;\n"
+            "\tmi_thermal_dev.attrs.attrs = mi_thermal_dev_attr_group;\n"
+            "\tret = sysfs_create_group(&mi_thermal_dev.dev->kobj, &mi_thermal_dev.attrs);\n"
+            "\tif (ret) {\n"
+            '\t\tpr_err("%s ERROR: Cannot create sysfs structure!:%d\\n", __func__, ret);\n'
+            "\t\tret = -ENODEV;\n"
+            "\t\treturn ret;\n"
+            "\t}\n"
+            "\treturn ret;\n"
+            "}"
+        )
+        cb_new = (
+            "\tif (mi_thermal_dev.dev)\n"
+            '\t\tsysfs_notify(&mi_thermal_dev.dev->kobj, NULL, "screen_state");\n\n'
+            "\treturn NOTIFY_OK;\n"
+            "}\n\n"
+            "static int usb_online_callback(struct notifier_block *nb,\n"
+            "\t\tunsigned long val, void *data)\n"
+            "{\n"
+            "\tstruct power_supply *psy = data;\n"
+            "\tunion power_supply_propval ret = {0,};\n"
+            "\tint err = 0;\n\n"
+            "\tif (val != PSY_EVENT_PROP_CHANGED || !psy || !psy->desc || !psy->desc->name)\n"
+            "\t\treturn NOTIFY_OK;\n\n"
+            '\tif (strcmp(psy->desc->name, "usb"))\n'
+            "\t\treturn NOTIFY_OK;\n\n"
+            "\terr = power_supply_get_property(psy,\n"
+            "\t\t\tPOWER_SUPPLY_PROP_ONLINE, &ret);\n"
+            "\tif (err) {\n"
+            '\t\tpr_err("usb online read error:%d\\n", err);\n'
+            "\t\treturn NOTIFY_OK;\n"
+            "\t}\n"
+            "\tmi_thermal_dev.usb_online = ret.intval;\n"
+            "\tif (mi_thermal_dev.dev)\n"
+            '\t\tsysfs_notify(&mi_thermal_dev.dev->kobj, NULL, "usb_online");\n\n'
+            "\treturn NOTIFY_OK;\n"
+            "}\n\n"
+            "static int create_thermal_message_node(void)\n"
+            "{\n"
+            "\tint ret = 0;\n"
+            "\tmi_thermal_dev.class = &thermal_class;\n"
+            "\tmi_thermal_dev.dev = &thermal_message_dev;\n"
+            "\tmi_thermal_dev.attrs.attrs = mi_thermal_dev_attr_group;\n"
+            "\tret = sysfs_create_group(&mi_thermal_dev.dev->kobj, &mi_thermal_dev.attrs);\n"
+            "\tif (ret) {\n"
+            '\t\tpr_err("%s ERROR: Cannot create sysfs structure!:%d\\n", __func__, ret);\n'
+            "\t\tmi_thermal_dev.dev = NULL;\n"
+            "\t\tmi_thermal_dev.class = NULL;\n"
+            "\t\tret = -ENODEV;\n"
+            "\t\treturn ret;\n"
+            "\t}\n"
+            "\treturn ret;\n"
+            "}"
+        )
+        assert cb_old in txt, "Anchor callbacks not found in mi_thermal_interface.c"
+        return txt.replace(cb_old, cb_new, 1)
+
+    mi_therm_path = os.path.join(kroot, "drivers/thermal/mi_thermal_interface.c")
+    if os.path.exists(mi_therm_path):
+        patch_file(mi_therm_path, "mi_thermal_interface.c 0444, NULL & refcount fix", _mi_thermal)
+
+    def _tfa98xx_strcpy(txt: str) -> str:
+        marker = "/* COS17_TFA98XX_STRCPY_FIX */"
+        if marker in txt:
+            return txt
+        prof_old = (
+            "\tlist_for_each_entry(bprof, &profile_list, list) {\n"
+            "\t\tif (bprof->item_id == id) {\n"
+            "\t\t\tstrcpy(buf, bprof->basename);\n"
+            "\t\t\treturn 0;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        prof_new = (
+            "\tlist_for_each_entry(bprof, &profile_list, list) {\n"
+            "\t\tif (bprof->item_id == id) {\n"
+            f"\t\t\tstrlcpy(buf, bprof->basename, MAX_CONTROL_NAME); {marker}\n"
+            "\t\t\treturn 0;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        assert prof_old in txt, "Anchor get_profile_from_list not found in tfa98xx.c"
+        txt = txt.replace(prof_old, prof_new, 1)
+
+        info_old = (
+            "\tif (uinfo->value.enumerated.item >= count)\n"
+            "\t\tuinfo->value.enumerated.item = count - 1;\n\n"
+            "\terr = get_profile_from_list(profile_name, uinfo->value.enumerated.item);\n"
+            "\tif (err != 0)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tstrcpy(uinfo->value.enumerated.name, profile_name);"
+        )
+        info_new = (
+            "\tif (count <= 0)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tif (uinfo->value.enumerated.item >= count)\n"
+            "\t\tuinfo->value.enumerated.item = count - 1;\n\n"
+            "\terr = get_profile_from_list(profile_name, uinfo->value.enumerated.item);\n"
+            "\tif (err != 0)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tstrlcpy(uinfo->value.enumerated.name, profile_name,\n"
+            "\t\tsizeof(uinfo->value.enumerated.name));"
+        )
+        assert info_old in txt, "Anchor tfa98xx_info_profile not found in tfa98xx.c"
+        return txt.replace(info_old, info_new, 1)
+
+    tfa_strcpy_path = os.path.join(kroot, "techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c")
+    if os.path.exists(tfa_strcpy_path):
+        patch_file(tfa_strcpy_path, "tfa98xx.c bounded strlcpy fix", _tfa98xx_strcpy)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
