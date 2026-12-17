@@ -1531,9 +1531,243 @@ def patch_driver_safety_fixes(kroot: str) -> None:
         assert thp_old in txt, "Anchor SET_LONG_VALUE thp_cmd_buf copy not found in xiaomi_touch.c"
         return txt.replace(thp_old, thp_new, 1)
 
+    def _xiaomi_touch_harden(txt: str) -> str:
+        marker = "/* COS17_XIAOMI_TOUCH_HARDEN_FIX */"
+        if marker in txt:
+            return txt
+
+        mmap_old = (
+            "\tif (!pdata) {\n"
+            '\t\tpr_err("%s invalid memory\\n", __func__);\n'
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n\n"
+            "\t/*\n"
+            "\ttx_num = pdata->touch_data->get_touch_tx_num();\n"
+            "\trx_num = pdata->touch_data->get_touch_rx_num();\n"
+            "\t*/\n\n"
+            "\tpos = (unsigned long)pdata->phy_base + offset;"
+        )
+        mmap_new = (
+            f"\tif (!pdata || !pdata->raw_data) {{ {marker}\n"
+            '\t\tpr_err("%s invalid memory\\n", __func__);\n'
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n\n"
+            "\tif (!size || size > RAW_SIZE ||\n"
+            "\t    vma->vm_pgoff > (RAW_SIZE >> PAGE_SHIFT) ||\n"
+            "\t    offset > RAW_SIZE - size) {\n"
+            '\t\tpr_err("%s invalid mmap range: off=%lu size=%lu\\n",\n'
+            "\t\t       __func__, offset, size);\n"
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tpos = (unsigned long)pdata->phy_base + offset;"
+        )
+        assert mmap_old in txt, "Anchor xiaomi_touch_dev_mmap not found in xiaomi_touch.c"
+        txt = txt.replace(mmap_old, mmap_new, 1)
+
+        reg_old = (
+            "\tif (!touch_pdata)\n"
+            "\t\tret = -ENOMEM;\n\n"
+            "\ttouch_data = touch_pdata->touch_data[touchId];"
+        )
+        reg_new = (
+            "\tif (!touch_pdata || !data || touchId < 0 || touchId > 1)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\ttouch_data = touch_pdata->touch_data[touchId];\n"
+            "\tif (!touch_data)\n"
+            "\t\treturn -ENOMEM;"
+        )
+        assert reg_old in txt, "Anchor xiaomitouch_register_modedata not found in xiaomi_touch.c"
+        txt = txt.replace(reg_old, reg_new, 1)
+
+        prox_old = '\treturn snprintf(buf, PAGE_SIZE, "%d\\n", pdata->prox_changed);'
+        prox_new = '\treturn snprintf(buf, PAGE_SIZE, "%d\\n", pdata->prox_value);'
+        assert prox_old in txt, "Anchor prox_sensor_show not found in xiaomi_touch.c"
+        txt = txt.replace(prox_old, prox_new, 1)
+
+        copy_old = (
+            "int copy_touch_rawdata(char *raw_base,  int len)\n"
+            "{\n"
+            "\tstruct xiaomi_touch *dev = NULL;\n\n"
+            "\tif (!touch_pdata) {"
+        )
+        copy_new = (
+            "int copy_touch_rawdata(char *raw_base,  int len)\n"
+            "{\n"
+            "\tstruct xiaomi_touch *dev = NULL;\n\n"
+            "\tif (!raw_base || len <= 0 || len > RAW_SIZE)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tif (!touch_pdata) {"
+        )
+        assert copy_old in txt, "Anchor copy_touch_rawdata not found in xiaomi_touch.c"
+        txt = txt.replace(copy_old, copy_new, 1)
+
+        thp_show_old = (
+            "static ssize_t thp_cmd_status_show(struct device *dev,\n"
+            "struct device_attribute *attr, char *buf)\n"
+            "{\n"
+            "\tstruct xiaomi_touch_interface *touch_data = NULL;\n"
+            "\tmutex_lock(&dev->mutex);\n\n"
+            "\tif (!touch_pdata) {\n"
+            "\t\tmutex_unlock(&dev->mutex);\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\ttouch_data = touch_pdata->touch_data[0];\n"
+            "\tmemcpy(buf, touch_data->thp_cmd_buf, touch_data->thp_cmd_size * sizeof(int));\n"
+            "\tmutex_unlock(&dev->mutex);\n"
+            "\treturn touch_data->thp_cmd_size * sizeof(int);\n"
+            "}"
+        )
+        thp_show_new = (
+            "static ssize_t thp_cmd_status_show(struct device *dev,\n"
+            "struct device_attribute *attr, char *buf)\n"
+            "{\n"
+            "\tstruct xiaomi_touch_interface *touch_data = NULL;\n"
+            "\tint sz;\n"
+            "\tsize_t bytes;\n\n"
+            "\tmutex_lock(&dev->mutex);\n\n"
+            "\tif (!touch_pdata || !touch_pdata->touch_data[0]) {\n"
+            "\t\tmutex_unlock(&dev->mutex);\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\ttouch_data = touch_pdata->touch_data[0];\n"
+            "\tsz = clamp(touch_data->thp_cmd_size, 0, MAX_BUF_SIZE);\n"
+            "\tbytes = min_t(size_t, (size_t)sz * sizeof(int), PAGE_SIZE);\n"
+            "\tmemcpy(buf, touch_data->thp_cmd_buf, bytes);\n"
+            "\tmutex_unlock(&dev->mutex);\n"
+            "\treturn bytes;\n"
+            "}"
+        )
+        assert thp_show_old in txt, "Anchor thp_cmd_status_show not found in xiaomi_touch.c"
+        txt = txt.replace(thp_show_old, thp_show_new, 1)
+
+        thp_store_old = (
+            "static ssize_t thp_cmd_status_store(struct device *dev,\n"
+            "struct device_attribute *attr, const char *buf, size_t count)\n"
+            "{\n"
+            "\tstruct xiaomi_touch_interface *touch_data = NULL;\n"
+            "\tunsigned int input[MAX_BUF_SIZE];\n"
+            "\tconst char *p = buf;\n"
+            "\tbool new_data = false;\n"
+            "\tint para_cnt = 0;\n"
+            "\tint i = 0;\n\n"
+            "\tif (!touch_pdata) {\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\ttouch_data = touch_pdata->touch_data[0];\n\n"
+            "\tmemset(input, 0x00, sizeof(int) * MAX_BUF_SIZE);\n\n"
+            "\tfor (p = buf; *p != '\\0'; p++) {\n"
+            "\t\tif (*p >= '0' && *p <= '9') {\n"
+            "\t\t\tinput[i] = input[i] * 10 + (*p - '0');\n"
+            "\t\t\tif (!new_data) {\n"
+            "\t\t\t\tnew_data = true;\n"
+            "\t\t\t\tpara_cnt++;\n"
+            "\t\t\t}\n"
+            "\t\t} else if (*p == ' ') {\n"
+            "\t\t\tif (new_data) {\n"
+            "\t\t\t\ti++;\n"
+            "\t\t\t\tnew_data = false;\n"
+            "\t\t\t}\n"
+            "\t\t} else {\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t}\n\n"
+            '\tpr_info("%s size:%d, cmd:%d, %d, %d, %d\\n", __func__, para_cnt, input[0], input[1], input[2], input[3]);\n'
+            "\tmemcpy(touch_data->thp_cmd_buf, input, sizeof(int) * para_cnt);\n"
+            "\ttouch_data->thp_cmd_size = para_cnt;\n"
+            '\tsysfs_notify(&xiaomi_touch_device->dev->kobj, NULL, "touch_thp_cmd");\n\n'
+            "\treturn count;\n"
+            "}"
+        )
+        thp_store_new = (
+            "static ssize_t thp_cmd_status_store(struct device *dev,\n"
+            "struct device_attribute *attr, const char *buf, size_t count)\n"
+            "{\n"
+            "\tstruct xiaomi_touch_interface *touch_data = NULL;\n"
+            "\tunsigned int input[MAX_BUF_SIZE];\n"
+            "\tconst char *p = buf;\n"
+            "\tbool new_data = false;\n"
+            "\tint para_cnt = 0;\n"
+            "\tint i = 0;\n\n"
+            "\tif (!touch_pdata || !touch_pdata->touch_data[0] ||\n"
+            "\t    !xiaomi_touch_device || !xiaomi_touch_device->dev) {\n"
+            "\t\treturn -ENODEV;\n"
+            "\t}\n"
+            "\ttouch_data = touch_pdata->touch_data[0];\n\n"
+            "\tmemset(input, 0x00, sizeof(input));\n\n"
+            "\tfor (p = buf; (size_t)(p - buf) < count && *p != '\\0'; p++) {\n"
+            "\t\tif (*p >= '0' && *p <= '9') {\n"
+            "\t\t\tif (i >= MAX_BUF_SIZE)\n"
+            "\t\t\t\tbreak;\n"
+            "\t\t\tinput[i] = input[i] * 10 + (*p - '0');\n"
+            "\t\t\tif (!new_data) {\n"
+            "\t\t\t\tnew_data = true;\n"
+            "\t\t\t\tpara_cnt++;\n"
+            "\t\t\t}\n"
+            "\t\t} else if (*p == ' ') {\n"
+            "\t\t\tif (new_data) {\n"
+            "\t\t\t\ti++;\n"
+            "\t\t\t\tnew_data = false;\n"
+            "\t\t\t}\n"
+            "\t\t} else {\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t}\n\n"
+            "\tif (para_cnt > MAX_BUF_SIZE)\n"
+            "\t\tpara_cnt = MAX_BUF_SIZE;\n"
+            '\tpr_info("%s size:%d, cmd:%d, %d, %d, %d\\n", __func__, para_cnt, input[0], input[1], input[2], input[3]);\n'
+            "\tmutex_lock(&dev->mutex);\n"
+            "\tmemcpy(touch_data->thp_cmd_buf, input, sizeof(int) * para_cnt);\n"
+            "\ttouch_data->thp_cmd_size = para_cnt;\n"
+            "\tmutex_unlock(&dev->mutex);\n"
+            '\tsysfs_notify(&xiaomi_touch_device->dev->kobj, NULL, "touch_thp_cmd");\n\n'
+            "\treturn count;\n"
+            "}"
+        )
+        assert thp_store_old in txt, "Anchor thp_cmd_status_store not found in xiaomi_touch.c"
+        txt = txt.replace(thp_store_old, thp_store_new, 1)
+
+        sscanf_old = 'if (sscanf(buf, "%d", &input) < 0)'
+        assert txt.count(sscanf_old) == 12, f"Expected 12 sscanf(<0) in xiaomi_touch.c, got {txt.count(sscanf_old)}"
+        txt = txt.replace(sscanf_old, 'if (sscanf(buf, "%d", &input) != 1)')
+
+        collect_old = "if (!touch_pdata || !touch_pdata->last_touch_events || slot >= MAX_TOUCH_ID || event_state[slot] == state)"
+        collect_new = "if (!touch_pdata || !touch_pdata->last_touch_events || slot < 0 || slot >= MAX_TOUCH_ID || event_state[slot] == state)"
+        assert collect_old in txt, "Anchor last_touch_events_collect not found in xiaomi_touch.c"
+        txt = txt.replace(collect_old, collect_new, 1)
+
+        probe_old = (
+            "\tif (!xiaomi_touch_dev.class) {\n"
+            '\t\tpr_err("%s create device class err\\n", __func__);\n'
+            "\t\tgoto class_create_err;\n"
+            "\t}\n\n"
+            "\txiaomi_touch_dev.dev = device_create(xiaomi_touch_dev.class, NULL, 'T', NULL, \"touch_dev\");\n"
+            "\tif (!xiaomi_touch_dev.dev) {\n"
+            '\t\tpr_err("%s create device dev err\\n", __func__);\n'
+            "\t\tgoto device_create_err;\n"
+            "\t}"
+        )
+        probe_new = (
+            "\tif (IS_ERR_OR_NULL(xiaomi_touch_dev.class)) {\n"
+            '\t\tpr_err("%s create device class err\\n", __func__);\n'
+            "\t\tret = xiaomi_touch_dev.class ? PTR_ERR(xiaomi_touch_dev.class) : -ENOMEM;\n"
+            "\t\txiaomi_touch_dev.class = NULL;\n"
+            "\t\tgoto class_create_err;\n"
+            "\t}\n\n"
+            "\txiaomi_touch_dev.dev = device_create(xiaomi_touch_dev.class, NULL, 'T', NULL, \"touch_dev\");\n"
+            "\tif (IS_ERR_OR_NULL(xiaomi_touch_dev.dev)) {\n"
+            '\t\tpr_err("%s create device dev err\\n", __func__);\n'
+            "\t\tret = xiaomi_touch_dev.dev ? PTR_ERR(xiaomi_touch_dev.dev) : -ENOMEM;\n"
+            "\t\txiaomi_touch_dev.dev = NULL;\n"
+            "\t\tgoto device_create_err;\n"
+            "\t}"
+        )
+        assert probe_old in txt, "Anchor class_create/device_create error check not found in xiaomi_touch.c"
+        return txt.replace(probe_old, probe_new, 1)
+
     xiaomi_touch_path = os.path.join(kroot, "drivers/input/touchscreen/xiaomi/xiaomi_touch.c")
     if os.path.exists(xiaomi_touch_path):
         patch_file(xiaomi_touch_path, "xiaomi_touch.c ioctl bounds & NULL-check fix", _xiaomi_touch)
+        patch_file(xiaomi_touch_path, "xiaomi_touch.c mmap, thp_cmd, sysfs & probe harden fix", _xiaomi_touch_harden)
 
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
