@@ -5594,6 +5594,146 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(cam_ois_path):
         patch_file(cam_ois_path, "cam_ois_core.c o_ctrl/pdev deref before NULL fix", _cam_ois_null)
 
+    # 33. Round 3 WLAN, IPA, and PCI-MSM safety fixes
+    def _qdf_trace_spinlock(txt: str) -> str:
+        marker = "/* COS17_QDF_TRACE_SPINLOCK_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tif (rec->code >= QDF_DP_TRACE_MAX) {\n"
+            "\t\tQDF_TRACE_ERROR(QDF_MODULE_ID_QDF,\n"
+            '\t\t\t\t"invalid record code %u, max code %u",\n'
+            "\t\t\t\trec->code, QDF_DP_TRACE_MAX);\n"
+            "\t\treturn;\n"
+            "\t}"
+        )
+        new = (
+            "\tif (rec->code >= QDF_DP_TRACE_MAX) {\n"
+            "\t\tQDF_TRACE_ERROR(QDF_MODULE_ID_QDF,\n"
+            '\t\t\t\t"invalid record code %u, max code %u",\n'
+            "\t\t\t\trec->code, QDF_DP_TRACE_MAX);\n"
+            f"\t\tspin_unlock_bh(&l_dp_trace_lock); {marker}\n"
+            "\t\treturn;\n"
+            "\t}"
+        )
+        assert old in txt, "Anchor qdf_dp_trace spin_unlock leak not found in qdf_trace.c"
+        return txt.replace(old, new, 1)
+
+    qdf_trace_path = os.path.join(kroot, "drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_trace.c")
+    if os.path.exists(qdf_trace_path):
+        patch_file(qdf_trace_path, "qdf_trace.c spin_unlock_bh leak fix", _qdf_trace_spinlock)
+
+    def _wma_vdev_down_null(txt: str) -> str:
+        marker = "/* COS17_WMA_VDEV_DOWN_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tuint8_t vdev_id;\n"
+            "\tstruct wma_txrx_node *iface = &wma->interfaces[resp->vdev_id];\n"
+            "\tuint32_t vdev_stop_type;\n"
+            "\tQDF_STATUS status;\n\n"
+            "\tif (!resp) {\n"
+            '\t\twma_err("req is NULL");\n'
+            "\t\treturn;\n"
+            "\t}\n\n"
+            "\tvdev_id = resp->vdev_id;"
+        )
+        new = (
+            "\tuint8_t vdev_id;\n"
+            "\tstruct wma_txrx_node *iface;\n"
+            "\tuint32_t vdev_stop_type;\n"
+            "\tQDF_STATUS status;\n\n"
+            f"\tif (!wma || !resp) {{ {marker}\n"
+            '\t\twma_err("req is NULL");\n'
+            "\t\treturn;\n"
+            "\t}\n\n"
+            "\tvdev_id = resp->vdev_id;\n"
+            "\tif (vdev_id >= wma->max_bssid) {\n"
+            '\t\twma_err("Invalid vdev_id %u", vdev_id);\n'
+            "\t\tqdf_mem_free(resp);\n"
+            "\t\treturn;\n"
+            "\t}\n"
+            "\tiface = &wma->interfaces[vdev_id];"
+        )
+        assert old in txt, "Anchor wma_send_vdev_down not found in wma_dev_if.c"
+        return txt.replace(old, new, 1)
+
+    wma_dev_if_path = os.path.join(kroot, "drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c")
+    if os.path.exists(wma_dev_if_path):
+        patch_file(wma_dev_if_path, "wma_dev_if.c vdev_down NULL/bounds fix", _wma_vdev_down_null)
+
+    def _ipa_holb_mutex(txt: str) -> str:
+        marker = "/* COS17_IPA_HOLB_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tclient_idx = ipa3_get_holb_client_idx_by_ch(gsi_ch);\n"
+            "\tif (client_idx == -EINVAL) {\n"
+            '\t\tIPAERR("Invalid client with GSI chan %d\\n", gsi_ch);\n'
+            "\t\treturn client_idx;\n"
+            "\t}"
+        )
+        new = (
+            "\tclient_idx = ipa3_get_holb_client_idx_by_ch(gsi_ch);\n"
+            "\tif (client_idx == -EINVAL) {\n"
+            '\t\tIPAERR("Invalid client with GSI chan %d\\n", gsi_ch);\n'
+            f"\t\tmutex_unlock(&ipa3_ctx->uc_ctx.holb_monitor.uc_holb_lock); {marker}\n"
+            "\t\treturn client_idx;\n"
+            "\t}"
+        )
+        assert old in txt, "Anchor uc_holb_lock leak not found in ipa_uc_holb_monitor.c"
+        return txt.replace(old, new, 1)
+
+    ipa_holb_path = os.path.join(kroot, "techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc_holb_monitor.c")
+    if os.path.exists(ipa_holb_path):
+        patch_file(ipa_holb_path, "ipa_uc_holb_monitor.c mutex_unlock leak fix", _ipa_holb_mutex)
+
+    def _pci_msm_list_safe(txt: str) -> str:
+        marker = "/* COS17_PCI_MSM_LIST_SAFE_FIX */"
+        if marker in txt:
+            return txt
+        decl_old = (
+            "\tstruct msm_pcie_device_info *dev_info;\n\n"
+            "\tmutex_lock(&pcie_drv.drv_lock);"
+        )
+        decl_new = (
+            f"\tstruct msm_pcie_device_info *dev_info, *tmp; {marker}\n\n"
+            "\tmutex_lock(&pcie_drv.drv_lock);"
+        )
+        assert decl_old in txt, "Anchor msm_pcie_remove decl not found in pci-msm.c"
+        txt = txt.replace(decl_old, decl_new, 1)
+
+        loop_old = (
+            "\tlist_for_each_entry(dev_info, &msm_pcie_dev[rc_idx].enum_ep_list,\n"
+            "\t\t\t    pcidev_node) {\n"
+            "\t\tlist_del(&dev_info->pcidev_node);\n"
+            "\t\tkfree(dev_info);\n"
+            "\t}\n\n"
+            "\tlist_for_each_entry(dev_info, &msm_pcie_dev[rc_idx].susp_ep_list,\n"
+            "\t\t\t    pcidev_node) {\n"
+            "\t\tlist_del(&dev_info->pcidev_node);\n"
+            "\t\tkfree(dev_info);\n"
+            "\t}"
+        )
+        loop_new = (
+            "\tlist_for_each_entry_safe(dev_info, tmp, &msm_pcie_dev[rc_idx].enum_ep_list,\n"
+            "\t\t\t\t pcidev_node) {\n"
+            "\t\tlist_del(&dev_info->pcidev_node);\n"
+            "\t\tkfree(dev_info);\n"
+            "\t}\n\n"
+            "\tlist_for_each_entry_safe(dev_info, tmp, &msm_pcie_dev[rc_idx].susp_ep_list,\n"
+            "\t\t\t\t pcidev_node) {\n"
+            "\t\tlist_del(&dev_info->pcidev_node);\n"
+            "\t\tkfree(dev_info);\n"
+            "\t}"
+        )
+        assert loop_old in txt, "Anchor msm_pcie_remove loops not found in pci-msm.c"
+        return txt.replace(loop_old, loop_new, 1)
+
+    pci_msm_path = os.path.join(kroot, "drivers/pci/controller/pci-msm.c")
+    if os.path.exists(pci_msm_path):
+        patch_file(pci_msm_path, "pci-msm.c list_for_each_entry_safe UAF fix", _pci_msm_list_safe)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""

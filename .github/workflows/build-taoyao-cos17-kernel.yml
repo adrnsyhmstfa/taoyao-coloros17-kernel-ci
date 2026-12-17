@@ -372,6 +372,16 @@ jobs:
             grep -q 'COS17_MIDSI_NOLP_NULL_FIX' techpack/display/msm/mi_disp/mi_dsi_panel.c
             grep -q 'COS17_SDE_CATALOG_NULL_FIX' techpack/display/msm/sde/sde_hw_catalog.c
           fi
+          if [ -f drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_trace.c ]; then
+            grep -q 'COS17_QDF_TRACE_SPINLOCK_FIX' drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_trace.c
+            grep -q 'COS17_WMA_VDEV_DOWN_NULL_FIX' drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c
+          fi
+          if [ -f techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc_holb_monitor.c ]; then
+            grep -q 'COS17_IPA_HOLB_MUTEX_FIX' techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc_holb_monitor.c
+          fi
+          if [ -f drivers/pci/controller/pci-msm.c ]; then
+            grep -q 'COS17_PCI_MSM_LIST_SAFE_FIX' drivers/pci/controller/pci-msm.c
+          fi
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
             grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config
