@@ -291,7 +291,10 @@ jobs:
             grep -q 'COS17_GOODIX_INSPECT_STACK_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
             grep -q 'COS17_GOODIX_TOOLS_ZERO_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_tools.c
             grep -q 'COS17_GOODIX_FWUPDATE_FIX' drivers/input/touchscreen/goodix_9916/goodix_brl_fwupdate.c
+            grep -q 'COS17_GOODIX_FWIMAGE_PERM_FIX' drivers/input/touchscreen/goodix_9916/goodix_brl_fwupdate.c
             grep -q 'COS17_GOODIX_PALM_NULL_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_core.c
+            grep -q 'COS17_GOODIX_RAWDATA_NULL_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_core.c
+            grep -q 'COS17_GOODIX_GESTURE_PERM_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_gesture.c
           fi
           if [ -f drivers/soc/qcom/spss_utils.c ]; then
             grep -q 'COS17_SPSS_CFU_FIX' drivers/soc/qcom/spss_utils.c
@@ -300,6 +303,7 @@ jobs:
             grep -q 'COS17_XIAOMI_TOUCH_IOCTL_FIX' drivers/input/touchscreen/xiaomi/xiaomi_touch.c
             grep -q 'COS17_XIAOMI_TOUCH_HARDEN_FIX' drivers/input/touchscreen/xiaomi/xiaomi_touch.c
             grep -q 'COS17_XIAOMI_TOUCH_NO_KASLR_LEAK' drivers/input/touchscreen/xiaomi/xiaomi_touch.c
+            grep -q 'COS17_XIAOMI_TOUCH_NULL_FIX' drivers/input/touchscreen/xiaomi/xiaomi_touch.c
           fi
           if [ -f drivers/media/rc/ir-spi-xiaomi.c ]; then
             grep -q 'COS17_IR_SPI_XIAOMI_FIX' drivers/media/rc/ir-spi-xiaomi.c
@@ -400,6 +404,7 @@ jobs:
           if [ -f drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_trace.c ]; then
             grep -q 'COS17_QDF_TRACE_SPINLOCK_FIX' drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_trace.c
             grep -q 'COS17_WMA_VDEV_DOWN_NULL_FIX' drivers/staging/qcacld-3.0/core/wma/src/wma_dev_if.c
+            grep -q 'COS17_WMA_UTILS_NO_PX_LEAK' drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c
           fi
           if [ -f techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc_holb_monitor.c ]; then
             grep -q 'COS17_IPA_HOLB_MUTEX_FIX' techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_uc_holb_monitor.c

@@ -6615,6 +6615,160 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(adsprpc_path):
         patch_file(adsprpc_path, "adsprpc.c defer fl->apps/cid deref after NULL check", _adsprpc_mmap_null)
 
+    # 39. Round 4 Touch & WLAN hardening fixes
+    def _xiaomi_touch_null(txt: str) -> str:
+        marker = "/* COS17_XIAOMI_TOUCH_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tstruct xiaomi_touch_pdata *pdata = file->private_data;\n"
+            "\tvoid __user *argp = (void __user *) arg;\n"
+            "\tstruct xiaomi_touch_interface *touch_data = NULL;\n"
+            "\tstruct xiaomi_touch *dev = pdata->device;\n"
+            "\tint user_cmd = _IOC_NR(cmd);\n\n"
+            "\tmutex_lock(&dev->mutex);"
+        )
+        new = (
+            "\tstruct xiaomi_touch_pdata *pdata = file->private_data;\n"
+            "\tvoid __user *argp = (void __user *) arg;\n"
+            "\tstruct xiaomi_touch_interface *touch_data = NULL;\n"
+            f"\tstruct xiaomi_touch *dev; {marker}\n"
+            "\tint user_cmd = _IOC_NR(cmd);\n\n"
+            "\tif (!pdata || !pdata->device) {\n"
+            '\t\tpr_err("%s invalid memory\\n", __func__);\n'
+            "\t\treturn -ENODEV;\n"
+            "\t}\n"
+            "\tdev = pdata->device;\n\n"
+            "\tmutex_lock(&dev->mutex);"
+        )
+        assert old in txt, "Anchor dev = pdata->device not found in xiaomi_touch.c"
+        return txt.replace(old, new, 1)
+
+    if os.path.exists(xiaomi_touch_r3_path):
+        patch_file(xiaomi_touch_r3_path, "xiaomi_touch.c defer pdata->device deref after NULL check", _xiaomi_touch_null)
+
+    def _goodix_rawdata_null(txt: str) -> str:
+        marker = "/* COS17_GOODIX_RAWDATA_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tstruct ts_rawdata_info *info;\n"
+            "\tstruct goodix_ts_core *cd = m->private;\n"
+            "\tint tx;\n"
+            "\tint rx;\n"
+            "\tint ret;\n"
+            "\tint i;\n"
+            "\tint index;\n\n"
+            "\tif (!m || !v || !cd) {\n"
+            '\t\tts_err("rawdata_proc_show, input null ptr");\n'
+            "\t\treturn -EIO;\n"
+            "\t}"
+        )
+        new = (
+            "\tstruct ts_rawdata_info *info;\n"
+            f"\tstruct goodix_ts_core *cd; {marker}\n"
+            "\tint tx;\n"
+            "\tint rx;\n"
+            "\tint ret;\n"
+            "\tint i;\n"
+            "\tint index;\n\n"
+            "\tif (!m || !v || !m->private) {\n"
+            '\t\tts_err("rawdata_proc_show, input null ptr");\n'
+            "\t\treturn -EIO;\n"
+            "\t}\n"
+            "\tcd = m->private;"
+        )
+        assert old in txt, "Anchor rawdata_proc_show not found in goodix_ts_core.c"
+        return txt.replace(old, new, 1)
+
+    goodix_rawdata_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_ts_core.c")
+    if os.path.exists(goodix_rawdata_path):
+        patch_file(goodix_rawdata_path, "goodix_ts_core.c rawdata_proc_show NULL check order fix", _goodix_rawdata_null)
+
+    def _goodix_fwimage_perm(txt: str) -> str:
+        marker = "/* COS17_GOODIX_FWIMAGE_PERM_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            '\tfw_ctrl->attr_fwimage.attr.name = "fwimage";\n'
+            "\tfw_ctrl->attr_fwimage.attr.mode = 0666;\n"
+            "\tfw_ctrl->attr_fwimage.size = 0;"
+        )
+        new = (
+            '\tfw_ctrl->attr_fwimage.attr.name = "fwimage";\n'
+            f"\tfw_ctrl->attr_fwimage.attr.mode = 0660; {marker}\n"
+            "\tfw_ctrl->attr_fwimage.size = 0;"
+        )
+        assert old in txt, "Anchor attr_fwimage.attr.mode = 0666 not found in goodix_brl_fwupdate.c"
+        return txt.replace(old, new, 1)
+
+    if os.path.exists(goodix_fw_path):
+        patch_file(goodix_fw_path, "goodix_brl_fwupdate.c tighten fwimage sysfs 0666 -> 0660", _goodix_fwimage_perm)
+
+    def _goodix_gesture_perm(txt: str) -> str:
+        marker = "/* COS17_GOODIX_GESTURE_PERM_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "const struct goodix_ext_attribute gesture_attrs[] = {\n"
+            "\t__EXTMOD_ATTR(type, 0666, gsx_gesture_type_show,\n"
+            "\t\tgsx_gesture_type_store),\n"
+            "\t__EXTMOD_ATTR(enable, 0666, gsx_gesture_enable_show,\n"
+            "\t\tgsx_gesture_enable_store),\n"
+            "\t__EXTMOD_ATTR(data, 0444, gsx_gesture_data_show, NULL)\n"
+            "};"
+        )
+        new = (
+            f"const struct goodix_ext_attribute gesture_attrs[] = {{ {marker}\n"
+            "\t__EXTMOD_ATTR(type, 0664, gsx_gesture_type_show,\n"
+            "\t\tgsx_gesture_type_store),\n"
+            "\t__EXTMOD_ATTR(enable, 0664, gsx_gesture_enable_show,\n"
+            "\t\tgsx_gesture_enable_store),\n"
+            "\t__EXTMOD_ATTR(data, 0444, gsx_gesture_data_show, NULL)\n"
+            "};"
+        )
+        assert old in txt, "Anchor gesture_attrs 0666 not found in goodix_ts_gesture.c"
+        return txt.replace(old, new, 1)
+
+    goodix_gest_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_ts_gesture.c")
+    if os.path.exists(goodix_gest_path):
+        patch_file(goodix_gest_path, "goodix_ts_gesture.c tighten gesture_attrs 0666 -> 0664", _goodix_gesture_perm)
+
+    def _wma_utils_no_px(txt: str) -> str:
+        marker = "/* COS17_WMA_UTILS_NO_PX_LEAK */"
+        if marker in txt:
+            return txt
+        old = (
+            '\tpr_info("%s: %d: memcpy %px %px len %d", __func__, __LINE__,\n'
+            "\t\tstats_ext_event->event_data, buf_ptr,\n"
+            "\t\tstats_ext_event->event_data_len);\n"
+            "\tqdf_mem_copy(stats_ext_event->event_data,\n"
+            "\t\t     buf_ptr, stats_ext_event->event_data_len);\n\n"
+            "\tcdp_txrx_ext_stats_request(soc_hdl, OL_TXRX_PDEV_ID, &ext_stats);\n"
+            '\tpr_info("%s: %d: memcpy %px %px len %d", __func__, __LINE__,\n'
+            "\t\tstats_ext_event->event_data +\n"
+            "\t\tstats_ext_event->event_data_len, &ext_stats,\n"
+            "\t\tsizeof(struct cdp_txrx_ext_stats));"
+        )
+        new = (
+            f'\tpr_info("%s: %d: memcpy %pK %pK len %d", __func__, __LINE__, {marker}\n'
+            "\t\tstats_ext_event->event_data, buf_ptr,\n"
+            "\t\tstats_ext_event->event_data_len);\n"
+            "\tqdf_mem_copy(stats_ext_event->event_data,\n"
+            "\t\t     buf_ptr, stats_ext_event->event_data_len);\n\n"
+            "\tcdp_txrx_ext_stats_request(soc_hdl, OL_TXRX_PDEV_ID, &ext_stats);\n"
+            '\tpr_info("%s: %d: memcpy %pK %pK len %zu", __func__, __LINE__,\n'
+            "\t\tstats_ext_event->event_data +\n"
+            "\t\tstats_ext_event->event_data_len, &ext_stats,\n"
+            "\t\tsizeof(struct cdp_txrx_ext_stats));"
+        )
+        assert old in txt, "Anchor memcpy %px %px not found in wma_utils.c"
+        return txt.replace(old, new, 1)
+
+    wma_utils_path = os.path.join(kroot, "drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c")
+    if os.path.exists(wma_utils_path):
+        patch_file(wma_utils_path, "wma_utils.c replace raw %px KASLR leaks with %pK", _wma_utils_no_px)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
