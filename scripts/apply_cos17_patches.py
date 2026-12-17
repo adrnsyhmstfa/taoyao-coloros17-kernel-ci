@@ -1217,6 +1217,214 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(midisp_log_path):
         patch_file(midisp_log_path, "mi_disp_log.c count bounds & NUL-termination fix", _midisp_log)
 
+    # 8. techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c:
+    #    fix profile_write unbounded stack overflow on char name[100] and
+    #    list_for_each_entry OOB cursor deref in reg_write / rw_read / rw_write
+    def _tfa98xx_misc(txt: str) -> str:
+        marker = "/* COS17_TFA98XX_MISC_FIX */"
+        if marker in txt:
+            return txt
+
+        prof_old = (
+            "\tstruct tfa98xx *tfa98xx = NULL;\n"
+            "\tchar name[100] = { 0 };\n"
+            "\tint ret = 0;\n"
+            "\tint profileID = 0;\n\n"
+            '\tpr_info("entry count=%d\\n", (int)count);\n\n'
+            "\tmemset(name, 0x00, sizeof(name));\n"
+            "\tret = copy_from_user(name, user_buf, count);\n"
+            '\tpr_info("profile name=%s\\n", name);'
+        )
+        prof_new = (
+            "\tstruct tfa98xx *tfa98xx = NULL;\n"
+            f"\tchar name[100] = {{ 0 }}; {marker}\n"
+            "\tint profileID = 0;\n\n"
+            '\tpr_info("entry count=%d\\n", (int)count);\n\n'
+            "\tif (!count || count >= sizeof(name))\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (copy_from_user(name, user_buf, count))\n"
+            "\t\treturn -EFAULT;\n"
+            "\tname[count] = '\\0';\n"
+            '\tpr_info("profile name=%s\\n", name);'
+        )
+        assert prof_old in txt, "Anchor tfa98xx_misc_device_profile_write not found in tfa98xx.c"
+        txt = txt.replace(prof_old, prof_new, 1)
+
+        reg_old = (
+            "\tstruct tfa98xx *tfa98xx = NULL;\n"
+            "\tu8 address[2] = {0, 0};\n"
+            "\tint ret = 0;\n\n"
+            '\tpr_info("entry    count=%d\\n", (int)count);\n'
+            "\tif (count != 2) {\n"
+            '\t\tpr_err("invalid register address\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tret = copy_from_user(address, user_buf, count);\n"
+            "\tif (ret) {\n"
+            '\t\tpr_err("copy data from user space failed.\\n");\n'
+            "\t}\n\n"
+            "    gCurrentAddress = (uint16_t)address[0];  /* device address */\n"
+            "    list_for_each_entry(tfa98xx, &tfa98xx_device_list, list) {\n"
+            "        if (gCurrentAddress == tfa98xx->i2c->addr) {\n"
+            "            break;                \n"
+            "        }\n"
+            "    }\n"
+            "    tfa98xx->reg = address[1]; /* sub address */"
+        )
+        reg_new = (
+            "\tstruct tfa98xx *pos, *tfa98xx = NULL;\n"
+            "\tu8 address[2] = {0, 0};\n"
+            "\tint ret = 0;\n\n"
+            '\tpr_info("entry    count=%d\\n", (int)count);\n'
+            "\tif (count != 2) {\n"
+            '\t\tpr_err("invalid register address\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tret = copy_from_user(address, user_buf, count);\n"
+            "\tif (ret) {\n"
+            '\t\tpr_err("copy data from user space failed.\\n");\n'
+            "\t\treturn -EFAULT;\n"
+            "\t}\n\n"
+            "\tgCurrentAddress = (uint16_t)address[0];  /* device address */\n"
+            "\tlist_for_each_entry(pos, &tfa98xx_device_list, list) {\n"
+            "\t\tif (gCurrentAddress == pos->i2c->addr) {\n"
+            "\t\t\ttfa98xx = pos;\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\tif (!tfa98xx)\n"
+            "\t\treturn -ENODEV;\n"
+            "\ttfa98xx->reg = address[1]; /* sub address */"
+        )
+        assert reg_old in txt, "Anchor tfa98xx_misc_device_reg_write not found in tfa98xx.c"
+        txt = txt.replace(reg_old, reg_new, 1)
+
+        rdr_old = (
+            "\tstruct tfa98xx *tfa98xx = NULL;\n"
+            "\tstruct i2c_msg msgs[] = {\n"
+            "\t\t{\n"
+            "\t\t\t.addr = 0,\n"
+            "\t\t\t.flags = 0,\n"
+            "\t\t\t.len = 1,\n"
+            "\t\t\t.buf = NULL,\n"
+            "\t\t},\n"
+            "\t\t{\n"
+            "\t\t\t.addr = 0,\n"
+            "\t\t\t.flags = I2C_M_RD,\n"
+            "\t\t\t.len = count,\n"
+            "\t\t\t.buf = NULL,\n"
+            "\t\t},\n"
+            "\t};\n\n"
+            "\tu8 *data;\n"
+            "\tint ret;\n"
+            "\tint retries = I2C_RETRIES;\n\n"
+            '\tpr_info("entry    count=%d\\n", (int)count);\n'
+            "    list_for_each_entry(tfa98xx, &tfa98xx_device_list, list) {\n"
+            "        if (gCurrentAddress == tfa98xx->i2c->addr) {\n"
+            "            msgs[0].addr = tfa98xx->i2c->addr;\n"
+            "            msgs[0].buf = &tfa98xx->reg;\n"
+            "            msgs[1].addr = tfa98xx->i2c->addr;\n"
+            "            break;\n"
+            "        }\n"
+            "    }\n\n"
+            "\tdata = kmalloc(count+1, GFP_KERNEL);"
+        )
+        rdr_new = (
+            "\tstruct tfa98xx *pos, *tfa98xx = NULL;\n"
+            "\tstruct i2c_msg msgs[] = {\n"
+            "\t\t{\n"
+            "\t\t\t.addr = 0,\n"
+            "\t\t\t.flags = 0,\n"
+            "\t\t\t.len = 1,\n"
+            "\t\t\t.buf = NULL,\n"
+            "\t\t},\n"
+            "\t\t{\n"
+            "\t\t\t.addr = 0,\n"
+            "\t\t\t.flags = I2C_M_RD,\n"
+            "\t\t\t.len = count,\n"
+            "\t\t\t.buf = NULL,\n"
+            "\t\t},\n"
+            "\t};\n\n"
+            "\tu8 *data;\n"
+            "\tint ret;\n"
+            "\tint retries = I2C_RETRIES;\n\n"
+            '\tpr_info("entry    count=%d\\n", (int)count);\n'
+            "\tif (!count || count > PAGE_SIZE)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tlist_for_each_entry(pos, &tfa98xx_device_list, list) {\n"
+            "\t\tif (gCurrentAddress == pos->i2c->addr) {\n"
+            "\t\t\ttfa98xx = pos;\n"
+            "\t\t\tmsgs[0].addr = tfa98xx->i2c->addr;\n"
+            "\t\t\tmsgs[0].buf = &tfa98xx->reg;\n"
+            "\t\t\tmsgs[1].addr = tfa98xx->i2c->addr;\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\tif (!tfa98xx)\n"
+            "\t\treturn -ENODEV;\n\n"
+            "\tdata = kmalloc(count + 1, GFP_KERNEL);"
+        )
+        assert rdr_old in txt, "Anchor tfa98xx_misc_device_rw_read not found in tfa98xx.c"
+        txt = txt.replace(rdr_old, rdr_new, 1)
+
+        rww_old = (
+            "\tstruct tfa98xx *tfa98xx = NULL;\n"
+            "\tu8 *data;\n"
+            "\tint ret;\n"
+            "\tint retries = I2C_RETRIES;\n"
+            '\tpr_info("entry    count=%d\\n", (int)count);\n\n'
+            "    data = kmalloc(count+1, GFP_KERNEL);\n"
+            "\tif (data == NULL) {\n"
+            '\t\tpr_debug("can not allocate memory\\n");\n'
+            "\t\treturn  -ENOMEM;\n"
+            "\t}\n"
+            "    list_for_each_entry(tfa98xx, &tfa98xx_device_list, list) {\n"
+            "        if (gCurrentAddress == tfa98xx->i2c->addr) {\n"
+            "            break;\n"
+            "        }\n"
+            "    }\n\n"
+            '\tpr_info("tfa98xx->reg=0x%x\\n", tfa98xx->reg);\n\n'
+            "\tdata[0] = tfa98xx->reg;\n"
+            "\tif (copy_from_user(&data[1], user_buf, count)) {\n"
+            '\t\tpr_err("copy to user space failed.\\n");\n'
+            "\t}"
+        )
+        rww_new = (
+            "\tstruct tfa98xx *pos, *tfa98xx = NULL;\n"
+            "\tu8 *data;\n"
+            "\tint ret;\n"
+            "\tint retries = I2C_RETRIES;\n"
+            '\tpr_info("entry    count=%d\\n", (int)count);\n\n'
+            "\tif (!count || count > PAGE_SIZE)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tlist_for_each_entry(pos, &tfa98xx_device_list, list) {\n"
+            "\t\tif (gCurrentAddress == pos->i2c->addr) {\n"
+            "\t\t\ttfa98xx = pos;\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\tif (!tfa98xx)\n"
+            "\t\treturn -ENODEV;\n\n"
+            "\tdata = kmalloc(count + 1, GFP_KERNEL);\n"
+            "\tif (data == NULL) {\n"
+            '\t\tpr_debug("can not allocate memory\\n");\n'
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n\n"
+            '\tpr_info("tfa98xx->reg=0x%x\\n", tfa98xx->reg);\n\n'
+            "\tdata[0] = tfa98xx->reg;\n"
+            "\tif (copy_from_user(&data[1], user_buf, count)) {\n"
+            '\t\tpr_err("copy to user space failed.\\n");\n'
+            "\t\tkfree(data);\n"
+            "\t\treturn -EFAULT;\n"
+            "\t}"
+        )
+        assert rww_old in txt, "Anchor tfa98xx_misc_device_rw_write not found in tfa98xx.c"
+        return txt.replace(rww_old, rww_new, 1)
+
+    tfa98xx_path = os.path.join(kroot, "techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c")
+    if os.path.exists(tfa98xx_path):
+        patch_file(tfa98xx_path, "tfa98xx.c misc device stack overflow & OOB cursor fix", _tfa98xx_misc)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
