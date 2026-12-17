@@ -8977,6 +8977,64 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(sme_api_path):
         patch_file(sme_api_path, "sme_api.c fix uint8_t j wrap & snprintf overflow via size_t + scnprintf", _sme_api_j_overflow)
 
+    def _cam_icp_bounds(txt: str) -> str:
+        marker = "/* COS17_CAM_ICP_BOUNDS_FIX */"
+        if marker in txt:
+            return txt
+        old1 = (
+            "\tio_size = size / sizeof(uint32_t);\n"
+            "\tptr = (uint32_t *)vaddr_ptr;\n"
+            "\tfor (i = 0; i < io_size; i++) {\n"
+            "\t\tused += snprintf(buf + used,\n"
+            '\t\t\tsizeof(buf) - used, "0X%08X-", ptr[i]);'
+        )
+        new1 = (
+            f"\tif (size > len) {marker}\n"
+            "\t\tsize = (uint32_t)len;\n"
+            "\tio_size = size / sizeof(uint32_t);\n"
+            "\tptr = (uint32_t *)vaddr_ptr;\n"
+            "\tfor (i = 0; i < io_size; i++) {\n"
+            "\t\tused += scnprintf(buf + used,\n"
+            '\t\t\tsizeof(buf) - used, "0X%08X-", ptr[i]);'
+        )
+        old2 = "\t\t\tif (path_index >= CAM_ICP_MAX_PER_PATH_VOTES) {"
+        new2 = "\t\t\tif (path_index < 0 || path_index >= CAM_ICP_MAX_PER_PATH_VOTES) {"
+        old3 = (
+            "\tif (ctx_id >= CAM_ICP_CTX_MAX) {\n"
+            '\t\tCAM_ERR(CAM_ICP, "ctx_id is wrong: %d", ctx_id);\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}"
+        )
+        new3 = (
+            "\tif (ctx_id < 0 || ctx_id >= CAM_ICP_CTX_MAX) {\n"
+            '\t\tCAM_ERR(CAM_ICP, "ctx_id is wrong: %d", ctx_id);\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}"
+        )
+        assert txt.count(old1) == 1, "Anchor old1 not unique in cam_icp_hw_mgr.c"
+        assert txt.count(old2) == 1, "Anchor old2 not unique in cam_icp_hw_mgr.c"
+        assert txt.count(old3) == 1, "Anchor old3 not unique in cam_icp_hw_mgr.c"
+        txt = txt.replace(old1, new1, 1)
+        txt = txt.replace(old2, new2, 1)
+        return txt.replace(old3, new3, 1)
+
+    cam_icp_bounds_path = os.path.join(kroot, "techpack/camera/drivers/cam_icp/icp_hw/icp_hw_mgr/cam_icp_hw_mgr.c")
+    if os.path.exists(cam_icp_bounds_path):
+        patch_file(cam_icp_bounds_path, "cam_icp_hw_mgr.c clamp dump size & guard negative path_index/ctx_id", _cam_icp_bounds)
+
+    def _cam_req_mgr_pd_bounds(txt: str) -> str:
+        marker = "/* COS17_CAM_REQ_MGR_PD_BOUNDS_FIX */"
+        if marker in txt:
+            return txt
+        old = "if (pd >= CAM_PIPELINE_DELAY_MAX) {"
+        new = f"if (pd < 0 || pd >= CAM_PIPELINE_DELAY_MAX) {{ {marker}"
+        assert txt.count(old) == 4, f"Expected 4 pd bounds anchors in cam_req_mgr_core.c, got {txt.count(old)}"
+        return txt.replace(old, new)
+
+    cam_req_mgr_path = os.path.join(kroot, "techpack/camera/drivers/cam_req_mgr/cam_req_mgr_core.c")
+    if os.path.exists(cam_req_mgr_path):
+        patch_file(cam_req_mgr_path, "cam_req_mgr_core.c guard negative signed pd before array index", _cam_req_mgr_pd_bounds)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
