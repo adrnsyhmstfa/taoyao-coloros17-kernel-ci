@@ -847,6 +847,208 @@ def patch_driver_safety_fixes(kroot: str) -> None:
         _kernfs,
     )
 
+    # 4. lib/iov_iter.c: remove duplicate kmap_local_page/memset/kunmap_local after memzero_page() in pipe_zero()
+    #    (fixes real double-zeroing merge artifact + -Wdeclaration-after-statement warning)
+    def _iov_iter(txt: str) -> str:
+        marker = "/* COS17_IOV_ITER_DOUBLE_ZERO_FIX */"
+        if marker in txt:
+            return txt
+        target = (
+            "\t\tmemzero_page(pipe->bufs[idx].page, off, chunk);\n"
+            "\t\tchar *p = kmap_local_page(pipe->bufs[idx].page);\n"
+            "\t\tmemset(p + off, 0, chunk);\n"
+            "\t\tkunmap_local(p);"
+        )
+        assert target in txt, "Anchor duplicate pipe_zero memset not found in lib/iov_iter.c"
+        return txt.replace(
+            target,
+            f"\t\tmemzero_page(pipe->bufs[idx].page, off, chunk); {marker}",
+            1,
+        )
+
+    patch_file(
+        os.path.join(kroot, "lib/iov_iter.c"),
+        "lib/iov_iter.c pipe_zero double-zeroing fix",
+        _iov_iter,
+    )
+
+    # 5. goodix_9916/goodix_brl_hw.c: heap-allocate 2000B frame_buf in brld_get_framedata (eliminates 2080B stack frame)
+    def _goodix_brl(txt: str) -> str:
+        marker = "/* COS17_GOODIX_STACK_FIX */"
+        if marker in txt:
+            return txt
+        decl_old = (
+            "\tunsigned char frame_buf[FRAME_DATA_MAX_LEN];\n"
+            "\tunsigned char *cur_ptr;\n"
+            "\tu32 flag_addr = cd->ic_info.misc.frame_data_addr;\n"
+        )
+        decl_new = (
+            "\tunsigned char *frame_buf;\n"
+            "\tunsigned char *cur_ptr;\n"
+            "\tu32 flag_addr = cd->ic_info.misc.frame_data_addr;\n\n"
+            f"\tframe_buf = kzalloc(FRAME_DATA_MAX_LEN, GFP_KERNEL); {marker}\n"
+            "\tif (!frame_buf)\n"
+            "\t\treturn -ENOMEM;\n"
+        )
+        exit_old = (
+            "\tmemcpy((u8 *)(info->buff + info->used_size), cur_ptr + 8,\n"
+            "\t\t\tcd->ic_info.misc.mutual_struct_len - 8);\n\n"
+            "exit:\n"
+            "\treturn ret;"
+        )
+        exit_new = (
+            "\tmemcpy((u8 *)(info->buff + info->used_size), cur_ptr + 8,\n"
+            "\t\t\tcd->ic_info.misc.mutual_struct_len - 8);\n\n"
+            "exit:\n"
+            "\tkfree(frame_buf);\n"
+            "\treturn ret;"
+        )
+        assert decl_old in txt, "Anchor brld_get_framedata frame_buf not found in goodix_brl_hw.c"
+        assert exit_old in txt, "Anchor brld_get_framedata exit not found in goodix_brl_hw.c"
+        txt = txt.replace(decl_old, decl_new, 1)
+        txt = txt.replace(exit_old, exit_new, 1)
+        return txt
+
+    goodix_brl_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_brl_hw.c")
+    if os.path.exists(goodix_brl_path):
+        patch_file(goodix_brl_path, "goodix_brl_hw.c brld_get_framedata heap frame_buf fix", _goodix_brl)
+
+    # 6. goodix_9916/goodix_ts_inspect.c: fix 2x NULL deref (memset before NULL check -> vzalloc)
+    #    and move 4x 2000B stack frame_buf arrays into heap-allocated struct goodix_ts_test
+    #    (eliminates 2176B stack frame warning in goodix_capacitance_test)
+    def _goodix_inspect(txt: str) -> str:
+        marker_vz = "/* COS17_GOODIX_VZALLOC_FIX */"
+        marker_st = "/* COS17_GOODIX_INSPECT_STACK_FIX */"
+        if marker_vz in txt and marker_st in txt:
+            return txt
+        if marker_vz not in txt:
+            vm_old = "\tts_test = vmalloc(sizeof(*ts_test));\n\tmemset(ts_test,0,sizeof(*ts_test));"
+            cnt_vm = txt.count(vm_old)
+            assert cnt_vm == 2, f"Expected 2 vmalloc+memset blocks in goodix_ts_inspect.c, got {cnt_vm}"
+            txt = txt.replace(vm_old, f"\tts_test = vzalloc(sizeof(*ts_test)); {marker_vz}")
+        if marker_st not in txt:
+            fb_decl = "\tunsigned char frame_buf[FRAME_DATA_MAX_LEN];"
+            cnt_fb = txt.count(fb_decl)
+            assert cnt_fb == 4, f"Expected 4 frame_buf stack arrays in goodix_ts_inspect.c, got {cnt_fb}"
+            txt = txt.replace(fb_decl, "\tunsigned char *frame_buf = ts_test->frame_buf;")
+
+            fb_sz = "ts_test_read(ts_test, flag_addr, frame_buf, sizeof(frame_buf));"
+            cnt_sz = txt.count(fb_sz)
+            assert cnt_sz == 4, f"Expected 4 sizeof(frame_buf) calls in goodix_ts_inspect.c, got {cnt_sz}"
+            txt = txt.replace(fb_sz, "ts_test_read(ts_test, flag_addr, frame_buf, FRAME_DATA_MAX_LEN);")
+
+            st_anchor = "\tchar test_info[TS_RAWDATA_RESULT_MAX];\n};"
+            assert st_anchor in txt, "Anchor struct goodix_ts_test end not found in goodix_ts_inspect.c"
+            txt = txt.replace(
+                st_anchor,
+                f"\tchar test_info[TS_RAWDATA_RESULT_MAX];\n\tunsigned char frame_buf[FRAME_DATA_MAX_LEN]; {marker_st}\n}};",
+                1,
+            )
+        return txt
+
+    goodix_inspect_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c")
+    if os.path.exists(goodix_inspect_path):
+        patch_file(
+            goodix_inspect_path,
+            "goodix_ts_inspect.c vzalloc NULL-deref & 2KB stack frame fix",
+            _goodix_inspect,
+        )
+
+
+def patch_compiler_warning_fixes(kroot: str) -> None:
+    """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
+    def _simple_replace(rel_path: str, desc: str, pairs, optional: bool = True) -> None:
+        full_path = os.path.join(kroot, rel_path)
+        if not os.path.exists(full_path):
+            if optional:
+                return
+            raise FileNotFoundError(f"Missing kernel source file: {full_path}")
+
+        def _xform(txt: str) -> str:
+            for old, new in pairs:
+                if new in txt:
+                    continue
+                assert old in txt, f"Anchor not found in {rel_path}: {old!r}"
+                txt = txt.replace(old, new, 1)
+            return txt
+
+        patch_file(full_path, desc, _xform)
+
+    # 1. techpack/display/msm/sde/sde_connector.c: -Wsometimes-uninitialized on 'display'
+    _simple_replace(
+        "techpack/display/msm/sde/sde_connector.c",
+        "sde_connector.c initialize display pointer",
+        [(
+            "\tstruct backlight_properties props;\n\tstruct dsi_display *display;",
+            "\tstruct backlight_properties props;\n\tstruct dsi_display *display = NULL;",
+        )],
+    )
+
+    # 2. techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c: -Wmisleading-indentation (mixed spaces/tabs)
+    _simple_replace(
+        "techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c",
+        "tfa98xx.c normalize indentation",
+        [(
+            "    if (0 == tfa98xx_device_count)\n    \ttfa98xx_ext_reset(tfa98xx);",
+            "\tif (0 == tfa98xx_device_count)\n\t\ttfa98xx_ext_reset(tfa98xx);",
+        )],
+    )
+
+    # 3. kernel/bpf/syscall.c: -Wunused-variable 'ptr' in map_lookup_elem()
+    _simple_replace(
+        "kernel/bpf/syscall.c",
+        "kernel/bpf/syscall.c drop unused ptr variable",
+        [(
+            "\tstruct bpf_map *map;\n\tvoid *key, *value, *ptr;\n\tu8 key_onstack[SZ_16]",
+            "\tstruct bpf_map *map;\n\tvoid *key, *value; /* COS17_BPF_UNUSED_FIX */\n\tu8 key_onstack[SZ_16]",
+        )],
+        optional=False,
+    )
+
+    # 4. qca-wifi-host-cmn: -Wunused-variable 'srng' & 'msdu_end' when debug traces compile out
+    _simple_replace(
+        "drivers/staging/qca-wifi-host-cmn/dp/wifi3.0/dp_rx_err.c",
+        "dp_rx_err.c mark srng __maybe_unused",
+        [(
+            "\t\tstruct hal_srng *srng = (struct hal_srng *)wbm_rel_srng;",
+            "\t\tstruct hal_srng *srng __maybe_unused = (struct hal_srng *)wbm_rel_srng;",
+        )],
+    )
+    _simple_replace(
+        "drivers/staging/qca-wifi-host-cmn/hal/wifi3.0/qca6750/hal_6750.c",
+        "hal_6750.c mark msdu_end __maybe_unused",
+        [(
+            "\tstruct rx_msdu_end *msdu_end = (struct rx_msdu_end *)msduend;",
+            "\tstruct rx_msdu_end *msdu_end __maybe_unused = (struct rx_msdu_end *)msduend;",
+        )],
+    )
+
+    # 5. 6x -Wstrict-prototypes (headers already declare '(void)')
+    _simple_replace(
+        "drivers/input/touchscreen/focaltech_3680/focaltech_core.c",
+        "focaltech_core.c strict prototype",
+        [("static void fts_restore_normal_mode()", "static void fts_restore_normal_mode(void)")],
+    )
+    _simple_replace(
+        "drivers/input/touchscreen/focaltech_3680/focaltech_gesture.c",
+        "focaltech_gesture.c strict prototype",
+        [("void fts_fod_recovery()", "void fts_fod_recovery(void)")],
+    )
+    _simple_replace(
+        "drivers/input/touchscreen/xiaomi/xiaomi_touch.c",
+        "xiaomi_touch.c strict prototypes",
+        [
+            ("struct class *get_xiaomi_touch_class()", "struct class *get_xiaomi_touch_class(void)"),
+            ("struct device *get_xiaomi_touch_dev()", "struct device *get_xiaomi_touch_dev(void)"),
+            ("int update_touch_rawdata()", "int update_touch_rawdata(void)"),
+        ],
+    )
+    _simple_replace(
+        "techpack/display/msm/mi_disp/mi_hwconf_manager.c",
+        "mi_hwconf_manager.c strict prototype",
+        [("static char *hw_item_dump()", "static char *hw_item_dump(void)")],
+    )
+
 
 def patch_binder_freeze(kroot: str) -> None:
     """Re-enable BINDER_FREEZE & BINDER_GET_FROZEN_INFO ioctls and fix 2 upstream Linux 5.4 binder freeze races/leaks."""
@@ -991,6 +1193,7 @@ def main():
     args = ap.parse_args()
 
     patch_driver_safety_fixes(args.kernel_root)
+    patch_compiler_warning_fixes(args.kernel_root)
     patch_binder_freeze(args.kernel_root)
     if args.enable_ksu_susfs:
         patch_bakasu_54_compat(args.kernel_root)

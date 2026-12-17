@@ -274,10 +274,14 @@ jobs:
           grep -q 'COS17_BINDER_FROZEN_RACE_FIX' drivers/android/binder.c
           grep -q 'COS17_BINDER_FREEZE_ROLLBACK' drivers/android/binder.c
           grep -q 'COS17_KERNFS_STACK_FIX' fs/kernfs/file.c
+          grep -q 'COS17_IOV_ITER_DOUBLE_ZERO_FIX' lib/iov_iter.c
           grep -q 'sizeof(boost_buf)' drivers/thermal/thermal_core.c
           grep -q 'sizeof(board_sensor_second_temp)' drivers/thermal/thermal_core.c
           if [ -f drivers/input/touchscreen/goodix_9916/goodix_ts_core.c ]; then
             grep -q 'pm_runtime_enabled(global_spi_parent_device)' drivers/input/touchscreen/goodix_9916/goodix_ts_core.c
+            grep -q 'COS17_GOODIX_STACK_FIX' drivers/input/touchscreen/goodix_9916/goodix_brl_hw.c
+            grep -q 'COS17_GOODIX_VZALLOC_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
+            grep -q 'COS17_GOODIX_INSPECT_STACK_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
           fi
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
