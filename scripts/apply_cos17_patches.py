@@ -7321,6 +7321,383 @@ def patch_driver_safety_fixes(kroot: str) -> None:
 
         patch_file(full_path, desc, _make_is_err_xform())
 
+    _pm_runtime_fixes = [
+        (
+            "drivers/gpu/msm/kgsl.c",
+            "/* COS17_KGSL_PM_RUNTIME_FIX */",
+            "kgsl.c call pm_runtime_put_noidle on pm_runtime_get_sync failure",
+            [(
+                "\tresult = pm_runtime_get_sync(&device->pdev->dev);\n"
+                "\tif (result < 0) {\n"
+                "\t\tdev_err(device->dev,\n"
+                '\t\t\t     "Runtime PM: Unable to wake up the device, rc = %d\\n",\n'
+                "\t\t\t     result);\n"
+                "\t\treturn result;\n"
+                "\t}",
+                "\tresult = pm_runtime_get_sync(&device->pdev->dev);\n"
+                "\tif (result < 0) { /* COS17_KGSL_PM_RUNTIME_FIX */\n"
+                "\t\tpm_runtime_put_noidle(&device->pdev->dev);\n"
+                "\t\tdev_err(device->dev,\n"
+                '\t\t\t     "Runtime PM: Unable to wake up the device, rc = %d\\n",\n'
+                "\t\t\t     result);\n"
+                "\t\treturn result;\n"
+                "\t}",
+            )],
+        ),
+        (
+            "techpack/display/msm/dsi/dsi_ctrl.c",
+            "/* COS17_DSI_CTRL_PM_RUNTIME_FIX */",
+            "dsi_ctrl.c call pm_runtime_put_noidle on pm_runtime_get_sync failure",
+            [(
+                "\t\trc = pm_runtime_get_sync(dsi_ctrl->drm_dev->dev);\n"
+                "\t\tif (rc < 0) {\n"
+                "\t\t\tDSI_CTRL_ERR(dsi_ctrl,\n"
+                '\t\t\t\t"Power resource enable failed, rc=%d\\n", rc);\n'
+                "\t\t\tgoto error;\n"
+                "\t\t}",
+                "\t\trc = pm_runtime_get_sync(dsi_ctrl->drm_dev->dev);\n"
+                "\t\tif (rc < 0) { /* COS17_DSI_CTRL_PM_RUNTIME_FIX */\n"
+                "\t\t\tpm_runtime_put_noidle(dsi_ctrl->drm_dev->dev);\n"
+                "\t\t\tDSI_CTRL_ERR(dsi_ctrl,\n"
+                '\t\t\t\t"Power resource enable failed, rc=%d\\n", rc);\n'
+                "\t\t\tgoto error;\n"
+                "\t\t}",
+            )],
+        ),
+        (
+            "techpack/display/msm/dsi/dsi_display.c",
+            "/* COS17_DSI_DISPLAY_PM_RUNTIME_FIX */",
+            "dsi_display.c call pm_runtime_put_noidle on pm_runtime_get_sync failure",
+            [(
+                "\trc = pm_runtime_get_sync(display->drm_dev->dev);\n"
+                "\tif (rc < 0) {\n"
+                '\t\tDSI_ERR("failed to vote gdsc for continuous splash, rc=%d\\n",\n'
+                "\t\t\t\t\t\t\trc);\n"
+                "\t\treturn rc;\n"
+                "\t}",
+                "\trc = pm_runtime_get_sync(display->drm_dev->dev);\n"
+                "\tif (rc < 0) { /* COS17_DSI_DISPLAY_PM_RUNTIME_FIX */\n"
+                "\t\tpm_runtime_put_noidle(display->drm_dev->dev);\n"
+                '\t\tDSI_ERR("failed to vote gdsc for continuous splash, rc=%d\\n",\n'
+                "\t\t\t\t\t\t\trc);\n"
+                "\t\treturn rc;\n"
+                "\t}",
+            )],
+        ),
+        (
+            "techpack/display/msm/dp/dp_power.c",
+            "/* COS17_DP_POWER_PM_RUNTIME_FIX */",
+            "dp_power.c call pm_runtime_put_noidle on pm_runtime_get_sync failure",
+            [(
+                "\trc = pm_runtime_get_sync(dp_power->drm_dev->dev);\n"
+                "\tif (rc < 0) {\n"
+                '\t\tDP_ERR("Power resource enable failed\\n");\n'
+                "\t\tgoto err_sde_power;\n"
+                "\t}",
+                "\trc = pm_runtime_get_sync(dp_power->drm_dev->dev);\n"
+                "\tif (rc < 0) { /* COS17_DP_POWER_PM_RUNTIME_FIX */\n"
+                "\t\tpm_runtime_put_noidle(dp_power->drm_dev->dev);\n"
+                '\t\tDP_ERR("Power resource enable failed\\n");\n'
+                "\t\tgoto err_sde_power;\n"
+                "\t}",
+            )],
+        ),
+        (
+            "techpack/display/msm/msm_drv.c",
+            "/* COS17_MSM_DRV_PM_RUNTIME_FIX */",
+            "msm_drv.c balance pm_runtime on pm_runtime_get_sync failure",
+            [(
+                "\tret = pm_runtime_get_sync(dev);\n"
+                "\tif (ret < 0) {\n"
+                '\t\tdev_err(dev, "resource enable failed: %d\\n", ret);\n'
+                "\t\tgoto pm_runtime_error;\n"
+                "\t}",
+                "\tret = pm_runtime_get_sync(dev);\n"
+                "\tif (ret < 0) { /* COS17_MSM_DRV_PM_RUNTIME_FIX */\n"
+                "\t\tpm_runtime_put_noidle(dev);\n"
+                "\t\tpm_runtime_disable(dev);\n"
+                '\t\tdev_err(dev, "resource enable failed: %d\\n", ret);\n'
+                "\t\tgoto pm_runtime_error;\n"
+                "\t}",
+            )],
+        ),
+        (
+            "techpack/display/msm/sde/sde_kms.c",
+            "/* COS17_SDE_KMS_PM_RUNTIME_FIX */",
+            "sde_kms.c call pm_runtime_put_noidle on pm_runtime_get_sync failure",
+            [
+                (
+                    "\t\tret = pm_runtime_get_sync(sde_kms->dev->dev);\n"
+                    "\t\tif (ret < 0) {\n"
+                    '\t\t\tSDE_ERROR("failed to enable resource, ret:%d\\n", ret);\n'
+                    "\t\t\treturn ret;\n"
+                    "\t\t}",
+                    "\t\tret = pm_runtime_get_sync(sde_kms->dev->dev);\n"
+                    "\t\tif (ret < 0) { /* COS17_SDE_KMS_PM_RUNTIME_FIX */\n"
+                    "\t\t\tpm_runtime_put_noidle(sde_kms->dev->dev);\n"
+                    '\t\t\tSDE_ERROR("failed to enable resource, ret:%d\\n", ret);\n'
+                    "\t\t\treturn ret;\n"
+                    "\t\t}",
+                ),
+                (
+                    '\tSDE_ATRACE_BEGIN("prepare_commit");\n'
+                    "\trc = pm_runtime_get_sync(sde_kms->dev->dev);\n"
+                    "\tif (rc < 0) {\n"
+                    '\t\tSDE_ERROR("failed to enable power resources %d\\n", rc);\n'
+                    "\t\tSDE_EVT32(rc, SDE_EVTLOG_ERROR);\n"
+                    "\t\tgoto end;\n"
+                    "\t}",
+                    '\tSDE_ATRACE_BEGIN("prepare_commit");\n'
+                    "\trc = pm_runtime_get_sync(sde_kms->dev->dev);\n"
+                    "\tif (rc < 0) {\n"
+                    "\t\tpm_runtime_put_noidle(sde_kms->dev->dev);\n"
+                    '\t\tSDE_ERROR("failed to enable power resources %d\\n", rc);\n'
+                    "\t\tSDE_EVT32(rc, SDE_EVTLOG_ERROR);\n"
+                    "\t\tgoto end;\n"
+                    "\t}",
+                ),
+            ],
+        ),
+        (
+            "techpack/display/msm/sde/sde_crtc.c",
+            "/* COS17_SDE_CRTC_PM_RUNTIME_FIX */",
+            "sde_crtc.c call pm_runtime_put_noidle on pm_runtime_get_sync failures",
+            [
+                (
+                    "\t\tret = pm_runtime_get_sync(crtc->dev->dev);\n"
+                    "\t\tif (ret < 0)\n"
+                    "\t\t\treturn ret;",
+                    "\t\tret = pm_runtime_get_sync(crtc->dev->dev);\n"
+                    "\t\tif (ret < 0) { /* COS17_SDE_CRTC_PM_RUNTIME_FIX */\n"
+                    "\t\t\tpm_runtime_put_noidle(crtc->dev->dev);\n"
+                    "\t\t\treturn ret;\n"
+                    "\t\t}",
+                ),
+                (
+                    "\trc = pm_runtime_get_sync(crtc->dev->dev);\n"
+                    "\tif (rc < 0)\n"
+                    "\t\treturn rc;",
+                    "\trc = pm_runtime_get_sync(crtc->dev->dev);\n"
+                    "\tif (rc < 0) {\n"
+                    "\t\tpm_runtime_put_noidle(crtc->dev->dev);\n"
+                    "\t\treturn rc;\n"
+                    "\t}",
+                ),
+                (
+                    "\t\tret = pm_runtime_get_sync(crtc_drm->dev->dev);\n"
+                    "\t\tif (ret < 0) {\n"
+                    "\t\t\tSDE_EVT32(ret, SDE_EVTLOG_ERROR);\n"
+                    "\t\t\tkfree(node);\n"
+                    "\t\t\treturn ret;\n"
+                    "\t\t}",
+                    "\t\tret = pm_runtime_get_sync(crtc_drm->dev->dev);\n"
+                    "\t\tif (ret < 0) {\n"
+                    "\t\t\tpm_runtime_put_noidle(crtc_drm->dev->dev);\n"
+                    "\t\t\tSDE_EVT32(ret, SDE_EVTLOG_ERROR);\n"
+                    "\t\t\tkfree(node);\n"
+                    "\t\t\treturn ret;\n"
+                    "\t\t}",
+                ),
+                (
+                    "\tret = pm_runtime_get_sync(crtc_drm->dev->dev);\n"
+                    "\tif (ret < 0) {\n"
+                    '\t\tSDE_ERROR("failed to enable power resource %d\\n", ret);\n'
+                    "\t\tSDE_EVT32(ret, SDE_EVTLOG_ERROR);\n"
+                    "\t\tkfree(node);\n"
+                    "\t\treturn ret;\n"
+                    "\t}",
+                    "\tret = pm_runtime_get_sync(crtc_drm->dev->dev);\n"
+                    "\tif (ret < 0) {\n"
+                    "\t\tpm_runtime_put_noidle(crtc_drm->dev->dev);\n"
+                    '\t\tSDE_ERROR("failed to enable power resource %d\\n", ret);\n'
+                    "\t\tSDE_EVT32(ret, SDE_EVTLOG_ERROR);\n"
+                    "\t\tkfree(node);\n"
+                    "\t\treturn ret;\n"
+                    "\t}",
+                ),
+            ],
+        ),
+        (
+            "techpack/display/msm/sde/sde_encoder.c",
+            "/* COS17_SDE_ENCODER_PM_RUNTIME_FIX */",
+            "sde_encoder.c call pm_runtime_put_noidle on pm_runtime_get_sync failures",
+            [
+                (
+                    "\t\trc = pm_runtime_get_sync(drm_enc->dev->dev);\n"
+                    "\t\tif (rc < 0) {\n"
+                    '\t\t\tSDE_ERROR("failed to enable power resource %d\\n", rc);\n'
+                    "\t\t\tSDE_EVT32(rc, SDE_EVTLOG_ERROR);\n"
+                    "\t\t\treturn rc;\n"
+                    "\t\t}",
+                    "\t\trc = pm_runtime_get_sync(drm_enc->dev->dev);\n"
+                    "\t\tif (rc < 0) { /* COS17_SDE_ENCODER_PM_RUNTIME_FIX */\n"
+                    "\t\t\tpm_runtime_put_noidle(drm_enc->dev->dev);\n"
+                    '\t\t\tSDE_ERROR("failed to enable power resource %d\\n", rc);\n'
+                    "\t\t\tSDE_EVT32(rc, SDE_EVTLOG_ERROR);\n"
+                    "\t\t\treturn rc;\n"
+                    "\t\t}",
+                ),
+                (
+                    "\trc = pm_runtime_get_sync(drm_enc->dev->dev);\n"
+                    "\tif (rc < 0)\n"
+                    "\t\treturn rc;",
+                    "\trc = pm_runtime_get_sync(drm_enc->dev->dev);\n"
+                    "\tif (rc < 0) {\n"
+                    "\t\tpm_runtime_put_noidle(drm_enc->dev->dev);\n"
+                    "\t\treturn rc;\n"
+                    "\t}",
+                ),
+            ],
+        ),
+        (
+            "techpack/display/msm/sde/sde_core_irq.c",
+            "/* COS17_SDE_CORE_IRQ_PM_RUNTIME_FIX */",
+            "sde_core_irq.c call pm_runtime_put_noidle on pm_runtime_get_sync failures",
+            [
+                (
+                    "\t\trc = pm_runtime_get_sync(sde_kms->dev->dev);\n"
+                    "\t\tif (rc < 0) {\n"
+                    '\t\t\tSDE_ERROR("failed to enable power resource %d\\n", rc);\n'
+                    "\t\t\tSDE_EVT32(rc, SDE_EVTLOG_ERROR);\n"
+                    "\t\t\treturn;\n"
+                    "\t\t}",
+                    "\t\trc = pm_runtime_get_sync(sde_kms->dev->dev);\n"
+                    "\t\tif (rc < 0) { /* COS17_SDE_CORE_IRQ_PM_RUNTIME_FIX */\n"
+                    "\t\t\tpm_runtime_put_noidle(sde_kms->dev->dev);\n"
+                    '\t\t\tSDE_ERROR("failed to enable power resource %d\\n", rc);\n'
+                    "\t\t\tSDE_EVT32(rc, SDE_EVTLOG_ERROR);\n"
+                    "\t\t\treturn;\n"
+                    "\t\t}",
+                ),
+                (
+                    "\n\trc = pm_runtime_get_sync(sde_kms->dev->dev);\n"
+                    "\tif (rc < 0) {\n"
+                    '\t\tSDE_ERROR("failed to enable power resource %d\\n", rc);\n'
+                    "\t\tSDE_EVT32(rc, SDE_EVTLOG_ERROR);\n"
+                    "\t\treturn;\n"
+                    "\t}",
+                    "\n\trc = pm_runtime_get_sync(sde_kms->dev->dev);\n"
+                    "\tif (rc < 0) {\n"
+                    "\t\tpm_runtime_put_noidle(sde_kms->dev->dev);\n"
+                    '\t\tSDE_ERROR("failed to enable power resource %d\\n", rc);\n'
+                    "\t\tSDE_EVT32(rc, SDE_EVTLOG_ERROR);\n"
+                    "\t\treturn;\n"
+                    "\t}",
+                ),
+            ],
+        ),
+        (
+            "techpack/display/msm/sde/sde_color_processing.c",
+            "/* COS17_SDE_CP_PM_RUNTIME_FIX */",
+            "sde_color_processing.c call pm_runtime_put_noidle on pm_runtime_get_sync failures",
+            [
+                (
+                    "\tpriv = kms->dev->dev_private;\n"
+                    "\tret = pm_runtime_get_sync(kms->dev->dev);\n"
+                    "\tif (ret < 0) {\n"
+                    '\t\tSDE_ERROR("failed to enable power resource %d\\n", ret);\n'
+                    "\t\tSDE_EVT32(ret, SDE_EVTLOG_ERROR);\n"
+                    "\t\treturn;\n"
+                    "\t}",
+                    "\tpriv = kms->dev->dev_private;\n"
+                    "\tret = pm_runtime_get_sync(kms->dev->dev);\n"
+                    "\tif (ret < 0) { /* COS17_SDE_CP_PM_RUNTIME_FIX */\n"
+                    "\t\tpm_runtime_put_noidle(kms->dev->dev);\n"
+                    '\t\tSDE_ERROR("failed to enable power resource %d\\n", ret);\n'
+                    "\t\tSDE_EVT32(ret, SDE_EVTLOG_ERROR);\n"
+                    "\t\treturn;\n"
+                    "\t}",
+                ),
+                (
+                    "\t\t/* unlock histogram */\n"
+                    "\t\tret = pm_runtime_get_sync(kms->dev->dev);\n"
+                    "\t\tif (ret < 0) {\n"
+                    '\t\t\tSDE_ERROR("failed to enable power resource %d\\n", ret);\n'
+                    "\t\t\tSDE_EVT32(ret, SDE_EVTLOG_ERROR);\n"
+                    "\t\t\treturn;\n"
+                    "\t\t}",
+                    "\t\t/* unlock histogram */\n"
+                    "\t\tret = pm_runtime_get_sync(kms->dev->dev);\n"
+                    "\t\tif (ret < 0) {\n"
+                    "\t\t\tpm_runtime_put_noidle(kms->dev->dev);\n"
+                    '\t\t\tSDE_ERROR("failed to enable power resource %d\\n", ret);\n'
+                    "\t\t\tSDE_EVT32(ret, SDE_EVTLOG_ERROR);\n"
+                    "\t\t\treturn;\n"
+                    "\t\t}",
+                ),
+                (
+                    "\t\t\tret = pm_runtime_get_sync(kms->dev->dev);\n"
+                    "\t\t\tif (ret < 0) {\n"
+                    '\t\t\t\tSDE_ERROR("failed to enable power %d\\n", ret);\n'
+                    "\t\t\t\tSDE_EVT32(ret, SDE_EVTLOG_ERROR);\n"
+                    "\t\t\t\treturn;\n"
+                    "\t\t\t}",
+                    "\t\t\tret = pm_runtime_get_sync(kms->dev->dev);\n"
+                    "\t\t\tif (ret < 0) {\n"
+                    "\t\t\t\tpm_runtime_put_noidle(kms->dev->dev);\n"
+                    '\t\t\t\tSDE_ERROR("failed to enable power %d\\n", ret);\n'
+                    "\t\t\t\tSDE_EVT32(ret, SDE_EVTLOG_ERROR);\n"
+                    "\t\t\t\treturn;\n"
+                    "\t\t\t}",
+                ),
+                (
+                    "\tret = pm_runtime_get_sync(kms->dev->dev);\n"
+                    "\tif (ret < 0) {\n"
+                    '\t\tSDE_ERROR("failed to enable power resource %d\\n", ret);\n'
+                    "\t\tSDE_EVT32(ret, SDE_EVTLOG_ERROR);\n"
+                    "\t\treturn;\n"
+                    "\t}\n\n"
+                    "\t/* read histogram data into blob */",
+                    "\tret = pm_runtime_get_sync(kms->dev->dev);\n"
+                    "\tif (ret < 0) {\n"
+                    "\t\tpm_runtime_put_noidle(kms->dev->dev);\n"
+                    '\t\tSDE_ERROR("failed to enable power resource %d\\n", ret);\n'
+                    "\t\tSDE_EVT32(ret, SDE_EVTLOG_ERROR);\n"
+                    "\t\treturn;\n"
+                    "\t}\n\n"
+                    "\t/* read histogram data into blob */",
+                ),
+            ],
+        ),
+        (
+            "techpack/display/msm/sde_dbg.c",
+            "/* COS17_SDE_DBG_PM_RUNTIME_FIX */",
+            "sde_dbg.c call pm_runtime_put_noidle on pm_runtime_get_sync failure",
+            [(
+                "\t\trc = pm_runtime_get_sync(sde_dbg_base.dev);\n"
+                "\t\tif (rc < 0) {\n"
+                '\t\t\tpr_err("failed to enable power %d\\n", rc);\n'
+                "\t\t\tlen = rc;\n"
+                "\t\t\tgoto end;\n"
+                "\t\t}",
+                "\t\trc = pm_runtime_get_sync(sde_dbg_base.dev);\n"
+                "\t\tif (rc < 0) { /* COS17_SDE_DBG_PM_RUNTIME_FIX */\n"
+                "\t\t\tpm_runtime_put_noidle(sde_dbg_base.dev);\n"
+                '\t\t\tpr_err("failed to enable power %d\\n", rc);\n'
+                "\t\t\tlen = rc;\n"
+                "\t\t\tgoto end;\n"
+                "\t\t}",
+            )],
+        ),
+    ]
+
+    for rel_path, marker, desc, pairs in _pm_runtime_fixes:
+        full_path = os.path.join(kroot, rel_path)
+        if not os.path.exists(full_path):
+            continue
+
+        def _make_pm_xform(m=marker, p_list=pairs, rp=rel_path):
+            def _xform(txt: str) -> str:
+                if m in txt:
+                    return txt
+                for old, new in p_list:
+                    assert txt.count(old) == 1, f"Anchor not unique in {rp}: {old!r}"
+                    txt = txt.replace(old, new, 1)
+                return txt
+            return _xform
+
+        patch_file(full_path, desc, _make_pm_xform())
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
