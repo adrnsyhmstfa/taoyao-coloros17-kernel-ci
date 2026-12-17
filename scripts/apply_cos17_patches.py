@@ -4187,6 +4187,88 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(el_usctrl_path):
         patch_file(el_usctrl_path, "elliptic_data_userspace_ctrl.c init & wakeup race fix", _elliptic_us_ctrl)
 
+    # 17. drivers/input/misc/aw8622x_haptic/{aw8622x.c,aw8624.c}:
+    #     fix off-by-one and missing upper-bound checks on seq[] / loop[] sysfs writes
+    def _aw8622x_seq(txt: str) -> str:
+        marker = "/* COS17_AW8622X_SEQ_FIX */"
+        if marker in txt:
+            return txt
+        seq_old = (
+            '\tif (sscanf(buf, "%x %x", &databuf[0], &databuf[1]) == 2) {\n'
+            "\t\tif (databuf[0] > AW8622X_SEQUENCER_SIZE) {"
+        )
+        seq_new = (
+            f'\tif (sscanf(buf, "%x %x", &databuf[0], &databuf[1]) == 2) {{ {marker}\n'
+            "\t\tif (databuf[0] >= AW8622X_SEQUENCER_SIZE) {"
+        )
+        assert seq_old in txt, "Anchor aw8622x_seq_store not found in aw8622x.c"
+        txt = txt.replace(seq_old, seq_new, 1)
+
+        loop_old = (
+            '\tif (sscanf(buf, "%x %x", &databuf[0], &databuf[1]) == 2) {\n'
+            '\t\taw_dev_err(aw8622x->dev, "%s: seq%d loop=0x%02X\\n", __func__,\n'
+            "\t\t\t    databuf[0], databuf[1]);\n"
+            "\t\tmutex_lock(&aw8622x->lock);"
+        )
+        loop_new = (
+            '\tif (sscanf(buf, "%x %x", &databuf[0], &databuf[1]) == 2) {\n'
+            "\t\tif (databuf[0] >= AW8622X_SEQUENCER_SIZE) {\n"
+            '\t\t\taw_dev_err(aw8622x->dev, "%s input value out of range\\n",\n'
+            "\t\t\t\t   __func__);\n"
+            "\t\t\treturn count;\n"
+            "\t\t}\n"
+            '\t\taw_dev_err(aw8622x->dev, "%s: seq%d loop=0x%02X\\n", __func__,\n'
+            "\t\t\t    databuf[0], databuf[1]);\n"
+            "\t\tmutex_lock(&aw8622x->lock);"
+        )
+        assert loop_old in txt, "Anchor aw8622x_loop_store not found in aw8622x.c"
+        return txt.replace(loop_old, loop_new, 1)
+
+    aw8622x_path = os.path.join(kroot, "drivers/input/misc/aw8622x_haptic/aw8622x.c")
+    if os.path.exists(aw8622x_path):
+        patch_file(aw8622x_path, "aw8622x.c seq/loop bounds check fix", _aw8622x_seq)
+
+    def _aw8624_seq(txt: str) -> str:
+        marker = "/* COS17_AW8624_SEQ_FIX */"
+        if marker in txt:
+            return txt
+        seq_old = (
+            '\tif (2 == sscanf(buf, "%x %x", &databuf[0], &databuf[1])) {\n'
+            '\t\tpr_debug("%s: seq%d=0x%x\\n", __FUNCTION__, databuf[0],\n'
+            "\t\t\t databuf[1]);\n"
+            "\t\tmutex_lock(&aw8624->lock);"
+        )
+        seq_new = (
+            f'\tif (2 == sscanf(buf, "%x %x", &databuf[0], &databuf[1])) {{ {marker}\n'
+            "\t\tif (databuf[0] >= AW8624_SEQUENCER_SIZE)\n"
+            "\t\t\treturn count;\n"
+            '\t\tpr_debug("%s: seq%d=0x%x\\n", __FUNCTION__, databuf[0],\n'
+            "\t\t\t databuf[1]);\n"
+            "\t\tmutex_lock(&aw8624->lock);"
+        )
+        assert seq_old in txt, "Anchor aw8624_seq_store not found in aw8624.c"
+        txt = txt.replace(seq_old, seq_new, 1)
+
+        loop_old = (
+            '\tif (2 == sscanf(buf, "%x %x", &databuf[0], &databuf[1])) {\n'
+            '\t\tpr_debug("%s: seq%d loop=0x%x\\n", __FUNCTION__, databuf[0],\n'
+            "\t\t\t databuf[1]);\n"
+            "\t\tmutex_lock(&aw8624->lock);"
+        )
+        loop_new = (
+            '\tif (2 == sscanf(buf, "%x %x", &databuf[0], &databuf[1])) {\n'
+            "\t\tif (databuf[0] >= AW8624_SEQUENCER_SIZE)\n"
+            "\t\t\treturn count;\n"
+            '\t\tpr_debug("%s: seq%d loop=0x%x\\n", __FUNCTION__, databuf[0],\n'
+            "\t\t\t databuf[1]);\n"
+            "\t\tmutex_lock(&aw8624->lock);"
+        )
+        assert loop_old in txt, "Anchor aw8624_loop_store not found in aw8624.c"
+        return txt.replace(loop_old, loop_new, 1)
+
+    if os.path.exists(aw8624_path):
+        patch_file(aw8624_path, "aw8624.c seq/loop bounds check fix", _aw8624_seq)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""

@@ -319,6 +319,10 @@ jobs:
           fi
           if [ -f drivers/input/misc/aw8622x_haptic/aw8624.c ]; then
             grep -q 'COS17_AW8624_CHARDEV_FIX' drivers/input/misc/aw8622x_haptic/aw8624.c
+            grep -q 'COS17_AW8624_SEQ_FIX' drivers/input/misc/aw8622x_haptic/aw8624.c
+          fi
+          if [ -f drivers/input/misc/aw8622x_haptic/aw8622x.c ]; then
+            grep -q 'COS17_AW8622X_SEQ_FIX' drivers/input/misc/aw8622x_haptic/aw8622x.c
           fi
           if [ -f techpack/audio/dsp/elliptic/elliptic.c ]; then
             grep -q 'COS17_ELLIPTIC_CORE_FIX' techpack/audio/dsp/elliptic/elliptic.c
