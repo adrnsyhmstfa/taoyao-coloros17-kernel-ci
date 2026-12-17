@@ -293,6 +293,9 @@ jobs:
             grep -q 'COS17_XIAOMI_TOUCH_IOCTL_FIX' drivers/input/touchscreen/xiaomi/xiaomi_touch.c
             grep -q 'COS17_XIAOMI_TOUCH_HARDEN_FIX' drivers/input/touchscreen/xiaomi/xiaomi_touch.c
           fi
+          if [ -f drivers/media/rc/ir-spi-xiaomi.c ]; then
+            grep -q 'COS17_IR_SPI_XIAOMI_FIX' drivers/media/rc/ir-spi-xiaomi.c
+          fi
           if [ -f techpack/display/msm/mi_disp/mi_disp_procfs.c ]; then
             grep -q 'COS17_MIDISP_PROCFS_FIX' techpack/display/msm/mi_disp/mi_disp_procfs.c
             grep -q 'COS17_MIDISP_LOG_FIX' techpack/display/msm/mi_disp/mi_disp_log.c
