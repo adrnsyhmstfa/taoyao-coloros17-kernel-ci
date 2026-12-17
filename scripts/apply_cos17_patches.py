@@ -7698,6 +7698,29 @@ def patch_driver_safety_fixes(kroot: str) -> None:
 
         patch_file(full_path, desc, _make_pm_xform())
 
+    def _audio_hwacc_rc(txt: str) -> str:
+        marker = "/* COS17_AUDIO_HWACC_RC_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\tq6asm_read_v2(effects->ac, effects->config.buf_cfg.input_len);\n"
+            "\t\t/* Read might fail initially, don't error out */\n"
+            "\t\tif (rc < 0)\n"
+            '\t\t\tpr_err("%s: read failed\\n", __func__);'
+        )
+        new = (
+            f"\t\trc = q6asm_read_v2(effects->ac, effects->config.buf_cfg.input_len); {marker}\n"
+            "\t\t/* Read might fail initially, don't error out */\n"
+            "\t\tif (rc < 0)\n"
+            '\t\t\tpr_err("%s: read failed\\n", __func__);'
+        )
+        assert txt.count(old) == 1, "Anchor q6asm_read_v2 not unique in audio_hwacc_effects.c"
+        return txt.replace(old, new, 1)
+
+    audio_hwacc_path = os.path.join(kroot, "techpack/audio/dsp/codecs/audio_hwacc_effects.c")
+    if os.path.exists(audio_hwacc_path):
+        patch_file(audio_hwacc_path, "audio_hwacc_effects.c assign q6asm_read_v2 return value to rc", _audio_hwacc_rc)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
