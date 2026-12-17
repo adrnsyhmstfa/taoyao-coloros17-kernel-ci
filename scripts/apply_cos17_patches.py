@@ -2829,6 +2829,178 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(aw8624_path):
         patch_file(aw8624_path, "aw8624.c ZERO_SIZE_PTR crash & copy_from_user leak fix", _aw8624_chardev)
 
+    # 15. drivers/soc/qcom/spss_utils.c, goodix_ts_tools.c & goodix_brl_fwupdate.c:
+    #     fix copy_from_user(<0), kzalloc(0) ZERO_SIZE_PTR, sscanf(<0), fw size/offset bounds & leak
+    def _spss_utils(txt: str) -> str:
+        marker = "/* COS17_SPSS_CFU_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t/* copy the saved cmacs from user buffer to loacl variable */\n"
+            "\tret = copy_from_user(fw_and_apps_cmacs, cmac_buf_ptr, cmac_buf_size);\n"
+            "\tif (ret < 0) {\n"
+            '\t\tpr_err("copy_from_user() from cmac_buf_ptr failed.\\n");\n'
+            "\t\treturn -EFAULT;\n"
+            "\t}"
+        )
+        new = (
+            "\t/* copy the saved cmacs from user buffer to loacl variable */\n"
+            "\tret = copy_from_user(fw_and_apps_cmacs, cmac_buf_ptr, cmac_buf_size);\n"
+            f"\tif (ret) {{ {marker}\n"
+            '\t\tpr_err("copy_from_user() from cmac_buf_ptr failed.\\n");\n'
+            "\t\treturn -EFAULT;\n"
+            "\t}"
+        )
+        assert old in txt, "Anchor copy_from_user < 0 not found in spss_utils.c"
+        return txt.replace(old, new, 1)
+
+    spss_path = os.path.join(kroot, "drivers/soc/qcom/spss_utils.c")
+    if os.path.exists(spss_path):
+        patch_file(spss_path, "spss_utils.c copy_from_user return check fix", _spss_utils)
+
+    def _goodix_tools(txt: str) -> str:
+        marker = "/* COS17_GOODIX_TOOLS_ZERO_FIX */"
+        if marker in txt:
+            return txt
+        max_old = "\tif (length > MAX_BUF_LENGTH) {"
+        max_new = f"\tif (!length || length > MAX_BUF_LENGTH) {{ {marker}"
+        cfg_old = "\tif (length > GOODIX_CFG_MAX_SIZE) {"
+        cfg_new = f"\tif (!length || length > GOODIX_CFG_MAX_SIZE) {{ {marker}"
+        assert txt.count(max_old) == 3, f"Expected 3 MAX_BUF_LENGTH checks in goodix_ts_tools.c, got {txt.count(max_old)}"
+        assert txt.count(cfg_old) == 1, f"Expected 1 GOODIX_CFG_MAX_SIZE check in goodix_ts_tools.c, got {txt.count(cfg_old)}"
+        return txt.replace(max_old, max_new).replace(cfg_old, cfg_new, 1)
+
+    goodix_tools_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_ts_tools.c")
+    if os.path.exists(goodix_tools_path):
+        patch_file(goodix_tools_path, "goodix_ts_tools.c ZERO_SIZE_PTR length==0 fix", _goodix_tools)
+
+    def _goodix_fwupdate(txt: str) -> str:
+        marker = "/* COS17_GOODIX_FWUPDATE_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "static ssize_t goodix_sysfs_fwsize_store(\n"
+            "\t\tstruct device *dev, struct device_attribute *attr,\n"
+            "\t\tconst char *buf, size_t count)\n"
+            "{\n"
+            "\tstruct fw_update_ctrl *fw_ctrl = &goodix_fw_update_ctrl;\n"
+            "\tstruct firmware *fw;\n"
+            "\tu8 **data;\n"
+            "\tsize_t size = 0;\n\n"
+            "\tif (!fw_ctrl)\n"
+            "\t\treturn -EINVAL;\n\n"
+            '\tif (sscanf(buf, "%zu", &size) < 0 || !size) {\n'
+            '\t\tts_err("Failed to get fwsize");\n'
+            "\t\treturn -EFAULT;\n"
+            "\t}\n\n"
+            "\t/* use vmalloc to alloc huge memory */\n"
+            "\tfw = vmalloc(sizeof(*fw) + size);\n"
+            "\tif (!fw)\n"
+            "\t\treturn -ENOMEM;\n"
+            "\tmutex_lock(&fw_ctrl->mutex);\n"
+            "\tmemset(fw, 0x00, sizeof(*fw) + size);\n"
+            "\tdata = (u8 **)&fw->data;\n"
+            "\t*data = (u8 *)fw + sizeof(struct firmware);\n"
+            "\tfw->size = size;\n"
+            "\tfw_ctrl->fw_data.firmware = fw;\n"
+            "\tfw_ctrl->mode = UPDATE_MODE_SRC_SYSFS;\n"
+            "\tmutex_unlock(&fw_ctrl->mutex);\n"
+            "\treturn count;\n"
+            "}\n\n"
+            "static ssize_t goodix_sysfs_fwimage_store(struct file *file,\n"
+            "\t\tstruct kobject *kobj, struct bin_attribute *attr,\n"
+            "\t\tchar *buf, loff_t pos, size_t count)\n"
+            "{\n"
+            "\tstruct fw_update_ctrl *fw_ctrl = &goodix_fw_update_ctrl;\n"
+            "\tstruct firmware_data *fw_data;\n\n"
+            "\tfw_data = &fw_ctrl->fw_data;\n\n"
+            "\tif (!fw_data->firmware) {\n"
+            '\t\tts_err("Need set fw image size first");\n'
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n\n"
+            "\tif (fw_data->firmware->size == 0) {\n"
+            '\t\tts_err("Invalid firmware size");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (pos + count > fw_data->firmware->size)\n"
+            "\t\treturn -EFAULT;\n"
+            "\tmutex_lock(&fw_ctrl->mutex);\n"
+            "\tmemcpy((u8 *)&fw_data->firmware->data[pos], buf, count);\n"
+            "\tmutex_unlock(&fw_ctrl->mutex);\n"
+            "\treturn count;\n"
+            "}"
+        )
+        new = (
+            f"static struct firmware *cos17_sysfs_fw; {marker}\n\n"
+            "static ssize_t goodix_sysfs_fwsize_store(\n"
+            "\t\tstruct device *dev, struct device_attribute *attr,\n"
+            "\t\tconst char *buf, size_t count)\n"
+            "{\n"
+            "\tstruct fw_update_ctrl *fw_ctrl = &goodix_fw_update_ctrl;\n"
+            "\tstruct firmware *fw;\n"
+            "\tu8 **data;\n"
+            "\tsize_t size = 0;\n\n"
+            "\tif (!fw_ctrl)\n"
+            "\t\treturn -EINVAL;\n\n"
+            '\tif (sscanf(buf, "%zu", &size) != 1 || !size || size > (16 * 1024 * 1024)) {\n'
+            '\t\tts_err("Failed to get fwsize");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\t/* use vzalloc to alloc huge memory */\n"
+            "\tfw = vzalloc(sizeof(*fw) + size);\n"
+            "\tif (!fw)\n"
+            "\t\treturn -ENOMEM;\n"
+            "\tmutex_lock(&fw_ctrl->mutex);\n"
+            "\tif (cos17_sysfs_fw) {\n"
+            "\t\tif (fw_ctrl->fw_data.firmware == cos17_sysfs_fw)\n"
+            "\t\t\tfw_ctrl->fw_data.firmware = NULL;\n"
+            "\t\tvfree(cos17_sysfs_fw);\n"
+            "\t\tcos17_sysfs_fw = NULL;\n"
+            "\t}\n"
+            "\tdata = (u8 **)&fw->data;\n"
+            "\t*data = (u8 *)fw + sizeof(struct firmware);\n"
+            "\tfw->size = size;\n"
+            "\tfw_ctrl->fw_data.firmware = fw;\n"
+            "\tcos17_sysfs_fw = fw;\n"
+            "\tfw_ctrl->mode = UPDATE_MODE_SRC_SYSFS;\n"
+            "\tmutex_unlock(&fw_ctrl->mutex);\n"
+            "\treturn count;\n"
+            "}\n\n"
+            "static ssize_t goodix_sysfs_fwimage_store(struct file *file,\n"
+            "\t\tstruct kobject *kobj, struct bin_attribute *attr,\n"
+            "\t\tchar *buf, loff_t pos, size_t count)\n"
+            "{\n"
+            "\tstruct fw_update_ctrl *fw_ctrl = &goodix_fw_update_ctrl;\n"
+            "\tstruct firmware_data *fw_data;\n\n"
+            "\tmutex_lock(&fw_ctrl->mutex);\n"
+            "\tfw_data = &fw_ctrl->fw_data;\n\n"
+            "\tif (!fw_data->firmware) {\n"
+            "\t\tmutex_unlock(&fw_ctrl->mutex);\n"
+            '\t\tts_err("Need set fw image size first");\n'
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n\n"
+            "\tif (fw_data->firmware->size == 0) {\n"
+            "\t\tmutex_unlock(&fw_ctrl->mutex);\n"
+            '\t\tts_err("Invalid firmware size");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (pos < 0 || (u64)pos > fw_data->firmware->size ||\n"
+            "\t    count > fw_data->firmware->size - (size_t)pos) {\n"
+            "\t\tmutex_unlock(&fw_ctrl->mutex);\n"
+            "\t\treturn -EFAULT;\n"
+            "\t}\n"
+            "\tmemcpy((u8 *)&fw_data->firmware->data[pos], buf, count);\n"
+            "\tmutex_unlock(&fw_ctrl->mutex);\n"
+            "\treturn count;\n"
+            "}"
+        )
+        assert old in txt, "Anchor goodix_sysfs_fwsize_store/fwimage_store not found in goodix_brl_fwupdate.c"
+        return txt.replace(old, new, 1)
+
+    goodix_fw_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_brl_fwupdate.c")
+    if os.path.exists(goodix_fw_path):
+        patch_file(goodix_fw_path, "goodix_brl_fwupdate.c sysfs bounds, race & leak fix", _goodix_fwupdate)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
