@@ -8742,6 +8742,35 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(cam_eeprom_dev_path):
         patch_file(cam_eeprom_dev_path, "cam_eeprom_dev.c return negative errno on I2C check and OOM failures", _cam_eeprom_probe_rc)
 
+    def _rgmu_ioremap(txt: str) -> str:
+        marker = "/* COS17_RGMU_IOREMAP_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tdevice->gmu_core.reg_virt = devm_ioremap(&pdev->dev,\n"
+            "\t\t\tres->start,\n"
+            "\t\t\tresource_size(res));\n\n"
+            "\tif (IS_ERR(device->gmu_core.reg_virt)) {\n"
+            '\t\tdev_err(&pdev->dev, "Unable to map the RGMU registers\\n");\n'
+            "\t\treturn PTR_ERR(device->gmu_core.reg_virt);\n"
+            "\t}"
+        )
+        new = (
+            "\tdevice->gmu_core.reg_virt = devm_ioremap(&pdev->dev,\n"
+            "\t\t\tres->start,\n"
+            "\t\t\tresource_size(res));\n\n"
+            f"\tif (!device->gmu_core.reg_virt) {{ {marker}\n"
+            '\t\tdev_err(&pdev->dev, "Unable to map the RGMU registers\\n");\n'
+            "\t\treturn -ENOMEM;\n"
+            "\t}"
+        )
+        assert txt.count(old) == 1, "Anchor devm_ioremap not unique in adreno_a6xx_rgmu.c"
+        return txt.replace(old, new, 1)
+
+    rgmu_path = os.path.join(kroot, "drivers/gpu/msm/adreno_a6xx_rgmu.c")
+    if os.path.exists(rgmu_path):
+        patch_file(rgmu_path, "adreno_a6xx_rgmu.c fix devm_ioremap IS_ERR check", _rgmu_ioremap)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
