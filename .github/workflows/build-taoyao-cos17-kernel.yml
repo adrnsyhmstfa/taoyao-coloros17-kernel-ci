@@ -363,6 +363,13 @@ jobs:
             grep -q 'COS17_MSM_COMPRESS_MUTEX_FIX' techpack/audio/asoc/msm-compress-q6-v2.c
             grep -q 'COS17_MODEL_LOADER_MUTEX_FIX' techpack/audio/dsp/model_loader.c
           fi
+          if [ -f techpack/display/msm/dsi/dsi_ctrl.c ]; then
+            grep -q 'COS17_DSI_CTRL_MUTEX_FIX' techpack/display/msm/dsi/dsi_ctrl.c
+            grep -q 'COS17_DSI_PHY_MUTEX_FIX' techpack/display/msm/dsi/dsi_phy.c
+            grep -q 'COS17_SDE_DBG_MUTEX_FIX' techpack/display/msm/sde_dbg.c
+            grep -q 'COS17_MIDSI_NOLP_NULL_FIX' techpack/display/msm/mi_disp/mi_dsi_panel.c
+            grep -q 'COS17_SDE_CATALOG_NULL_FIX' techpack/display/msm/sde/sde_hw_catalog.c
+          fi
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
             grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config
