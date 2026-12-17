@@ -1425,6 +1425,99 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(tfa98xx_path):
         patch_file(tfa98xx_path, "tfa98xx.c misc device stack overflow & OOB cursor fix", _tfa98xx_misc)
 
+    # 9. goodix_9916/goodix_ts_core.c (goodix_selftest_write stack overflow) &
+    #    xiaomi/xiaomi_touch.c (xiaomi_touch_dev_ioctl copy_from_user, getModeAll check, SET_LONG_VALUE OOB)
+    def _goodix_selftest(txt: str) -> str:
+        marker = "/* COS17_GOODIX_SELFTEST_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tint retval = 0;\n"
+            "\tchar tmp[6];\n\n"
+            "\tif (copy_from_user(tmp, buf, count)) {\n"
+            "\t\tretval = -EFAULT;\n"
+            "\t\tgoto out;\n"
+            "\t}"
+        )
+        new = (
+            "\tint retval = 0;\n"
+            f"\tchar tmp[16] = {{ 0 }}; {marker}\n\n"
+            "\tif (!count || count >= sizeof(tmp))\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (copy_from_user(tmp, buf, count)) {\n"
+            "\t\tretval = -EFAULT;\n"
+            "\t\tgoto out;\n"
+            "\t}\n"
+            "\ttmp[count] = '\\0';"
+        )
+        assert old in txt, "Anchor goodix_selftest_write not found in goodix_ts_core.c"
+        return txt.replace(old, new, 1)
+
+    if os.path.exists(goodix_path):
+        patch_file(goodix_path, "goodix_ts_core.c goodix_selftest_write stack overflow fix", _goodix_selftest)
+
+    def _xiaomi_touch(txt: str) -> str:
+        marker = "/* COS17_XIAOMI_TOUCH_IOCTL_FIX */"
+        if marker in txt:
+            return txt
+        cfu_old = (
+            "\tmutex_lock(&dev->mutex);\n"
+            "\tret = copy_from_user(&buf, (int __user *)argp, sizeof(buf));"
+        )
+        cfu_new = (
+            "\tmutex_lock(&dev->mutex);\n"
+            f"\tif (copy_from_user(&buf, (int __user *)argp, sizeof(buf))) {{ {marker}\n"
+            "\t\tmutex_unlock(&dev->mutex);\n"
+            "\t\treturn -EFAULT;\n"
+            "\t}\n"
+            "\tret = 0;"
+        )
+        assert cfu_old in txt, "Anchor copy_from_user not found in xiaomi_touch.c"
+        txt = txt.replace(cfu_old, cfu_new, 1)
+
+        sw_old = (
+            "\tcase GET_MODE_VALUE:\n"
+            "\t\tif (touch_data->getModeValue)\n"
+            "\t\t\tret = touch_data->getModeAll(buf[1], buf);\n"
+            "\t\tbreak;\n"
+            "\tcase SET_LONG_VALUE:\n"
+            "\t\tif (touch_data->setModeLongValue && buf[2] <= MAX_BUF_SIZE)\n"
+            "\t\t\tret = touch_data->setModeLongValue(buf[1], buf[2], &buf[3]);\n"
+            "\t\tbreak;"
+        )
+        sw_new = (
+            "\tcase GET_MODE_VALUE:\n"
+            "\t\tif (touch_data->getModeAll)\n"
+            "\t\t\tret = touch_data->getModeAll(buf[1], buf);\n"
+            "\t\tbreak;\n"
+            "\tcase SET_LONG_VALUE:\n"
+            "\t\tif (buf[2] < 0 || buf[2] > MAX_BUF_SIZE - 4) {\n"
+            "\t\t\tret = -EINVAL;\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t\tif (touch_data->setModeLongValue)\n"
+            "\t\t\tret = touch_data->setModeLongValue(buf[1], buf[2], &buf[3]);\n"
+            "\t\tbreak;"
+        )
+        assert sw_old in txt, "Anchor GET_MODE_VALUE/SET_LONG_VALUE not found in xiaomi_touch.c"
+        txt = txt.replace(sw_old, sw_new, 1)
+
+        thp_old = (
+            "\t} else if (user_cmd == SET_LONG_VALUE) {\n"
+            "\t\ttouch_data->thp_cmd_buf[0] = user_cmd;"
+        )
+        thp_new = (
+            "\t} else if (user_cmd == SET_LONG_VALUE && ret >= 0 &&\n"
+            "\t\t   buf[2] >= 0 && buf[2] <= MAX_BUF_SIZE - 4) {\n"
+            "\t\ttouch_data->thp_cmd_buf[0] = user_cmd;"
+        )
+        assert thp_old in txt, "Anchor SET_LONG_VALUE thp_cmd_buf copy not found in xiaomi_touch.c"
+        return txt.replace(thp_old, thp_new, 1)
+
+    xiaomi_touch_path = os.path.join(kroot, "drivers/input/touchscreen/xiaomi/xiaomi_touch.c")
+    if os.path.exists(xiaomi_touch_path):
+        patch_file(xiaomi_touch_path, "xiaomi_touch.c ioctl bounds & NULL-check fix", _xiaomi_touch)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""

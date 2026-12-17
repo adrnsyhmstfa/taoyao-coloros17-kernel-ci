@@ -279,11 +279,15 @@ jobs:
           grep -q 'sizeof(board_sensor_second_temp)' drivers/thermal/thermal_core.c
           if [ -f drivers/input/touchscreen/goodix_9916/goodix_ts_core.c ]; then
             grep -q 'pm_runtime_enabled(global_spi_parent_device)' drivers/input/touchscreen/goodix_9916/goodix_ts_core.c
+            grep -q 'COS17_GOODIX_SELFTEST_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_core.c
             grep -q 'COS17_GOODIX_STACK_FIX' drivers/input/touchscreen/goodix_9916/goodix_brl_hw.c
             grep -q 'COS17_GOODIX_VZALLOC_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
             grep -q 'COS17_GOODIX_VZALLOC_ALL_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
             assert_absent 'memset(data,0,sizeof(\*data))' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
             grep -q 'COS17_GOODIX_INSPECT_STACK_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
+          fi
+          if [ -f drivers/input/touchscreen/xiaomi/xiaomi_touch.c ]; then
+            grep -q 'COS17_XIAOMI_TOUCH_IOCTL_FIX' drivers/input/touchscreen/xiaomi/xiaomi_touch.c
           fi
           if [ -f techpack/display/msm/mi_disp/mi_disp_procfs.c ]; then
             grep -q 'COS17_MIDISP_PROCFS_FIX' techpack/display/msm/mi_disp/mi_disp_procfs.c
