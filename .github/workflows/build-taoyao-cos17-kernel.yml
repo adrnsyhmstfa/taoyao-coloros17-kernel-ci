@@ -340,6 +340,10 @@ jobs:
             grep -q 'COS17_CAM_CSIPHY_CFU_FIX' techpack/camera/drivers/cam_sensor_module/cam_csiphy/cam_csiphy_core.c
             grep -q 'COS17_CAM_SENSOR_CFU_FIX' techpack/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_core.c
           fi
+          if [ -f drivers/nfc/qti/nfc_i2c_drv.c ]; then
+            grep -q 'COS17_NFC_I2C_FIX' drivers/nfc/qti/nfc_i2c_drv.c
+            grep -q 'COS17_NFC_COMMON_FIX' drivers/nfc/qti/nfc_common.c
+          fi
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
             grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config
