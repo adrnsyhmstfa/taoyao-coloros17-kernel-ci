@@ -8528,6 +8528,131 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(bolero_cdc_path):
         patch_file(bolero_cdc_path, "bolero-cdc.c fix pm_runtime refcount leak & rc=0 on core vote failure", _bolero_pm_leak)
 
+    def _midisp_log_vscnprintf(txt: str) -> str:
+        marker = "/* COS17_MIDISP_LOG_VSCNPRINTF_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            '\ttext_len = snprintf(text, sizeof(textbuf), "[%5lld.%06lld] ",\n'
+            "\t\t\t\t\tts_sec, ts_usec);\n"
+            "\ttext_len += vsnprintf(text + text_len, sizeof(textbuf) - text_len,\n"
+            "\t\t\t\t\tfmt, args);"
+        )
+        new = (
+            f'\ttext_len = scnprintf(text, sizeof(textbuf), "[%5lld.%06lld] ", {marker}\n'
+            "\t\t\t\t\tts_sec, ts_usec);\n"
+            "\ttext_len += vscnprintf(text + text_len, sizeof(textbuf) - text_len,\n"
+            "\t\t\t\t\tfmt, args);"
+        )
+        assert txt.count(old) == 1, "Anchor mi_disp_log_printk_func not unique in mi_disp_log.c"
+        return txt.replace(old, new, 1)
+
+    midisp_log_vscn_path = os.path.join(kroot, "techpack/display/msm/mi_disp/mi_disp_log.c")
+    if os.path.exists(midisp_log_vscn_path):
+        patch_file(midisp_log_vscn_path, "mi_disp_log.c use scnprintf/vscnprintf to prevent OOB .bss read", _midisp_log_vscnprintf)
+
+    def _midsi_panel_scnprintf(txt: str) -> str:
+        marker = "/* COS17_MIDSI_PANEL_SCNPRINTF_FIX */"
+        if marker in txt:
+            return txt
+        old1 = (
+            "\tif (g_dsi_read_cfg.is_read) {\n"
+            "\t\tfor (i = 0; i < g_dsi_read_cfg.cmds_rlen; i++) {\n"
+            "\t\t\tif (i == g_dsi_read_cfg.cmds_rlen - 1) {\n"
+            '\t\t\t\tcount += snprintf(buf + count, size - count, "0x%02X\\n",\n'
+            "\t\t\t\t     g_dsi_read_cfg.rbuf[i]);\n"
+            "\t\t\t} else {\n"
+            '\t\t\t\tcount += snprintf(buf + count, size - count, "0x%02X,",\n'
+            "\t\t\t\t     g_dsi_read_cfg.rbuf[i]);\n"
+            "\t\t\t}\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        new1 = (
+            "\tif (g_dsi_read_cfg.is_read) {\n"
+            f"\t\tfor (i = 0; i < g_dsi_read_cfg.cmds_rlen; i++) {{ {marker}\n"
+            "\t\t\tif (i == g_dsi_read_cfg.cmds_rlen - 1) {\n"
+            '\t\t\t\tcount += scnprintf(buf + count, size - count, "0x%02X\\n",\n'
+            "\t\t\t\t     g_dsi_read_cfg.rbuf[i]);\n"
+            "\t\t\t} else {\n"
+            '\t\t\t\tcount += scnprintf(buf + count, size - count, "0x%02X,",\n'
+            "\t\t\t\t     g_dsi_read_cfg.rbuf[i]);\n"
+            "\t\t\t}\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        old2 = (
+            '\t\tbuf_count = snprintf(buffer, buf_size, "%02X", cmds->msg.tx_len);\n'
+            "\t\ttx_buf = (u8 *)cmds->msg.tx_buf;\n"
+            "\t\tfor (j = 0; j < cmds->msg.tx_len ; j++) {\n"
+            '\t\t\tbuf_count += snprintf(buffer + buf_count, buf_size - buf_count, " %02X", tx_buf[j]);\n'
+            "\t\t}"
+        )
+        new2 = (
+            '\t\tbuf_count = scnprintf(buffer, buf_size, "%02X", cmds->msg.tx_len);\n'
+            "\t\ttx_buf = (u8 *)cmds->msg.tx_buf;\n"
+            "\t\tfor (j = 0; j < cmds->msg.tx_len ; j++) {\n"
+            '\t\t\tbuf_count += scnprintf(buffer + buf_count, buf_size - buf_count, " %02X", tx_buf[j]);\n'
+            "\t\t}"
+        )
+        old3 = (
+            '\tcount = snprintf(buf, size, "%s: dsi cmd_set name\\n", "id");\n\n'
+            "\tfor (type = DSI_CMD_SET_PRE_ON; type < DSI_CMD_SET_MAX; type++) {\n"
+            '\t\tcount += snprintf(buf + count, size - count, "%02d: %s\\n",\n'
+            "\t\t\t\t     type, cmd_set_prop_map[type]);\n"
+            "\t}"
+        )
+        new3 = (
+            '\tcount = scnprintf(buf, size, "%s: dsi cmd_set name\\n", "id");\n\n'
+            "\tfor (type = DSI_CMD_SET_PRE_ON; type < DSI_CMD_SET_MAX; type++) {\n"
+            '\t\tcount += scnprintf(buf + count, size - count, "%02d: %s\\n",\n'
+            "\t\t\t\t     type, cmd_set_prop_map[type]);\n"
+            "\t}"
+        )
+        old4 = (
+            '\tcount = snprintf(buf, size, "%040s: feature vaule\\n", "feature name[feature id]");\n\n'
+            "\tmutex_lock(&panel->panel_lock);\n"
+            "\tfor (i = DISP_FEATURE_DIMMING; i < DISP_FEATURE_MAX; i++) {\n"
+            '\t\tcount += snprintf(buf + count, size - count, "%036s[%02d]: %d\\n",\n'
+            "\t\t\t\t     get_disp_feature_id_name(i), i, mi_cfg->feature_val[i]);\n"
+            "\t}"
+        )
+        new4 = (
+            '\tcount = scnprintf(buf, size, "%040s: feature vaule\\n", "feature name[feature id]");\n\n'
+            "\tmutex_lock(&panel->panel_lock);\n"
+            "\tfor (i = DISP_FEATURE_DIMMING; i < DISP_FEATURE_MAX; i++) {\n"
+            '\t\tcount += scnprintf(buf + count, size - count, "%036s[%02d]: %d\\n",\n'
+            "\t\t\t\t     get_disp_feature_id_name(i), i, mi_cfg->feature_val[i]);\n"
+            "\t}"
+        )
+        assert txt.count(old1) == 1, "Anchor old1 not unique in mi_dsi_panel.c"
+        assert txt.count(old2) == 1, "Anchor old2 not unique in mi_dsi_panel.c"
+        assert txt.count(old3) == 1, "Anchor old3 not unique in mi_dsi_panel.c"
+        assert txt.count(old4) == 1, "Anchor old4 not unique in mi_dsi_panel.c"
+        txt = txt.replace(old1, new1, 1)
+        txt = txt.replace(old2, new2, 1)
+        txt = txt.replace(old3, new3, 1)
+        return txt.replace(old4, new4, 1)
+
+    midsi_panel_scn_path = os.path.join(kroot, "techpack/display/msm/mi_disp/mi_dsi_panel.c")
+    if os.path.exists(midsi_panel_scn_path):
+        patch_file(midsi_panel_scn_path, "mi_dsi_panel.c use scnprintf to prevent negative size wrap", _midsi_panel_scnprintf)
+
+    def _mi_hwconf_scnprintf(txt: str) -> str:
+        marker = "/* COS17_MI_HWCONF_SCNPRINTF_FIX */"
+        if marker in txt:
+            return txt
+        anchor = "\tint size = *offset;"
+        old_s = "size += snprintf(print_buf + size, PAGE_SIZE - size,"
+        assert txt.count(anchor) == 1, "Anchor int size = *offset not unique in mi_hwconf_manager.c"
+        assert txt.count(old_s) == 21, f"Expected 21 snprintf anchors in mi_hwconf_manager.c, got {txt.count(old_s)}"
+        txt = txt.replace(anchor, f"\tint size = *offset; {marker}", 1)
+        return txt.replace(old_s, "size += scnprintf(print_buf + size, PAGE_SIZE - size,")
+
+    mi_hwconf_path = os.path.join(kroot, "techpack/display/msm/mi_disp/mi_hwconf_manager.c")
+    if os.path.exists(mi_hwconf_path):
+        patch_file(mi_hwconf_path, "mi_hwconf_manager.c use scnprintf in hw_item_print", _mi_hwconf_scnprintf)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
