@@ -8690,6 +8690,58 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(socinfo_path):
         patch_file(socinfo_path, "socinfo.c prevent PAGE_SIZE overflow in msm_get_images", _socinfo_images_scnprintf)
 
+    def _cam_eeprom_probe_rc(txt: str) -> str:
+        marker = "/* COS17_CAM_EEPROM_PROBE_RC_FIX */"
+        if marker in txt:
+            return txt
+        old1 = (
+            "\tif (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C)) {\n"
+            '\t\tCAM_ERR(CAM_EEPROM, "i2c_check_functionality failed");\n'
+            "\t\tgoto probe_failure;\n"
+            "\t}"
+        )
+        new1 = (
+            f"\tif (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C)) {{ {marker}\n"
+            '\t\tCAM_ERR(CAM_EEPROM, "i2c_check_functionality failed");\n'
+            "\t\trc = -EIO;\n"
+            "\t\tgoto probe_failure;\n"
+            "\t}"
+        )
+        old2 = (
+            "\tsoc_private = kzalloc(sizeof(*soc_private), GFP_KERNEL);\n"
+            "\tif (!soc_private)\n"
+            "\t\tgoto ectrl_free;"
+        )
+        new2 = (
+            "\tsoc_private = kzalloc(sizeof(*soc_private), GFP_KERNEL);\n"
+            "\tif (!soc_private) {\n"
+            "\t\trc = -ENOMEM;\n"
+            "\t\tgoto ectrl_free;\n"
+            "\t}"
+        )
+        old3 = (
+            "\teb_info = kzalloc(sizeof(*eb_info), GFP_KERNEL);\n"
+            "\tif (!eb_info)\n"
+            "\t\tgoto spi_free;"
+        )
+        new3 = (
+            "\teb_info = kzalloc(sizeof(*eb_info), GFP_KERNEL);\n"
+            "\tif (!eb_info) {\n"
+            "\t\trc = -ENOMEM;\n"
+            "\t\tgoto spi_free;\n"
+            "\t}"
+        )
+        assert txt.count(old1) == 1, "Anchor old1 not unique in cam_eeprom_dev.c"
+        assert txt.count(old2) == 1, "Anchor old2 not unique in cam_eeprom_dev.c"
+        assert txt.count(old3) == 1, "Anchor old3 not unique in cam_eeprom_dev.c"
+        txt = txt.replace(old1, new1, 1)
+        txt = txt.replace(old2, new2, 1)
+        return txt.replace(old3, new3, 1)
+
+    cam_eeprom_dev_path = os.path.join(kroot, "techpack/camera/drivers/cam_sensor_module/cam_eeprom/cam_eeprom_dev.c")
+    if os.path.exists(cam_eeprom_dev_path):
+        patch_file(cam_eeprom_dev_path, "cam_eeprom_dev.c return negative errno on I2C check and OOM failures", _cam_eeprom_probe_rc)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
