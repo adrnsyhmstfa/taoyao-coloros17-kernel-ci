@@ -306,6 +306,9 @@ jobs:
           if [ -f techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c ]; then
             grep -q 'COS17_TFA98XX_MISC_FIX' techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c
           fi
+          if [ -f drivers/input/fingerprint/goodix_fod/netlink.c ]; then
+            grep -q 'COS17_GOODIX_FOD_NETLINK_FIX' drivers/input/fingerprint/goodix_fod/netlink.c
+          fi
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
             grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config

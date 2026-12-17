@@ -2264,6 +2264,87 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(midsi_panel_path):
         patch_file(midsi_panel_path, "mi_dsi_panel.c NULL check before mutex_lock fix", _midsi_panel)
 
+    # 12. drivers/input/fingerprint/goodix_fod/netlink.c:
+    #     fix 100B OOB read & skb leak in nl_data_ready(), pid <= 0 check, and slen bounds
+    def _goodix_fod_netlink(txt: str) -> str:
+        marker = "/* COS17_GOODIX_FOD_NETLINK_FIX */"
+        if marker in txt:
+            return txt
+
+        send_old = (
+            "\tif (!message || !nl_sk || !pid) {\n"
+            "\t\treturn;\n"
+            "\t}\n\n"
+            "\tskb_1 = alloc_skb(len, GFP_KERNEL);\n\n"
+            "\tif (!skb_1) {\n"
+            '\t\tpr_err("alloc_skb error\\n");\n'
+            "\t\treturn;\n"
+            "\t}\n\n"
+            "\tslen = strlen(message);\n"
+            "\tnlh = nlmsg_put(skb_1, 0, 0, 0, MAX_MSGSIZE, 0);\n"
+            "\tNETLINK_CB(skb_1).portid = 0;\n"
+            "\tNETLINK_CB(skb_1).dst_group = 0;\n"
+            "\tmessage[slen] = '\\0';\n"
+            "\tmemcpy(NLMSG_DATA(nlh), message, slen + 1);"
+        )
+        send_new = (
+            f"\tif (!message || !nl_sk || pid <= 0) {{ {marker}\n"
+            "\t\treturn;\n"
+            "\t}\n\n"
+            "\tskb_1 = alloc_skb(len, GFP_KERNEL);\n\n"
+            "\tif (!skb_1) {\n"
+            '\t\tpr_err("alloc_skb error\\n");\n'
+            "\t\treturn;\n"
+            "\t}\n\n"
+            "\tslen = strnlen(message, MAX_MSGSIZE - 1);\n"
+            "\tnlh = nlmsg_put(skb_1, 0, 0, 0, MAX_MSGSIZE, 0);\n"
+            "\tif (!nlh) {\n"
+            "\t\tkfree_skb(skb_1);\n"
+            "\t\treturn;\n"
+            "\t}\n"
+            "\tNETLINK_CB(skb_1).portid = 0;\n"
+            "\tNETLINK_CB(skb_1).dst_group = 0;\n"
+            "\tmemcpy(NLMSG_DATA(nlh), message, slen);\n"
+            "\t((char *)NLMSG_DATA(nlh))[slen] = '\\0';"
+        )
+        assert send_old in txt, "Anchor sendnlmsg not found in goodix_fod/netlink.c"
+        txt = txt.replace(send_old, send_new, 1)
+
+        recv_old = (
+            "void nl_data_ready(struct sk_buff *__skb)\n"
+            "{\n"
+            "\tstruct sk_buff *skb;\n"
+            "\tstruct nlmsghdr *nlh;\n"
+            "\tchar str[100];\n"
+            "\tskb = skb_get(__skb);\n\n"
+            "\tif (skb->len >= NLMSG_SPACE(0)) {\n"
+            "\t\tnlh = nlmsg_hdr(skb);\n"
+            "\t\tmemcpy(str, NLMSG_DATA(nlh), sizeof(str));\n"
+            "\t\tpid = nlh->nlmsg_pid;\n"
+            "\t\tkfree_skb(skb);\n"
+            "\t}\n"
+            "}"
+        )
+        recv_new = (
+            "void nl_data_ready(struct sk_buff *__skb)\n"
+            "{\n"
+            "\tstruct sk_buff *skb;\n"
+            "\tstruct nlmsghdr *nlh;\n\n"
+            "\tskb = skb_get(__skb);\n\n"
+            "\tif (skb->len >= NLMSG_SPACE(0)) {\n"
+            "\t\tnlh = nlmsg_hdr(skb);\n"
+            "\t\tpid = nlh->nlmsg_pid;\n"
+            "\t}\n"
+            "\tkfree_skb(skb);\n"
+            "}"
+        )
+        assert recv_old in txt, "Anchor nl_data_ready not found in goodix_fod/netlink.c"
+        return txt.replace(recv_old, recv_new, 1)
+
+    gf_nl_path = os.path.join(kroot, "drivers/input/fingerprint/goodix_fod/netlink.c")
+    if os.path.exists(gf_nl_path):
+        patch_file(gf_nl_path, "goodix_fod/netlink.c OOB read, skb leak & pid guard fix", _goodix_fod_netlink)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
