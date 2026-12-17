@@ -225,9 +225,10 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
     ):
         sc("--enable", opt)
 
-    # Finer 5% UCLAMP granularity & max 24-bit mmap ASLR entropy (ARM64_VA_BITS=39) matching Android 12-17 GKI
+    # Finer 5% UCLAMP granularity & max mmap ASLR entropy (64-bit 24b + compat 16b) matching Android 12-17 GKI
     sc("--set-val", "UCLAMP_BUCKETS_COUNT", "20")
     sc("--set-val", "ARCH_MMAP_RND_BITS", "24")
+    sc("--set-val", "ARCH_MMAP_RND_COMPAT_BITS", "16")
 
     # Enable BBR2 + FQ default qdisc if tcp_bbr2.c exists (otherwise fallback default qdisc to FQ-CoDel)
     if os.path.exists(os.path.join(kroot, "net/ipv4/tcp_bbr2.c")):
@@ -312,9 +313,11 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
             "SERIAL_SPRD", "SERIAL_SPRD_CONSOLE", "PINCTRL_AMD",
             "ANDROID_VSOC", "USB_DUMMY_HCD", "USB_GSPCA", "XZ_DEC_X86",
             "MEDIA_RADIO_SUPPORT",
-            "UPROBES", "SCHED_DEBUG", "DYNAMIC_DEBUG", "DEBUG_INFO_BTF_SYSFS", "PRINTK_CALLER",
+            "UPROBES", "SCHED_DEBUG", "DYNAMIC_DEBUG", "DYNAMIC_DEBUG_CORE",
+            "DEBUG_INFO_BTF_SYSFS", "PRINTK_CALLER",
             "FUNCTION_ERROR_INJECTION", "MAGIC_SYSRQ",
             "CLEANCACHE",
+            "TOUCHSCREEN_SYNAPTICS_DSX", "TOUCHSCREEN_USB_COMPOSITE",
             "EROFS_FS_DEBUG", "F2FS_CHECK_FS",
         ):
             sc("--disable", opt)
