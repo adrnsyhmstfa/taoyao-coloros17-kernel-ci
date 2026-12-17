@@ -320,6 +320,14 @@ jobs:
           if [ -f drivers/input/misc/aw8622x_haptic/aw8624.c ]; then
             grep -q 'COS17_AW8624_CHARDEV_FIX' drivers/input/misc/aw8622x_haptic/aw8624.c
           fi
+          if [ -f techpack/audio/dsp/elliptic/elliptic.c ]; then
+            grep -q 'COS17_ELLIPTIC_CORE_FIX' techpack/audio/dsp/elliptic/elliptic.c
+            grep -q 'COS17_ELLIPTIC_SYSFS_FIX' techpack/audio/dsp/elliptic/elliptic_sysfs.c
+            grep -q 'COS17_ELLIPTIC_MIXER_FIX' techpack/audio/dsp/elliptic/elliptic_mixer_controls.c
+            grep -q 'COS17_APR_ELLIPTIC_FIX' techpack/audio/dsp/apr_elliptic.c
+            grep -q 'COS17_ELLIPTIC_US_IO_FIX' techpack/audio/dsp/elliptic/io_modules/userspace/elliptic_data_userspace_io.c
+            grep -q 'COS17_ELLIPTIC_US_CTRL_FIX' techpack/audio/dsp/elliptic/io_modules/userspace/elliptic_data_userspace_ctrl.c
+          fi
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
             grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config

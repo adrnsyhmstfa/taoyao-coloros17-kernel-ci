@@ -3002,6 +3002,1191 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(goodix_fw_path):
         patch_file(goodix_fw_path, "goodix_brl_fwupdate.c sysfs bounds, race & leak fix", _goodix_fwupdate)
 
+    # 16. techpack/audio/dsp/elliptic/* & apr_elliptic.c:
+    #     fix userspace pointer deref under PAN, spinlock kfifo_from_user, FIFO/sysfs overflow,
+    #     OOB memcpy, APR length bounds/NULL checks, and cdev init/wakeup ordering
+    def _elliptic_core(txt: str) -> str:
+        marker = "/* COS17_ELLIPTIC_CORE_FIX */"
+        if marker in txt:
+            return txt
+        pop_old = (
+            "\tif (size > ELLIPTIC_MSG_BUF_SIZE)\n"
+            '\t\tEL_PRINT_E("pop size %zu too large", size);\n\n'
+            "\tfifo_result = kfifo_out(&elliptic_data->fifo_isr,"
+        )
+        pop_new = (
+            f"\tif (size > ELLIPTIC_MSG_BUF_SIZE) {{ {marker}\n"
+            '\t\tEL_PRINT_E("pop size %zu too large", size);\n'
+            "\t\treturn;\n"
+            "\t}\n\n"
+            "\tfifo_result = kfifo_out(&elliptic_data->fifo_isr,"
+        )
+        assert pop_old in txt, "Anchor elliptic_data_isr_fifo_pop not found in elliptic.c"
+        txt = txt.replace(pop_old, pop_new, 1)
+
+        clean_old = (
+            "int elliptic_data_cleanup(struct elliptic_data *elliptic_data)\n"
+            "{\n"
+            "\tspin_unlock(&elliptic_data->fifo_isr_spinlock);\n"
+            "\tkfifo_free(&elliptic_data->fifo_isr);\n"
+            "\treturn 0;\n"
+            "}"
+        )
+        clean_new = (
+            "int elliptic_data_cleanup(struct elliptic_data *elliptic_data)\n"
+            "{\n"
+            "\tkfifo_free(&elliptic_data->fifo_isr);\n"
+            "\treturn 0;\n"
+            "}"
+        )
+        assert clean_old in txt, "Anchor elliptic_data_cleanup not found in elliptic.c"
+        txt = txt.replace(clean_old, clean_new, 1)
+
+        push_old = (
+            "int elliptic_data_push(int deviceid,\n"
+            "\tconst char *buffer,\n"
+            "\tsize_t buffer_size,\n"
+            "\telliptic_data_push_t data_source)\n"
+            "{\n"
+            "\tsize_t available_space;\n"
+            "\tsize_t space_required;\n"
+            "\tsize_t zeros_to_pad;\n"
+            "\tunsigned int copied_from_user;\n"
+            "\tint copy_from_user_result;\n"
+            "\tint err;\n"
+            "\tint i;\n"
+            "\tint i_max;\n\n"
+            "\tunsigned long flags;\n"
+            "\tstruct elliptic_device *device;\n"
+            "\tstruct elliptic_data *elliptic_data;\n"
+            "\tunsigned int fifo_result;\n"
+            "\tstatic uint8_t zero_pad_buffer[ELLIPTIC_MSG_BUF_SIZE];\n\n"
+            "\terr = 0;\n"
+            "\tfifo_result = 0;\n"
+            "\tcopied_from_user = 0;\n"
+            "\tcopy_from_user_result = 0;\n"
+            "\tif (buffer_size > ELLIPTIC_MSG_BUF_SIZE)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tzeros_to_pad = ELLIPTIC_MSG_BUF_SIZE - buffer_size;\n\n"
+            "\ti = 0;\n"
+            "\ti_max = ELLIPTIC_NUM_DEVICES;\n\n"
+            "\tif (deviceid != ELLIPTIC_ALL_DEVICES) {\n"
+            "\t\t/* Copy to specific device */\n"
+            "\t\ti = deviceid;\n"
+            "\t\ti_max = i + 1;\n"
+            "\t}\n\n"
+            "\tfor (; i < i_max; ++i) {\n"
+            "\t\tdevice = &elliptic_devices[i];\n"
+            "\t\telliptic_data = &device->el_data;\n\n"
+            "\t\tif ((!device->opened))\n"
+            "\t\t\tcontinue;\n\n"
+            "\t\tavailable_space = kfifo_avail(&elliptic_data->fifo_isr);\n"
+            "\t\tspace_required = ELLIPTIC_MSG_BUF_SIZE;\n\n"
+            "\t\tspin_lock_irqsave(&elliptic_data->fifo_isr_spinlock, flags);\n\n"
+            "\t\tif (available_space < space_required) {\n\n"
+            "\t\t\t++elliptic_data->isr_fifo_discard;\n"
+            "\t\t\telliptic_data_isr_fifo_pop(elliptic_data,\n"
+            "\t\t\t\tELLIPTIC_MSG_BUF_SIZE);\n"
+            "\t\t}\n\n"
+            "\t\tif (data_source == ELLIPTIC_DATA_PUSH_FROM_KERNEL) {\n"
+            "\t\t\tfifo_result = kfifo_in(&elliptic_data->fifo_isr,\n"
+            "\t\t\t\tbuffer, buffer_size);\n\n"
+            "\t\t\tif (fifo_result == 0) {\n"
+            "\t\t\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t\t\t&elliptic_data->fifo_isr_spinlock,\n"
+            "\t\t\t\t\tflags);\n"
+            "\t\t\t\tcontinue;\n"
+            "\t\t\t}\n"
+            "\t\t} else if (data_source == ELLIPTIC_DATA_PUSH_FROM_USERSPACE) {\n"
+            "\t\t\tcopy_from_user_result = kfifo_from_user(\n"
+            "\t\t\t\t&elliptic_data->fifo_isr, buffer,\n"
+            "\t\t\t\tbuffer_size, &copied_from_user);\n\n"
+            "\t\t\tif (-EFAULT == copy_from_user_result) {\n"
+            "\t\t\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t\t\t&elliptic_data->fifo_isr_spinlock,\n"
+            "\t\t\t\t\tflags);\n"
+            "\t\t\t\tcontinue;\n"
+            "\t\t\t}\n"
+            "\t\t}\n\n\n"
+            "\t\tif (zeros_to_pad > 0) {\n"
+            "\t\t\tfifo_result = kfifo_in(\n"
+            "\t\t\t\t&elliptic_data->fifo_isr, zero_pad_buffer,\n"
+            "\t\t\t\tzeros_to_pad);\n\n"
+            "\t\t\tif (fifo_result == 0) {\n"
+            "\t\t\t\telliptic_data_isr_fifo_pop(elliptic_data,\n"
+            "\t\t\t\t\tbuffer_size);\n\n"
+            "\t\t\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t\t\t&elliptic_data->fifo_isr_spinlock,\n"
+            "\t\t\t\t\tflags);\n\n"
+            "\t\t\t\t++elliptic_data->isr_fifo_discard;\n"
+            "\t\t\t\tcontinue;\n"
+            "\t\t\t}\n"
+            "\t\t}\n\n\n"
+            "\t\t++elliptic_data->isr_write_total;\n"
+            "\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t&elliptic_data->fifo_isr_spinlock, flags);\n"
+            "\t\twake_up_interruptible(&elliptic_data->fifo_isr_not_empty);\n"
+            "\t\t__pm_wakeup_event(wake_source, elliptic_data->wakeup_timeout);\n"
+            "\t}\n\n"
+            "\treturn err;\n"
+            "}"
+        )
+        push_new = (
+            "int elliptic_data_push(int deviceid,\n"
+            "\tconst char *buffer,\n"
+            "\tsize_t buffer_size,\n"
+            "\telliptic_data_push_t data_source)\n"
+            "{\n"
+            "\tsize_t available_space;\n"
+            "\tsize_t space_required;\n"
+            "\tsize_t zeros_to_pad;\n"
+            "\tint err;\n"
+            "\tint i;\n"
+            "\tint i_max;\n\n"
+            "\tunsigned long flags;\n"
+            "\tstruct elliptic_device *device;\n"
+            "\tstruct elliptic_data *elliptic_data;\n"
+            "\tunsigned int fifo_result;\n"
+            "\tu8 *user_kbuf = NULL;\n"
+            "\tconst char *src_buf = buffer;\n"
+            "\tstatic uint8_t zero_pad_buffer[ELLIPTIC_MSG_BUF_SIZE];\n\n"
+            "\terr = 0;\n"
+            "\tfifo_result = 0;\n"
+            "\tif (!elliptic_devices)\n"
+            "\t\treturn -ENODEV;\n"
+            "\tif (buffer_size > ELLIPTIC_MSG_BUF_SIZE)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (!buffer && buffer_size > 0)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tzeros_to_pad = ELLIPTIC_MSG_BUF_SIZE - buffer_size;\n\n"
+            "\ti = 0;\n"
+            "\ti_max = ELLIPTIC_NUM_DEVICES;\n\n"
+            "\tif (deviceid != ELLIPTIC_ALL_DEVICES) {\n"
+            "\t\tif (deviceid < 0 || deviceid >= ELLIPTIC_NUM_DEVICES)\n"
+            "\t\t\treturn -EINVAL;\n"
+            "\t\t/* Copy to specific device */\n"
+            "\t\ti = deviceid;\n"
+            "\t\ti_max = i + 1;\n"
+            "\t}\n\n"
+            "\tif (data_source == ELLIPTIC_DATA_PUSH_FROM_USERSPACE && buffer_size > 0) {\n"
+            "\t\tuser_kbuf = kmalloc(buffer_size, GFP_KERNEL);\n"
+            "\t\tif (!user_kbuf)\n"
+            "\t\t\treturn -ENOMEM;\n"
+            "\t\tif (copy_from_user(user_kbuf,\n"
+            "\t\t\t\t(const void __user *)buffer, buffer_size)) {\n"
+            "\t\t\tkfree(user_kbuf);\n"
+            "\t\t\treturn -EFAULT;\n"
+            "\t\t}\n"
+            "\t\tsrc_buf = (const char *)user_kbuf;\n"
+            "\t}\n\n"
+            "\tfor (; i < i_max; ++i) {\n"
+            "\t\tdevice = &elliptic_devices[i];\n"
+            "\t\telliptic_data = &device->el_data;\n\n"
+            "\t\tif ((!device->opened))\n"
+            "\t\t\tcontinue;\n\n"
+            "\t\tspace_required = ELLIPTIC_MSG_BUF_SIZE;\n"
+            "\t\tspin_lock_irqsave(&elliptic_data->fifo_isr_spinlock, flags);\n"
+            "\t\tavailable_space = kfifo_avail(&elliptic_data->fifo_isr);\n\n"
+            "\t\tif (available_space < space_required) {\n\n"
+            "\t\t\t++elliptic_data->isr_fifo_discard;\n"
+            "\t\t\telliptic_data_isr_fifo_pop(elliptic_data,\n"
+            "\t\t\t\tELLIPTIC_MSG_BUF_SIZE);\n"
+            "\t\t}\n\n"
+            "\t\tif (buffer_size > 0) {\n"
+            "\t\t\tfifo_result = kfifo_in(&elliptic_data->fifo_isr,\n"
+            "\t\t\t\tsrc_buf, buffer_size);\n\n"
+            "\t\t\tif (fifo_result != buffer_size) {\n"
+            "\t\t\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t\t\t&elliptic_data->fifo_isr_spinlock,\n"
+            "\t\t\t\t\tflags);\n"
+            "\t\t\t\tcontinue;\n"
+            "\t\t\t}\n"
+            "\t\t}\n\n"
+            "\t\tif (zeros_to_pad > 0) {\n"
+            "\t\t\tfifo_result = kfifo_in(\n"
+            "\t\t\t\t&elliptic_data->fifo_isr, zero_pad_buffer,\n"
+            "\t\t\t\tzeros_to_pad);\n\n"
+            "\t\t\tif (fifo_result != zeros_to_pad) {\n"
+            "\t\t\t\tif (buffer_size > 0)\n"
+            "\t\t\t\t\telliptic_data_isr_fifo_pop(elliptic_data,\n"
+            "\t\t\t\t\t\tbuffer_size);\n\n"
+            "\t\t\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t\t\t&elliptic_data->fifo_isr_spinlock,\n"
+            "\t\t\t\t\tflags);\n\n"
+            "\t\t\t\t++elliptic_data->isr_fifo_discard;\n"
+            "\t\t\t\tcontinue;\n"
+            "\t\t\t}\n"
+            "\t\t}\n\n"
+            "\t\t++elliptic_data->isr_write_total;\n"
+            "\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t&elliptic_data->fifo_isr_spinlock, flags);\n"
+            "\t\twake_up_interruptible(&elliptic_data->fifo_isr_not_empty);\n"
+            "\t\t__pm_wakeup_event(wake_source, elliptic_data->wakeup_timeout);\n"
+            "\t}\n\n"
+            "\tkfree(user_kbuf);\n"
+            "\treturn err;\n"
+            "}"
+        )
+        assert push_old in txt, "Anchor elliptic_data_push not found in elliptic.c"
+        txt = txt.replace(push_old, push_new, 1)
+
+        rw_old = (
+            "static ssize_t device_read(struct file *fp, char __user *buff,\n"
+            "\tsize_t length, loff_t *ppos)\n"
+            "{\n"
+            "\tssize_t bytes_read = 0;\n"
+            "\tstruct elliptic_device *elliptic_device;\n"
+            "\tstruct elliptic_data *elliptic_data;\n\n"
+            "\telliptic_device = (struct elliptic_device *)fp->private_data;\n"
+            "\telliptic_data = (struct elliptic_data *)&elliptic_device->el_data;\n\n"
+            "\tbytes_read = elliptic_data_pop(elliptic_data, buff, length);\n\n"
+            "\treturn bytes_read;\n"
+            "}\n\n"
+            "/**\n"
+            "*\n"
+            "* @return number of bytes actually written\n"
+            "*/\n"
+            "static ssize_t device_write(struct file *fp, const char *buff,\n"
+            "\tsize_t length, loff_t *ppos)\n"
+            "{\n"
+            "\tssize_t ret_val;\n\n"
+            "\tret_val = 0;\n"
+            "\tif ((buff != NULL) && (length != 0))\n"
+            "\t\tret_val = elliptic_data_io_write(ELLIPTIC_ULTRASOUND_SET_PARAMS,\n"
+            "\t\t\tbuff, length);\n\n"
+            "\treturn ret_val >= 0 ? (ssize_t)length : 0;\n"
+            "}\n\n\n"
+            "static long device_ioctl(struct file *fp, unsigned int number,\n"
+            "\tunsigned long param)\n"
+            "{\n"
+            "\tstruct elliptic_device *device;\n"
+            "\tstruct elliptic_data *elliptic_data;\n"
+            "\tint err;\n"
+            "\tunsigned int mirror_tag, mirror_payload_size;\n"
+            "\tunsigned char *data_ptr;\n\n"
+            "\tdevice = (struct elliptic_device *)(fp->private_data);\n"
+            "\telliptic_data = &device->el_data;\n\n"
+            "\tswitch (number) {\n"
+            "\tcase IOCTL_ELLIPTIC_DATA_IO_CANCEL:\n"
+            '\t\tEL_PRINT_D("IOCTL_ELLIPTIC_CANCEL_READ %ld",\n'
+            "\t\t\tparam);\n"
+            "\t\telliptic_data_cancel(elliptic_data);\n"
+            "\t\tbreak;\n\n"
+            "\tcase IOCTL_ELLIPTIC_DATA_IO_MIRROR:\n"
+            "\t\tdata_ptr = (unsigned char *)param;\n"
+            "\t\tmirror_tag = *(unsigned int *)data_ptr;\n"
+            "\t\tmirror_payload_size = *((unsigned int *)data_ptr + 1);\n\n"
+            "\t\tif ((mirror_tag == MIRROR_TAG) &&\n"
+            "\t\t\t(mirror_payload_size != 0) &&\n"
+            "\t\t\t(mirror_payload_size <=\n"
+            "\t\t\t(ELLIPTIC_SET_PARAMS_SIZE * 4))) {\n\n"
+            "\t\t\terr = elliptic_data_io_write(\n"
+            "\t\t\t\tELLIPTIC_ULTRASOUND_SET_PARAMS,\n"
+            "\t\t\t\t(data_ptr + 8), mirror_payload_size);\n\n"
+            "\t\t\tif (err != 0) {\n"
+            '\t\t\t\tEL_PRINT_E("elliptic_data_io_write failed");\n'
+            "\t\t\t\treturn err;\n"
+            "\t\t\t}\n\n"
+            "\t\t} else {\n"
+            '\t\t\tEL_PRINT_E("TAG or Length is not valid");\n'
+            "\t\t}\n\n"
+            "\t\tbreak;\n\n"
+            "\tdefault:\n"
+            '\t\tEL_PRINT_W("UNKNOWN IOCTL number=%d", number);\n'
+            "\t\tbreak;\n"
+            "\t}\n\n"
+            "\treturn 0;\n"
+            "}"
+        )
+        rw_new = (
+            "static ssize_t device_read(struct file *fp, char __user *buff,\n"
+            "\tsize_t length, loff_t *ppos)\n"
+            "{\n"
+            "\tssize_t bytes_read = 0;\n"
+            "\tstruct elliptic_device *elliptic_device;\n"
+            "\tstruct elliptic_data *elliptic_data;\n\n"
+            "\telliptic_device = (struct elliptic_device *)fp->private_data;\n"
+            "\tif (!elliptic_device)\n"
+            "\t\treturn -ENODEV;\n"
+            "\telliptic_data = (struct elliptic_data *)&elliptic_device->el_data;\n\n"
+            "\tbytes_read = elliptic_data_pop(elliptic_data, buff, length);\n\n"
+            "\treturn bytes_read;\n"
+            "}\n\n"
+            "/**\n"
+            "*\n"
+            "* @return number of bytes actually written\n"
+            "*/\n"
+            "static ssize_t device_write(struct file *fp, const char __user *buff,\n"
+            "\tsize_t length, loff_t *ppos)\n"
+            "{\n"
+            "\tssize_t ret_val = 0;\n"
+            "\tchar *kbuf;\n\n"
+            "\tif (!buff || !length)\n"
+            "\t\treturn 0;\n"
+            "\tif (length > 4096)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tkbuf = memdup_user(buff, length);\n"
+            "\tif (IS_ERR(kbuf))\n"
+            "\t\treturn PTR_ERR(kbuf);\n\n"
+            "\tret_val = elliptic_data_io_write(ELLIPTIC_ULTRASOUND_SET_PARAMS,\n"
+            "\t\tkbuf, length);\n"
+            "\tkfree(kbuf);\n\n"
+            "\treturn ret_val >= 0 ? (ssize_t)length : ret_val;\n"
+            "}\n\n\n"
+            "static long device_ioctl(struct file *fp, unsigned int number,\n"
+            "\tunsigned long param)\n"
+            "{\n"
+            "\tstruct elliptic_device *device;\n"
+            "\tstruct elliptic_data *elliptic_data;\n"
+            "\tint err;\n"
+            "\tunsigned int mirror_tag, mirror_payload_size;\n"
+            "\tu32 mirror_hdr[2];\n"
+            "\tu8 *kbuf;\n\n"
+            "\tdevice = (struct elliptic_device *)(fp->private_data);\n"
+            "\tif (!device)\n"
+            "\t\treturn -ENODEV;\n"
+            "\telliptic_data = &device->el_data;\n\n"
+            "\tswitch (number) {\n"
+            "\tcase IOCTL_ELLIPTIC_DATA_IO_CANCEL:\n"
+            '\t\tEL_PRINT_D("IOCTL_ELLIPTIC_CANCEL_READ %ld",\n'
+            "\t\t\tparam);\n"
+            "\t\telliptic_data_cancel(elliptic_data);\n"
+            "\t\tbreak;\n\n"
+            "\tcase IOCTL_ELLIPTIC_DATA_IO_MIRROR:\n"
+            "\t\tif (!param || copy_from_user(mirror_hdr,\n"
+            "\t\t\t\t(const void __user *)param,\n"
+            "\t\t\t\tsizeof(mirror_hdr)))\n"
+            "\t\t\treturn -EFAULT;\n"
+            "\t\tmirror_tag = mirror_hdr[0];\n"
+            "\t\tmirror_payload_size = mirror_hdr[1];\n\n"
+            "\t\tif ((mirror_tag == MIRROR_TAG) &&\n"
+            "\t\t\t(mirror_payload_size != 0) &&\n"
+            "\t\t\t(mirror_payload_size <=\n"
+            "\t\t\t(ELLIPTIC_SET_PARAMS_SIZE * 4))) {\n"
+            "\t\t\tkbuf = memdup_user(\n"
+            "\t\t\t\t(const u8 __user *)param + sizeof(mirror_hdr),\n"
+            "\t\t\t\tmirror_payload_size);\n"
+            "\t\t\tif (IS_ERR(kbuf))\n"
+            "\t\t\t\treturn PTR_ERR(kbuf);\n\n"
+            "\t\t\terr = elliptic_data_io_write(\n"
+            "\t\t\t\tELLIPTIC_ULTRASOUND_SET_PARAMS,\n"
+            "\t\t\t\tkbuf, mirror_payload_size);\n"
+            "\t\t\tkfree(kbuf);\n\n"
+            "\t\t\tif (err != 0) {\n"
+            '\t\t\t\tEL_PRINT_E("elliptic_data_io_write failed");\n'
+            "\t\t\t\treturn err;\n"
+            "\t\t\t}\n\n"
+            "\t\t} else {\n"
+            '\t\t\tEL_PRINT_E("TAG or Length is not valid");\n'
+            "\t\t\treturn -EINVAL;\n"
+            "\t\t}\n\n"
+            "\t\tbreak;\n\n"
+            "\tdefault:\n"
+            '\t\tEL_PRINT_W("UNKNOWN IOCTL number=%d", number);\n'
+            "\t\tbreak;\n"
+            "\t}\n\n"
+            "\treturn 0;\n"
+            "}"
+        )
+        assert rw_old in txt, "Anchor device_read/write/ioctl not found in elliptic.c"
+        txt = txt.replace(rw_old, rw_new, 1)
+
+        close_old = (
+            "\tdevice = filp->private_data;\n"
+            "\telliptic_data = &device->el_data;\n"
+            "\tminor = iminor(inode);\n"
+            "\tif (device == NULL) {\n"
+            '\t\tEL_PRINT_E("device not found");\n'
+            "\t\treturn -ENODEV;\n"
+            "\t}"
+        )
+        close_new = (
+            "\tdevice = filp->private_data;\n"
+            "\tif (device == NULL) {\n"
+            '\t\tEL_PRINT_E("device not found");\n'
+            "\t\treturn -ENODEV;\n"
+            "\t}\n"
+            "\telliptic_data = &device->el_data;\n"
+            "\tminor = iminor(inode);"
+        )
+        assert close_old in txt, "Anchor device_close not found in elliptic.c"
+        return txt.replace(close_old, close_new, 1)
+
+    el_core_path = os.path.join(kroot, "techpack/audio/dsp/elliptic/elliptic.c")
+    if os.path.exists(el_core_path):
+        patch_file(el_core_path, "elliptic.c PAN/copy_from_user, spinlock & FIFO fixes", _elliptic_core)
+
+    def _elliptic_sysfs(txt: str) -> str:
+        marker = "/* COS17_ELLIPTIC_SYSFS_FIX */"
+        if marker in txt:
+            return txt
+        old = txt[txt.index("static ssize_t calibration_show_core(") : txt.index("\n\nelliptic_attr(calibration);")]
+        new = (
+            f"static ssize_t calibration_show_core(struct kobject *dev, {marker}\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tssize_t result;\n"
+            "\tsize_t length = 0;\n"
+            "\tint i;\n"
+            "\tuint8_t *caldata;\n\n"
+            "\tstruct elliptic_shared_data_block *calibration_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_CALIBRATION_DATA);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (kobject_create_and_add_failed)\n"
+            '\t\tEL_PRINT_E("kobject_create_and_add_failed");\n\n'
+            "\tif (sysfs_create_group_failed)\n"
+            '\t\tEL_PRINT_E("sysfs_create_group_failed");\n\n'
+            "\tif (calibration_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("calibration_obj is NULL");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (calibration_obj->size > PAGE_SIZE) {\n"
+            '\t\tEL_PRINT_E("calibration_obj->size > PAGE_SIZE");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tcaldata = (uint8_t *)calibration_obj->buffer;\n"
+            "\tlength = 0;\n"
+            "\tif (pretty) {\n"
+            "\t\tif (calibration_obj->size >= 2 &&\n"
+            "\t\t\tcaldata[0] == 0xDE && caldata[1] == 0xAD) {\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"Calibration Data: not loaded");\n'
+            "\t\t} else {\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"Calibration Data: ");\n'
+            "\t\t\tfor (i = 0; i < (int)calibration_obj->size; ++i)\n"
+            "\t\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"0x%02x ", caldata[i]);\n'
+            "\t\t}\n"
+            "\t} else {\n"
+            "\t\tfor (i = 0; i < (int)calibration_obj->size; ++i)\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t"0x%02x ", caldata[i]);\n'
+            "\t}\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "\\n\\n");\n'
+            "\tresult = (ssize_t)length;\n"
+            "\treturn result;\n"
+            "}\n\n"
+            "static ssize_t calibration_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn calibration_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n"
+            "static ssize_t calibration_v2_show_core(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tssize_t result;\n"
+            "\tsize_t length = 0;\n"
+            "\tsize_t max_disp;\n"
+            "\tint i;\n"
+            "\tuint8_t *caldata;\n\n"
+            "\tstruct elliptic_shared_data_block *calibration_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_CALIBRATION_V2_DATA);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (kobject_create_and_add_failed)\n"
+            '\t\tEL_PRINT_E("kobject_create_and_add_failed");\n\n'
+            "\tif (sysfs_create_group_failed)\n"
+            '\t\tEL_PRINT_E("sysfs_create_group_failed");\n\n'
+            "\tif (calibration_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("calibration_obj is NULL");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (calibration_obj->size > PAGE_SIZE) {\n"
+            '\t\tEL_PRINT_E("calibration_obj->size > PAGE_SIZE");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tcaldata = (uint8_t *)calibration_obj->buffer;\n"
+            "\tlength = 0;\n"
+            "\tif (pretty) {\n"
+            "\t\tif (calibration_obj->size >= 2 &&\n"
+            "\t\t\tcaldata[0] == 0xDE && caldata[1] == 0xAD) {\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"Calibration Ext Data: not loaded");\n'
+            "\t\t} else {\n"
+            "\t\t\tint j = (ELLIPTIC_CALIBRATION_V2_DATA_SIZE>>2) - 1;\n\n"
+            "\t\t\tmax_disp = min_t(size_t, calibration_obj->size,\n"
+            "\t\t\t\t\tELLIPTIC_CALIBRATION_MAX_DISPLAY_COUNT);\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"Calibration Ext Data: ");\n'
+            "\t\t\tfor (i = 0; i < (int)max_disp; ++i)\n"
+            "\t\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"0x%02x ", caldata[i]);\n'
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"\\nTruncated at %d",\n'
+            "\t\t\t\t\t\t\t\t(int)max_disp);\n"
+            "\t\t\tif (j >= 7 && (size_t)j < calibration_obj->size)\n"
+            "\t\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t"\\nmisc: %u %u %u %u %u %u %u %u\\n",\n'
+            "\t\t\t\t\t\tcaldata[j-7], caldata[j-6], caldata[j-5],\n"
+            "\t\t\t\t\t\tcaldata[j-4], caldata[j-3], caldata[j-2],\n"
+            "\t\t\t\t\t\tcaldata[j-1], caldata[j]);\n"
+            "\t\t}\n"
+            "\t} else {\n"
+            "\t\tfor (i = 0; i < (int)calibration_obj->size; ++i)\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t"0x%02x ", caldata[i]);\n'
+            "\t}\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "\\n\\n");\n'
+            "\tresult = (ssize_t)length;\n"
+            "\treturn result;\n"
+            "}\n\n"
+            "static ssize_t calibration_v2_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn calibration_v2_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n"
+            "static ssize_t diagnostics_show_core(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tssize_t result;\n"
+            "\tsize_t length = 0;\n"
+            "\tsize_t max_sec;\n"
+            "\tuint32_t *data32;\n"
+            "\tint i;\n\n"
+            "\tstruct elliptic_shared_data_block *diagnostics_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_DIAGNOSTICS_DATA);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (kobject_create_and_add_failed)\n"
+            '\t\tEL_PRINT_E("kobject_create_and_add_failed");\n\n'
+            "\tif (sysfs_create_group_failed)\n"
+            '\t\tEL_PRINT_E("sysfs_create_group_failed");\n\n'
+            "\tif (diagnostics_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("diagnostics_obj is NULL");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (diagnostics_obj->size > PAGE_SIZE) {\n"
+            '\t\tEL_PRINT_E("diagnostics_obj->size > PAGE_SIZE");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tlength = 0;\n"
+            "\tdata32 = (uint32_t *)diagnostics_obj->buffer;\n\n"
+            "\tif (pretty) {\n"
+            "\t\tmax_sec = min_t(size_t, diagnostics_obj->size >> 4,\n"
+            "\t\t\t\tELLIPTIC_DIAGNOSTICS_DATA_SECTION_COUNT);\n"
+            "\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t"Diagnostics:\\n  counters:\\n");\n'
+            "\t\tfor (i = 0; i < (int)max_sec; i++)\n"
+            '\t\t\tlength += scnprintf(buf + length, buf_size - length, "   %u %u %u %u\\n",\n'
+            "\t\t\t\tdata32[4*i], data32[4*i+1], data32[4*i+2], data32[4*i+3]);\n"
+            "\t} else {\n"
+            "\t\tfor (i = 0; i < (int)(diagnostics_obj->size >> 4); ++i)\n"
+            '\t\t\tlength += scnprintf(buf + length, buf_size - length, "   %u %u %u %u\\n",\n'
+            "\t\t\t\tdata32[4*i], data32[4*i+1], data32[4*i+2], data32[4*i+3]);\n"
+            "\t}\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "\\n\\n");\n'
+            "\tresult = (ssize_t)length;\n"
+            "\treturn result;\n"
+            "}\n\n"
+            "static ssize_t diagnostics_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn diagnostics_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n"
+            "static ssize_t ml_show_core(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tssize_t result;\n"
+            "\tsize_t length = 0;\n"
+            "\tsize_t max_ml;\n"
+            "\tint i;\n"
+            "\tuint32_t *mldata;\n\n"
+            "\tstruct elliptic_shared_data_block *ml_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_ML_DATA);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (kobject_create_and_add_failed)\n"
+            '\t\tEL_PRINT_E("kobject_create_and_add_failed");\n\n'
+            "\tif (sysfs_create_group_failed)\n"
+            '\t\tEL_PRINT_E("sysfs_create_group_failed");\n\n'
+            "\tif (ml_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("ml_obj is NULL");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (ml_obj->size > PAGE_SIZE) {\n"
+            '\t\tEL_PRINT_E("ml_obj->size > PAGE_SIZE");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tmldata = (uint32_t *)ml_obj->buffer;\n"
+            "\tlength = 0;\n"
+            "\tif (pretty) {\n"
+            "\t\tif (ml_obj->size >= 8 &&\n"
+            "\t\t\tmldata[0] == 0x0 && mldata[1] == 0x0) {\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"ML Data: not loaded");\n'
+            "\t\t} else {\n"
+            "\t\t\tmax_ml = min_t(size_t, ml_obj->size >> 2,\n"
+            "\t\t\t\t\tELLIPTIC_ML_DISPLAY_COUNT);\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"ML Data: ");\n'
+            "\t\t\tfor (i = 0; i < (int)max_ml; ++i)\n"
+            "\t\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"0x%08x ", mldata[i]);\n'
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"\\nTruncated at %d",\n'
+            "\t\t\t\t\t\t\t\t(int)max_ml);\n"
+            "\t\t}\n"
+            "\t} else {\n"
+            "\t\tint values = ml_obj->size >> 2;\n\n"
+            "\t\tfor (i = 0; i < values; ++i)\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"0x%08x ", mldata[i]);\n'
+            "\t}\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "\\n\\n");\n'
+            "\tresult = (ssize_t)length;\n"
+            "\treturn result;\n"
+            "}\n\n"
+            "static ssize_t ml_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn ml_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n\n"
+            "static ssize_t version_show_core(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tssize_t result;\n"
+            "\tstruct elliptic_engine_version_info *version_info;\n"
+            "\tint length;\n\n"
+            "\tstruct elliptic_shared_data_block *version_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_VERSION_INFO);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (kobject_create_and_add_failed)\n"
+            '\t\tEL_PRINT_E("kobject_create_and_add_failed");\n\n'
+            "\tif (sysfs_create_group_failed)\n"
+            '\t\tEL_PRINT_E("sysfs_create_group_failed");\n\n'
+            "\tif (version_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("version_obj is NULL");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (version_obj->size > PAGE_SIZE ||\n"
+            "\t    version_obj->size < sizeof(*version_info)) {\n"
+            '\t\tEL_PRINT_E("version_obj->size invalid");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tversion_info = (struct elliptic_engine_version_info *)\n"
+            "\t\tversion_obj->buffer;\n\n"
+            "\tif (pretty) {\n"
+            "\t\tif (version_info->major == 0xDE &&\n"
+            "\t\t\tversion_info->minor == 0xAD) {\n"
+            '\t\t\tlength = scnprintf(buf, buf_size, "Version: unknown\\n");\n'
+            "\t\t} else {\n"
+            '\t\t\tlength = scnprintf(buf, buf_size, "Version: %d.%d.%d.%d\\n",\n'
+            "\t\t\t\tversion_info->major, version_info->minor,\n"
+            "\t\t\t\tversion_info->build, version_info->revision);\n"
+            "\t\t}\n"
+            "\t} else {\n"
+            '\t\tlength = scnprintf(buf, buf_size, "%d.%d.%d.%d\\n",\n'
+            "\t\t\tversion_info->major, version_info->minor,\n"
+            "\t\t\tversion_info->build, version_info->revision);\n"
+            "\t}\n"
+            "\tresult = (ssize_t)length;\n"
+            "\treturn result;\n"
+            "}\n\n"
+            "static ssize_t version_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn version_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n\n"
+            "static ssize_t branch_show_core(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tint length = 0;\n"
+            "\tint slen;\n\n"
+            "\tstruct elliptic_shared_data_block *branch_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_BRANCH_INFO);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (branch_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("branch_obj not found");\n'
+            "\t\treturn 0;\n"
+            "\t}\n\n"
+            "\tif (branch_obj->size > PAGE_SIZE) {\n"
+            '\t\tEL_PRINT_E("branch_obj->size > PAGE_SIZE");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n"
+            "\tslen = (int)strnlen((const char *)(branch_obj->buffer),\n"
+            "\t\t\t    branch_obj->size);\n"
+            "\tif (pretty) {\n"
+            '\t\tlength = scnprintf(buf, buf_size, "Branch: %.*s\\n",\n'
+            "\t\t\tslen, (const char *)(branch_obj->buffer));\n"
+            "\t} else {\n"
+            '\t\tlength = scnprintf(buf, buf_size, "%.*s\\n",\n'
+            "\t\t\tslen, (const char *)(branch_obj->buffer));\n"
+            "\t}\n\n"
+            "\treturn (ssize_t)length;\n"
+            "}\n\n"
+            "static ssize_t branch_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn branch_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n"
+            "static ssize_t tag_show_core(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tint length = 0;\n"
+            "\tint slen;\n\n"
+            "\tstruct elliptic_shared_data_block *tag_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_TAG_INFO);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (tag_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("tag_obj not found");\n'
+            "\t\treturn 0;\n"
+            "\t}\n\n"
+            "\tif (tag_obj->size > PAGE_SIZE) {\n"
+            '\t\tEL_PRINT_E("tag_obj->size > PAGE_SIZE");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n"
+            "\tslen = (int)strnlen((const char *)(tag_obj->buffer),\n"
+            "\t\t\t    tag_obj->size);\n"
+            "\tif (pretty) {\n"
+            '\t\tlength = scnprintf(buf, buf_size, "Tag: %.*s\\n",\n'
+            "\t\t\tslen, (const char *)(tag_obj->buffer));\n"
+            "\t} else {\n"
+            '\t\tlength = scnprintf(buf, buf_size, "%.*s\\n",\n'
+            "\t\t\tslen, (const char *)(tag_obj->buffer));\n"
+            "\t}\n\n"
+            "\treturn (ssize_t)length;\n"
+            "}\n\n"
+            "static ssize_t tag_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn tag_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n"
+            "static ssize_t cache_show(char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tstruct elliptic_system_configuration_parameters_cache *cache =\n"
+            "\t\t\t\t&elliptic_system_configuration_cache;\n\n"
+            "\tsize_t length = 0;\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            '\tlength = scnprintf(buf, buf_size, "Cache:\\n");\n'
+            '\tlength += scnprintf(buf + length, buf_size - length, "    mi:%d\\n",\n'
+            "\t\t\t\t\t\tcache->microphone_index);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "    om:%d\\n",\n'
+            "\t\t\t\t\t\tcache->operation_mode);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "   omf:%d\\n",\n'
+            "\t\t\t\t\t\tcache->operation_mode_flags);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "    cs:%d\\n",\n'
+            "\t\t\t\t\t\tcache->calibration_state);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "    cp:%d\\n",\n'
+            "\t\t\t\t\t\tcache->calibration_profile);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "    ug:%d\\n",\n'
+            "\t\t\t\t\t\tcache->ultrasound_gain);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "    ll:%d\\n",\n'
+            "\t\t\t\t\t\tcache->log_level);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "    es:%d\\n",\n'
+            "\t\t\t\t\t\tcache->engine_suspend);\n\n"
+            "\treturn (ssize_t)length;\n"
+            "}\n\n"
+            "static ssize_t opmode_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\tstruct elliptic_system_configuration_parameters_cache *cache =\n"
+            "\t\t\t\t&elliptic_system_configuration_cache;\n\n"
+            '\treturn scnprintf(buf, PAGE_SIZE, "%d\\n", cache->operation_mode);\n'
+            "}\n\n"
+            "static ssize_t opmode_flags_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\tstruct elliptic_system_configuration_parameters_cache *cache =\n"
+            "\t\t\t\t&elliptic_system_configuration_cache;\n\n"
+            '\treturn scnprintf(buf, PAGE_SIZE, "%d\\n",\n'
+            "\t\t\t\t\tcache->operation_mode_flags);\n"
+            "}\n\n"
+            "static ssize_t driver_version_show(char *buf, size_t buf_size)\n"
+            "{\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            '\treturn (ssize_t)scnprintf(buf, buf_size, "Driver version: %s-%s (%s)\\n",\n'
+            "\t\t\t\tbuild_name, build_number, build_source_version);\n"
+            "}\n\n"
+            "static ssize_t state_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\tsize_t length = 0;\n"
+            "\tssize_t ret;\n\n"
+            "\tret = driver_version_show(buf + length, PAGE_SIZE - length);\n"
+            "\tif (ret > 0)\n"
+            "\t\tlength += (size_t)ret;\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = version_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = branch_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = tag_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = calibration_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = calibration_v2_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = diagnostics_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = ml_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = cache_show(buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\treturn (ssize_t)length;\n"
+            "}"
+        )
+        assert old in txt, "Anchor calibration_show_core..state_show not found in elliptic_sysfs.c"
+        return txt.replace(old, new, 1)
+
+    el_sysfs_path = os.path.join(kroot, "techpack/audio/dsp/elliptic/elliptic_sysfs.c")
+    if os.path.exists(el_sysfs_path):
+        patch_file(el_sysfs_path, "elliptic_sysfs.c scnprintf/size/bounds fixes", _elliptic_sysfs)
+
+    def _elliptic_mixer(txt: str) -> str:
+        marker = "/* COS17_ELLIPTIC_MIXER_FIX */"
+        if marker in txt:
+            return txt
+        get_old = (
+            "\tmemcpy(caldata, (uint8_t *)&elliptic_engine_calibration_data_cache,\n"
+            "\t\tmax_size);\n"
+            "\treturn copied;\n"
+            "}\n\n"
+            "int get_elliptic_calibration_v2_data(uint8_t *caldata, uint32_t max_size)\n"
+            "{\n"
+            "\tuint32_t copied;\n\n"
+            "\tcopied = ELLIPTIC_CALIBRATION_V2_DATA_SIZE;\n"
+            "\tif (max_size < ELLIPTIC_CALIBRATION_V2_DATA_SIZE) {\n"
+            "\t\tcopied = max_size;\n"
+            '\t\tEL_PRINT_D("size mismatch : %u vs %u",\n'
+            "\t\t\t(uint32_t)ELLIPTIC_CALIBRATION_V2_DATA_SIZE, max_size);\n"
+            "\t}\n\n"
+            "\tmemcpy(caldata, (uint8_t *)&elliptic_engine_calibration_v2_data_cache,\n"
+            "\t\tmax_size);\n"
+            "\treturn copied;\n"
+            "}\n\n"
+            "int get_elliptic_diagnostics_data(uint8_t *diagdata, uint32_t max_size)\n"
+            "{\n"
+            "\tuint32_t copied;\n\n"
+            "\tcopied = ELLIPTIC_DIAGNOSTICS_DATA_SIZE;\n"
+            "\tif (max_size < ELLIPTIC_DIAGNOSTICS_DATA_SIZE) {\n"
+            "\t\tcopied = max_size;\n"
+            '\t\tEL_PRINT_D("size mismatch : %u vs %u",\n'
+            "\t\t\t(uint32_t)ELLIPTIC_DIAGNOSTICS_DATA_SIZE, max_size);\n"
+            "\t}\n\n"
+            "\tmemcpy(diagdata, (uint8_t *)&elliptic_engine_diagnostics_data_cache,\n"
+            "\t\tmax_size);"
+        )
+        get_new = (
+            f"\tmemcpy(caldata, (uint8_t *)&elliptic_engine_calibration_data_cache, {marker}\n"
+            "\t\tcopied);\n"
+            "\treturn copied;\n"
+            "}\n\n"
+            "int get_elliptic_calibration_v2_data(uint8_t *caldata, uint32_t max_size)\n"
+            "{\n"
+            "\tuint32_t copied;\n\n"
+            "\tcopied = ELLIPTIC_CALIBRATION_V2_DATA_SIZE;\n"
+            "\tif (max_size < ELLIPTIC_CALIBRATION_V2_DATA_SIZE) {\n"
+            "\t\tcopied = max_size;\n"
+            '\t\tEL_PRINT_D("size mismatch : %u vs %u",\n'
+            "\t\t\t(uint32_t)ELLIPTIC_CALIBRATION_V2_DATA_SIZE, max_size);\n"
+            "\t}\n\n"
+            "\tmemcpy(caldata, (uint8_t *)&elliptic_engine_calibration_v2_data_cache,\n"
+            "\t\tcopied);\n"
+            "\treturn copied;\n"
+            "}\n\n"
+            "int get_elliptic_diagnostics_data(uint8_t *diagdata, uint32_t max_size)\n"
+            "{\n"
+            "\tuint32_t copied;\n\n"
+            "\tcopied = ELLIPTIC_DIAGNOSTICS_DATA_SIZE;\n"
+            "\tif (max_size < ELLIPTIC_DIAGNOSTICS_DATA_SIZE) {\n"
+            "\t\tcopied = max_size;\n"
+            '\t\tEL_PRINT_D("size mismatch : %u vs %u",\n'
+            "\t\t\t(uint32_t)ELLIPTIC_DIAGNOSTICS_DATA_SIZE, max_size);\n"
+            "\t}\n\n"
+            "\tmemcpy(diagdata, (uint8_t *)&elliptic_engine_diagnostics_data_cache,\n"
+            "\t\tcopied);"
+        )
+        assert get_old in txt, "Anchor get_elliptic_*_data not found in elliptic_mixer_controls.c"
+        txt = txt.replace(get_old, get_new, 1)
+
+        rx_old = (
+            '\tEL_PRINT_E("ultrasound_rx_port: enable=%d ret=%d",\n'
+            "\t\tultrasound_tx_port_cache, ret);\n\n"
+            "\treturn 0;\n"
+            "}"
+        )
+        rx_new = (
+            '\tEL_PRINT_E("ultrasound_rx_port: enable=%d ret=%d",\n'
+            "\t\tultrasound_rx_port_cache, ret);\n\n"
+            "\treturn ret;\n"
+            "}"
+        )
+        assert rx_old in txt, "Anchor elliptic_ultrasound_rx_port_set not found in elliptic_mixer_controls.c"
+        return txt.replace(rx_old, rx_new, 1)
+
+    el_mix_path = os.path.join(kroot, "techpack/audio/dsp/elliptic/elliptic_mixer_controls.c")
+    if os.path.exists(el_mix_path):
+        patch_file(el_mix_path, "elliptic_mixer_controls.c OOB memcpy & rx_port ret fix", _elliptic_mixer)
+
+    def _apr_elliptic(txt: str) -> str:
+        marker = "/* COS17_APR_ELLIPTIC_FIX */"
+        if marker in txt:
+            return txt
+        afe_old = (
+            "\tu8 *packed_param_data = NULL;\n"
+            "\tint packed_data_size = sizeof(union param_hdrs) + length;\n"
+            "\tint ret = 0;\n\n"
+            '\tpr_debug("[ELUS]: inside %s\\n", __func__);'
+        )
+        afe_new = (
+            "\tu8 *packed_param_data = NULL;\n"
+            "\tint packed_data_size = 0;\n"
+            "\tint ret = 0;\n\n"
+            '\tpr_debug("[ELUS]: inside %s\\n", __func__);\n\n'
+            f"\tif (!prot_config || !length || length > (64 * 1024)) {{ {marker}\n"
+            "\t\treturn -EINVAL;\n"
+            "\t}\n"
+            "\tpacked_data_size = sizeof(union param_hdrs) + length;"
+        )
+        assert afe_old in txt, "Anchor afe_set_parameter not found in apr_elliptic.c"
+        txt = txt.replace(afe_old, afe_new, 1)
+
+        msg_old = (
+            "\t\tdata_block =\n"
+            "\t\telliptic_get_shared_obj(\n"
+            "\t\t\tELLIPTIC_OBJ_ID_VERSION_INFO);\n"
+            "\t\tcopy_size = min_t(size_t, data_block->size,"
+        )
+        msg_new = (
+            "\t\tdata_block =\n"
+            "\t\telliptic_get_shared_obj(\n"
+            "\t\t\tELLIPTIC_OBJ_ID_VERSION_INFO);\n"
+            "\t\tif (!data_block || !data_block->buffer)\n"
+            "\t\t\treturn -EINVAL;\n"
+            "\t\tcopy_size = min_t(size_t, data_block->size,"
+        )
+        assert msg_old in txt, "Anchor process_version_msg not found in apr_elliptic.c"
+        txt = txt.replace(msg_old, msg_new, 1)
+
+        br_old = (
+            "\t\tdata_block =\n"
+            "\t\telliptic_get_shared_obj(\n"
+            "\t\t\tELLIPTIC_OBJ_ID_BRANCH_INFO);\n"
+            "\t\tcopy_size = min_t(size_t, data_block->size,\n"
+            "\t\t\t(size_t)ELLIPTIC_BRANCH_INFO_MAX_SIZE);"
+        )
+        br_new = (
+            "\t\tdata_block =\n"
+            "\t\telliptic_get_shared_obj(\n"
+            "\t\t\tELLIPTIC_OBJ_ID_BRANCH_INFO);\n"
+            "\t\tif (!data_block || !data_block->buffer)\n"
+            "\t\t\treturn -EINVAL;\n"
+            "\t\tcopy_size = min_t(size_t, data_block->size,\n"
+            "\t\t\tmin_t(size_t, payload_size,\n"
+            "\t\t\t      (size_t)ELLIPTIC_BRANCH_INFO_MAX_SIZE));"
+        )
+        assert br_old in txt, "Anchor process_branch_msg not found in apr_elliptic.c"
+        txt = txt.replace(br_old, br_new, 1)
+
+        tag_old = (
+            "\t\tdata_block =\n"
+            "\t\telliptic_get_shared_obj(\n"
+            "\t\t\tELLIPTIC_OBJ_ID_TAG_INFO);\n"
+            "\t\tcopy_size = min_t(size_t, data_block->size,"
+        )
+        tag_new = (
+            "\t\tdata_block =\n"
+            "\t\telliptic_get_shared_obj(\n"
+            "\t\t\tELLIPTIC_OBJ_ID_TAG_INFO);\n"
+            "\t\tif (!data_block || !data_block->buffer)\n"
+            "\t\t\treturn -EINVAL;\n"
+            "\t\tcopy_size = min_t(size_t, data_block->size,"
+        )
+        assert tag_old in txt, "Anchor process_tag_msg not found in apr_elliptic.c"
+        txt = txt.replace(tag_old, tag_new, 1)
+
+        for obj_id in (
+            "ELLIPTIC_OBJ_ID_CALIBRATION_DATA",
+            "ELLIPTIC_OBJ_ID_CALIBRATION_V2_DATA",
+            "ELLIPTIC_OBJ_ID_ML_DATA",
+            "ELLIPTIC_OBJ_ID_DIAGNOSTICS_DATA",
+        ):
+            o_old = (
+                "\t\tdata_block = elliptic_get_shared_obj(\n"
+                f"\t\t\t{obj_id});\n"
+                "\t\tcopy_size = min_t(size_t, data_block->size,"
+            )
+            o_new = (
+                "\t\tdata_block = elliptic_get_shared_obj(\n"
+                f"\t\t\t{obj_id});\n"
+                "\t\tif (!data_block || !data_block->buffer)\n"
+                "\t\t\treturn -EINVAL;\n"
+                "\t\tcopy_size = min_t(size_t, data_block->size,"
+            )
+            assert o_old in txt, f"Anchor {obj_id} not found in apr_elliptic.c"
+            txt = txt.replace(o_old, o_new, 1)
+        return txt
+
+    el_apr_path = os.path.join(kroot, "techpack/audio/dsp/apr_elliptic.c")
+    if os.path.exists(el_apr_path):
+        patch_file(el_apr_path, "apr_elliptic.c bounds & NULL data_block fixes", _apr_elliptic)
+
+    def _elliptic_us_io(txt: str) -> str:
+        marker = "/* COS17_ELLIPTIC_US_IO_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\telliptic_userspace_major = MAJOR(device_number);\n\n"
+            "\tdevice_number = MKDEV(elliptic_userspace_major, 0);\n"
+            "\tdevice = device_create(\n"
+            "\t\telliptic_class, NULL, device_number,\n"
+            "\t\tNULL, USERSPACE_IO_DEVICE_NAME);\n\n"
+            "\tif (IS_ERR(device)) {\n"
+            "\t\tunregister_chrdev(\n"
+            "\t\t\telliptic_userspace_major, USERSPACE_IO_DEVICE_NAME);\n"
+            '\t\tpr_err("Failed to create the device\\n");\n'
+            "\t\treturn PTR_ERR(device);\n"
+            "\t}\n\n"
+            "\tcdev_init(&io_device.cdev, &elliptic_userspace_fops);\n"
+            "\tio_device.cdev.owner = THIS_MODULE;\n"
+            "\terr = cdev_add(&io_device.cdev, device_number, 1);\n"
+            "\tif (err) {\n"
+            '\t\tEL_PRINT_W("error %d while trying to add %s%d",\n'
+            "\t\t\terr, ELLIPTIC_DEVICENAME, 0);\n"
+            "\t\treturn err;\n"
+            "\t}\n\n"
+            "\tsema_init(&io_device.sem, 1);\n"
+            "\treturn 0;"
+        )
+        new = (
+            f"\tsema_init(&io_device.sem, 1); {marker}\n"
+            "\telliptic_userspace_major = MAJOR(device_number);\n\n"
+            "\tdevice_number = MKDEV(elliptic_userspace_major, 0);\n"
+            "\tcdev_init(&io_device.cdev, &elliptic_userspace_fops);\n"
+            "\tio_device.cdev.owner = THIS_MODULE;\n"
+            "\terr = cdev_add(&io_device.cdev, device_number, 1);\n"
+            "\tif (err) {\n"
+            "\t\tunregister_chrdev_region(device_number, 1);\n"
+            '\t\tEL_PRINT_W("error %d while trying to add %s%d",\n'
+            "\t\t\terr, ELLIPTIC_DEVICENAME, 0);\n"
+            "\t\treturn err;\n"
+            "\t}\n\n"
+            "\tdevice = device_create(\n"
+            "\t\telliptic_class, NULL, device_number,\n"
+            "\t\tNULL, USERSPACE_IO_DEVICE_NAME);\n\n"
+            "\tif (IS_ERR(device)) {\n"
+            "\t\tcdev_del(&io_device.cdev);\n"
+            "\t\tunregister_chrdev_region(device_number, 1);\n"
+            '\t\tpr_err("Failed to create the device\\n");\n'
+            "\t\treturn PTR_ERR(device);\n"
+            "\t}\n\n"
+            "\treturn 0;"
+        )
+        assert old in txt, "Anchor elliptic_userspace_io_driver_init not found"
+        return txt.replace(old, new, 1)
+
+    el_usio_path = os.path.join(kroot, "techpack/audio/dsp/elliptic/io_modules/userspace/elliptic_data_userspace_io.c")
+    if os.path.exists(el_usio_path):
+        patch_file(el_usio_path, "elliptic_data_userspace_io.c init order fix", _elliptic_us_io)
+
+    def _elliptic_us_ctrl(txt: str) -> str:
+        marker = "/* COS17_ELLIPTIC_US_CTRL_FIX */"
+        if marker in txt:
+            return txt
+        init_old = (
+            "\telliptic_userspace_ctrl_major = MAJOR(device_number);\n\n"
+            "\tdevice_number = MKDEV(elliptic_userspace_ctrl_major, 0);\n"
+            "\tdevice = device_create(\n"
+            "\t\telliptic_class, NULL, device_number,\n"
+            "\t\tNULL, USERSPACE_CTRL_IO_DEVICE_NAME);\n\n"
+            "\tif (IS_ERR(device)) {\n"
+            "\t\tunregister_chrdev(\n"
+            "\t\t\telliptic_userspace_ctrl_major,\n"
+            "\t\t\tUSERSPACE_CTRL_IO_DEVICE_NAME);\n"
+            '\t\tEL_PRINT_E("Failed to create the device\\n");\n'
+            "\t\treturn PTR_ERR(device);\n"
+            "\t}\n\n"
+            "\tcdev_init(&ctrl_device.cdev, &elliptic_userspace_ctrl_fops);\n"
+            "\tctrl_device.cdev.owner = THIS_MODULE;\n"
+            "\terr = cdev_add(&ctrl_device.cdev, device_number, 1);\n"
+            "\tif (err) {\n"
+            '\t\tEL_PRINT_W("error %d while trying to add %s%d",\n'
+            "\t\t\terr, ELLIPTIC_DEVICENAME, 0);\n"
+            "\t\treturn err;\n"
+            "\t}\n\n"
+            "\tsema_init(&ctrl_device.sem, 1);\n"
+            "\tmutex_init(&ctrl_device.data_lock);\n"
+            "\tinit_waitqueue_head(&ctrl_device.data_available);\n"
+            "\treturn 0;"
+        )
+        init_new = (
+            f"\tsema_init(&ctrl_device.sem, 1); {marker}\n"
+            "\tmutex_init(&ctrl_device.data_lock);\n"
+            "\tinit_waitqueue_head(&ctrl_device.data_available);\n"
+            "\telliptic_userspace_ctrl_major = MAJOR(device_number);\n\n"
+            "\tdevice_number = MKDEV(elliptic_userspace_ctrl_major, 0);\n"
+            "\tcdev_init(&ctrl_device.cdev, &elliptic_userspace_ctrl_fops);\n"
+            "\tctrl_device.cdev.owner = THIS_MODULE;\n"
+            "\terr = cdev_add(&ctrl_device.cdev, device_number, 1);\n"
+            "\tif (err) {\n"
+            "\t\tunregister_chrdev_region(device_number, 1);\n"
+            '\t\tEL_PRINT_W("error %d while trying to add %s%d",\n'
+            "\t\t\terr, ELLIPTIC_DEVICENAME, 0);\n"
+            "\t\treturn err;\n"
+            "\t}\n\n"
+            "\tdevice = device_create(\n"
+            "\t\telliptic_class, NULL, device_number,\n"
+            "\t\tNULL, USERSPACE_CTRL_IO_DEVICE_NAME);\n\n"
+            "\tif (IS_ERR(device)) {\n"
+            "\t\tcdev_del(&ctrl_device.cdev);\n"
+            "\t\tunregister_chrdev_region(device_number, 1);\n"
+            '\t\tEL_PRINT_E("Failed to create the device\\n");\n'
+            "\t\treturn PTR_ERR(device);\n"
+            "\t}\n\n"
+            "\treturn 0;"
+        )
+        assert init_old in txt, "Anchor elliptic_userspace_ctrl_driver_init not found"
+        txt = txt.replace(init_old, init_new, 1)
+
+        wake_old = (
+            "\tmemcpy(pong_buffer, data, data_size);\n"
+            "\twake_up_interruptible(&ctrl_device.data_available);\n"
+            "\tatomic_set(&ctrl_device.data_state, 1);\n"
+            "\tmutex_unlock(&ctrl_device.data_lock);"
+        )
+        wake_new = (
+            "\tmemcpy(pong_buffer, data, data_size);\n"
+            "\tatomic_set(&ctrl_device.data_state, 1);\n"
+            "\tmutex_unlock(&ctrl_device.data_lock);\n"
+            "\twake_up_interruptible(&ctrl_device.data_available);"
+        )
+        assert wake_old in txt, "Anchor elliptic_userspace_ctrl_write wakeup not found"
+        return txt.replace(wake_old, wake_new, 1)
+
+    el_usctrl_path = os.path.join(kroot, "techpack/audio/dsp/elliptic/io_modules/userspace/elliptic_data_userspace_ctrl.c")
+    if os.path.exists(el_usctrl_path):
+        patch_file(el_usctrl_path, "elliptic_data_userspace_ctrl.c init & wakeup race fix", _elliptic_us_ctrl)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
