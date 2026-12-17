@@ -306,6 +306,7 @@ jobs:
             grep -q 'COS17_MIDISP_LOG_FIX' techpack/display/msm/mi_disp/mi_disp_log.c
             grep -q 'COS17_MIDISP_LOG_READ_FIX' techpack/display/msm/mi_disp/mi_disp_log.c
             grep -q 'COS17_MIDISP_FILE_FIX' techpack/display/msm/mi_disp/mi_disp_file.c
+            grep -q 'COS17_MIDISP_DSI_CMD_FIX' techpack/display/msm/mi_disp/mi_disp_file.c
             grep -q 'COS17_MIDSI_PANEL_NULL_FIX' techpack/display/msm/mi_disp/mi_dsi_panel.c
           fi
           if [ -f techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c ]; then

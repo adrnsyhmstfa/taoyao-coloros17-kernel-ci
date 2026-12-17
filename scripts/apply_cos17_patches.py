@@ -4269,6 +4269,118 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(aw8624_path):
         patch_file(aw8624_path, "aw8624.c seq/loop bounds check fix", _aw8624_seq)
 
+    # 18. techpack/display/msm/mi_disp/mi_disp_file.c:
+    #     bound DSI command tx_len/rx_len, prevent recv_buf_len u32 overflow, and fix recv_len sign check
+    def _midisp_dsi_cmd(txt: str) -> str:
+        marker = "/* COS17_MIDISP_DSI_CMD_FIX */"
+        if marker in txt:
+            return txt
+        wr_old = (
+            "\t\t\tctl.tx_state = req->tx_state;\n"
+            "\t\t\tif (!req->tx_len) {\n"
+            '\t\t\t\tDISP_ERROR("invalid params\\n");\n'
+            "\t\t\t\tret = -EINVAL;\n"
+            "\t\t\t\tgoto exit;\n"
+            "\t\t\t}\n\n"
+            "\t\t\tctl.tx_len = req->tx_len;"
+        )
+        wr_new = (
+            "\t\t\tctl.tx_state = req->tx_state;\n"
+            f"\t\t\tif (!req->tx_len || req->tx_len > (64 * 1024)) {{ {marker}\n"
+            '\t\t\t\tDISP_ERROR("invalid params\\n");\n'
+            "\t\t\t\tret = -EINVAL;\n"
+            "\t\t\t\tgoto exit;\n"
+            "\t\t\t}\n\n"
+            "\t\t\tctl.tx_len = req->tx_len;"
+        )
+        assert wr_old in txt, "Anchor write_dsi_cmd bounds not found in mi_disp_file.c"
+        txt = txt.replace(wr_old, wr_new, 1)
+
+        rd_old = (
+            "\tu32 recv_buf_len;\n"
+            "\tu32 recv_len;\n"
+            "\tint ret = 0;\n"
+            "\tint i = 0;\n\n"
+            "\tret = mutex_lock_interruptible(&client->client_lock);\n"
+            "\tif (ret)\n"
+            "\t\treturn ret;\n\n"
+            "\tmemset(&ctl, 0, sizeof(struct dsi_cmd_rw_ctl));\n\n"
+            "\tif (is_support_disp_id(disp_id)) {\n"
+            "\t\tdd_ptr = &df->d_display[disp_id];\n"
+            "\t\tif (dd_ptr->intf_type == MI_INTF_DSI) {\n"
+            "\t\t\tctl.tx_state = req->tx_state;\n"
+            "\t\t\tif (!req->tx_len || !req->rx_len) {\n"
+            '\t\t\t\tDISP_ERROR("invalid params\\n");\n'
+            "\t\t\t\tret = -EINVAL;\n"
+            "\t\t\t\tgoto exit;\n"
+            "\t\t\t}\n\n"
+            "\t\t\tctl.tx_len = req->tx_len;\n"
+            "\t\t\tctl.tx_ptr = kzalloc(ctl.tx_len, GFP_KERNEL);\n"
+            "\t\t\tif (!ctl.tx_ptr) {\n"
+            "\t\t\t\tret = -ENOMEM;\n"
+            "\t\t\t\tgoto exit;\n"
+            "\t\t\t}\n"
+            "\t\t\tif (copy_from_user(ctl.tx_ptr, (void __user *)req->tx_ptr, ctl.tx_len) != 0) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto err_free_tx;\n"
+            "\t\t\t}\n\n"
+            "\t\t\tctl.rx_len = req->rx_len;\n"
+            "\t\t\trecv_buf_len = ((ctl.rx_len + 3) >> 2) << 2;\n"
+            "\t\t\tctl.rx_ptr = kzalloc(recv_buf_len, GFP_KERNEL);\n"
+            "\t\t\tif (!ctl.rx_ptr) {\n"
+            "\t\t\t\tret = -ENOMEM;\n"
+            "\t\t\t\tgoto err_free_tx;\n"
+            "\t\t\t}\n\n"
+            "\t\t\trecv_len = mi_dsi_display_read_dsi_cmd(dd_ptr->display, &ctl);\n"
+            "\t\t\tif (recv_len <= 0 || recv_len != ctl.rx_len) {\n"
+            '\t\t\t\tDISP_ERROR("read dsi cmd transfer failed rc = %d\\n", ret);'
+        )
+        rd_new = (
+            "\tu32 recv_buf_len;\n"
+            "\tint recv_len;\n"
+            "\tint ret = 0;\n"
+            "\tint i = 0;\n\n"
+            "\tret = mutex_lock_interruptible(&client->client_lock);\n"
+            "\tif (ret)\n"
+            "\t\treturn ret;\n\n"
+            "\tmemset(&ctl, 0, sizeof(struct dsi_cmd_rw_ctl));\n\n"
+            "\tif (is_support_disp_id(disp_id)) {\n"
+            "\t\tdd_ptr = &df->d_display[disp_id];\n"
+            "\t\tif (dd_ptr->intf_type == MI_INTF_DSI) {\n"
+            "\t\t\tctl.tx_state = req->tx_state;\n"
+            "\t\t\tif (!req->tx_len || !req->rx_len ||\n"
+            "\t\t\t    req->tx_len > (64 * 1024) || req->rx_len > (64 * 1024)) {\n"
+            '\t\t\t\tDISP_ERROR("invalid params\\n");\n'
+            "\t\t\t\tret = -EINVAL;\n"
+            "\t\t\t\tgoto exit;\n"
+            "\t\t\t}\n\n"
+            "\t\t\tctl.tx_len = req->tx_len;\n"
+            "\t\t\tctl.tx_ptr = kzalloc(ctl.tx_len, GFP_KERNEL);\n"
+            "\t\t\tif (!ctl.tx_ptr) {\n"
+            "\t\t\t\tret = -ENOMEM;\n"
+            "\t\t\t\tgoto exit;\n"
+            "\t\t\t}\n"
+            "\t\t\tif (copy_from_user(ctl.tx_ptr, (void __user *)req->tx_ptr, ctl.tx_len) != 0) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto err_free_tx;\n"
+            "\t\t\t}\n\n"
+            "\t\t\tctl.rx_len = req->rx_len;\n"
+            "\t\t\trecv_buf_len = ((ctl.rx_len + 3) >> 2) << 2;\n"
+            "\t\t\tctl.rx_ptr = kzalloc(recv_buf_len, GFP_KERNEL);\n"
+            "\t\t\tif (!ctl.rx_ptr) {\n"
+            "\t\t\t\tret = -ENOMEM;\n"
+            "\t\t\t\tgoto err_free_tx;\n"
+            "\t\t\t}\n\n"
+            "\t\t\trecv_len = mi_dsi_display_read_dsi_cmd(dd_ptr->display, &ctl);\n"
+            "\t\t\tif (recv_len <= 0 || recv_len != (int)ctl.rx_len) {\n"
+            '\t\t\t\tDISP_ERROR("read dsi cmd transfer failed rc = %d\\n", recv_len);'
+        )
+        assert rd_old in txt, "Anchor read_dsi_cmd bounds not found in mi_disp_file.c"
+        return txt.replace(rd_old, rd_new, 1)
+
+    if os.path.exists(midisp_file_path):
+        patch_file(midisp_file_path, "mi_disp_file.c DSI cmd tx/rx bounds & overflow fix", _midisp_dsi_cmd)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
