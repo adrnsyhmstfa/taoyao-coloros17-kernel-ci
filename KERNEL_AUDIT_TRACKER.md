@@ -38,15 +38,15 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 0 / 127 (0.0%)
-- **Audited Compiled `.c` Files:** 0 / 3,860 (0.0%)
+- **Audited Folders:** 1 / 127 (0.8%)
+- **Audited Compiled `.c` Files:** 1 / 3,860 (0.0%)
 - **New Bugs Fixed (Post-`199352c`):** 0
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
 | Folder | Compiled `.c` | Pre-`199352c` Patched | Status | Bugs Fixed (New) | Commit | Notes |
 |---|---:|---:|---|---:|---|---|
-| `techpack/stub` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `techpack/stub` | 1 | 0 | `[x]` Clean | 0 | `pending` | Full manual read of `stub.c` (empty stub only) |
 | `techpack/datarmnet` | 13 | 1 | `[ ]` Pending | 0 | — | — |
 | `techpack/video` | 19 | 1 | `[ ]` Pending | 0 | — | — |
 | `techpack/dataipa` | 49 | 1 | `[ ]` Pending | 0 | — | — |
@@ -193,4 +193,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 
 ## Detailed Per-Folder Audit Log
 
-_(Appended chronologically as each folder completes audit, idempotency test, Clang `.o` compile verification, and git commit.)_
+### 1. `techpack/stub` (1 `.c` file — Clean)
+- **Scope:** `techpack/stub/stub.c` (1/1 compiled).
+- **Method:** Direct full-file read + v2 scanner (`0` candidates).
+- **Findings:** Empty placeholder function `_techpack_stub(void)` only; `0` bugs.
+- **Verification:** Unmodified (`stub.c` intact in CI baseline).
+
