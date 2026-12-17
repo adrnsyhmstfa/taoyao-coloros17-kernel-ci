@@ -1,0 +1,196 @@
+# Kernel Bug Audit & Fix Tracker (`taoyao` / ColorOS 17)
+
+## Baseline & Scope
+
+| Item | Value |
+|---|---|
+| **Source Kernel Tree (Read-Only)** | `adrnsyhmstfa/kernel_xiaomi_taoyao` (`lineage-24.0-arunika` @ `d531f3157`, 5.4.305) |
+| **CI / Patch Repository** | `adrnsyhmstfa/taoyao-coloros17-kernel-ci` (`main`) |
+| **Audit Starting Commit** | `199352c` (post-`f504817`, green CI run `#50044825045`) |
+| **Compiled Kernel Scope (`taoyao_defconfig`)** | **3,860** compiled `.c` files across **127** active folders (minus `b78bc02` disabled configs) |
+| **Baseline Verification (`4a13e1d..199352c`)** | ✅ **PASSED** — 2× `apply_cos17_patches.py` idempotent (`0` second-pass diffs); **107/107** active modified `.o` targets compiled with Clang (`RC=0`, `0` warnings/errors). Note: `ol_tx_hl.c` and `ol_txrx.c` patched earlier are not compiled in `taoyao` (`wifi3.0` path active). |
+| **Audit Modular Package** | `scripts/audit_patches/` (invoked at end of `patch_driver_safety_fixes()` in `scripts/apply_cos17_patches.py`) |
+
+## Bug Classes Audited (15 Classes)
+
+1. `IS_ERR` vs `NULL` mismatch (`devm_ioremap_resource`, `devm_clk_get`, `of_icc_get`, `devm_regmap_init*`, `iio_channel_get`, `regulator_get`, `kthread_*`, `dma_buf_get`, `gpiod_get`, `phy_get`, `reset_control_get`, `qcom_smem_get`, `iommu_domain_alloc`, `class_create`, `device_create`, `debugfs_*` vs `kzalloc`/`kmalloc`/`vzalloc`/`ioremap`/`devm_ioremap`)
+2. `pm_runtime_get_sync()` refcount leaks on error paths
+3. `list_for_each_entry()` OOB cursor dereference / NULL check after loop; unsafe `list_del`/`kfree` inside non-`_safe` loops
+4. `copy_from_user()` / `copy_to_user()` `< 0` checks, unchecked calls, uninitialized stack info leaks
+5. Unsigned variables (`u8`/`u16`/`u32`/`u64`/`size_t`/`unsigned`) tested `< 0`
+6. Signed `int` indices from ioctl/sysfs/userspace/IPC missing `< 0` lower-bound validation
+7. Unsafe `snprintf`/`vsnprintf` accumulation (`+= snprintf`), unbounded `sprintf`/`strcpy`/`strcat`, missing NUL termination, sysfs `PAGE_SIZE` overflow
+8. `mutex_lock` / `spin_lock` leaks on early `return`/`goto`, double-lock deadlocks, sleepable calls inside spinlock
+9. Missing NULL checks after allocators (`kzalloc`/`kmalloc`/`kcalloc`/`vzalloc`/`devm_kzalloc`/`kstrdup`/`kmemdup`/`alloc_skb`) & dereference-before-NULL checks
+10. Error paths returning stale `rc = 0` / `ret = 0`
+11. Use-after-free & double-free bugs
+12. Integer overflow / unsigned underflow in packet length or buffer size calculations
+13. Resource/refcount leaks (`of_parse_phandle`, `of_find_node_*`, `dma_buf_get`, `clk_prepare_enable`)
+14. `%px` KASLR pointer leaks & world-writable (`0666`/`0777`) sysfs/procfs/debugfs permissions
+15. Logic errors (`x != A || x != B` tautologies, `sizeof(ptr)` instead of `sizeof(*ptr)`, `!x & MASK` precedence, ignored fallible returns)
+
+## Pre-Tracker Historical Baseline (`99cb184..199352c`)
+
+Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/apply_cos17_patches.py` (including haptic bounds `99cb184`, `mi_disp` bounds/NUL `3c84223`/`d165b6d`, `goodix_fod` `d76364e`, `goodix_9916` `b4687f1`/`f0af219`/`dde8008`, `focaltech_3680`/`xiaomi_touch` `089e9d4`/`dde8008`, `qti_nfc` `4e13c4c`, `qti_battery_charger`/`mi_thermal` `0f1646b`, `tfa9874`/ASoC/Audio mutex & bounds `4a13e1d`/`042cafe`/`d11d41e`/`de8ac06`/`3bb1569`/`019f3b2`/`a069e8d`/`48bc88b`/`bd7db05`/`199352c`, Display mutex/`IS_ERR`/NULL `74dc4da`/`72b759a`/`286da6e`/`de8ac06`/`a069e8d`/`1a30ec4`, Camera `copy_from_user`/mutex/`cam_smmu`/clk/eeprom/icp `5662124`/`0bbb88c`/`7eab709`/`be3801d`/`c6d935f`/`09d0a35`/`4a2729a`, SoC/PCI/USB/CVP/Crypto/UFS/GPU/WLAN `8b6f8ec`/`955ecdd`/`7577b6c`/`468378c`/`e913fd4`/`2e87540`/`a1f8681`/`ad8001c`/`cd45b97`/`c4a39c3`/`6de5ae4`/`a069e8d`/`19e17a5`/`48bc88b`/`1a30ec4`/`0dcb1ca`/`199352c`). All audit work below audits **remaining and unpatched code post-`199352c`** without duplicating prior fixes.
+
+---
+
+## Master Folder Progress
+
+- **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
+- **Audited Folders:** 0 / 127 (0.0%)
+- **Audited Compiled `.c` Files:** 0 / 3,860 (0.0%)
+- **New Bugs Fixed (Post-`199352c`):** 0
+
+### Tier 1 — `techpack/*` (Wave 1)
+
+| Folder | Compiled `.c` | Pre-`199352c` Patched | Status | Bugs Fixed (New) | Commit | Notes |
+|---|---:|---:|---|---:|---|---|
+| `techpack/stub` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `techpack/datarmnet` | 13 | 1 | `[ ]` Pending | 0 | — | — |
+| `techpack/video` | 19 | 1 | `[ ]` Pending | 0 | — | — |
+| `techpack/dataipa` | 49 | 1 | `[ ]` Pending | 0 | — | — |
+| `techpack/audio` | 128 | 23 | `[ ]` Pending | 0 | — | — |
+| `techpack/display` | 137 | 23 | `[ ]` Pending | 0 | — | — |
+| `techpack/camera` | 140 | 15 | `[ ]` Pending | 0 | — | — |
+
+### Tier 2 — Qualcomm / Xiaomi / Android / Staging Drivers (Waves 2–3)
+
+| Folder | Compiled `.c` | Pre-`199352c` Patched | Status | Bugs Fixed (New) | Commit | Notes |
+|---|---:|---:|---|---:|---|---|
+| `drivers/nfc/qti` | 2 | 2 | `[ ]` Pending | 0 | — | — |
+| `drivers/slimbus` | 3 | 2 | `[ ]` Pending | 0 | — | — |
+| `drivers/android` | 4 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/crypto/msm` | 5 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/power/reset` | 3 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/power/supply` | 7 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/char` | 8 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/misc` | 6 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/interconnect/qcom` | 7 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/scsi/ufs` | 10 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/input/fingerprint` | 3 | 2 | `[ ]` Pending | 0 | — | — |
+| `drivers/input/misc` | 5 | 2 | `[ ]` Pending | 0 | — | — |
+| `drivers/input/touchscreen` | 23 | 12 | `[ ]` Pending | 0 | — | — |
+| `drivers/input/joystick` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/input/keyboard` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/input/serio` | 3 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/media/platform` | 21 | 3 | `[ ]` Pending | 0 | — | — |
+| `drivers/media/rc` | 5 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/media/cec` | 5 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/media/common` | 6 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/media/i2c` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/media/mc` | 5 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/media/usb` | 10 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/media/v4l2-core` | 16 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/pci/controller` | 14 | 2 | `[ ]` Pending | 0 | — | — |
+| `drivers/pci/endpoint` | 3 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/pci/pcie` | 6 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/usb/common` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/usb/core` | 20 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/usb/dwc3` | 11 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/usb/gadget` | 36 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/usb/host` | 13 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/usb/misc` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/usb/phy` | 6 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/usb/roles` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/usb/storage` | 9 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/usb/typec` | 7 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/thermal` | 37 | 4 | `[ ]` Pending | 0 | — | — |
+| `drivers/gpu/msm` | 51 | 3 | `[ ]` Pending | 0 | — | — |
+| `drivers/gpu/drm` | 80 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/gpu/trace` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/soc/qcom` | 84 | 15 | `[ ]` Pending | 0 | — | — |
+| `drivers/clk/qcom` | 35 | 2 | `[ ]` Pending | 0 | — | — |
+| `drivers/pinctrl/qcom` | 6 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/spmi` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/iommu` | 17 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/regulator` | 15 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/remoteproc` | 5 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/rpmsg` | 5 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/mailbox` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/devfreq` | 15 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/edac` | 10 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/hwspinlock` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/bluetooth` | 5 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/dma` | 4 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/dma-buf` | 7 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/i2c` | 8 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/spi` | 3 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/mmc` | 25 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/phy` | 9 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/platform` | 11 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/leds` | 8 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/extcon` | 3 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/firmware/arm_scmi` | 10 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/firmware/efi` | 21 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/firmware/psci` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/staging/android` | 15 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/staging/qca-wifi-host-cmn` | 257 | 6 | `[ ]` Pending | 0 | — | — |
+| `drivers/staging/qcacld-3.0` | 313 | 5 | `[ ]` Pending | 0 | — | — |
+
+### Tier 3 — Remaining `drivers/*` (Wave 4)
+
+| Folder | Compiled `.c` | Pre-`199352c` Patched | Status | Bugs Fixed (New) | Commit | Notes |
+|---|---:|---:|---|---:|---|---|
+| `drivers/amba` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/base` | 51 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/block` | 5 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/bus` | 7 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/clk` | 15 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/clocksource` | 6 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/cpufreq` | 9 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/cpuidle` | 7 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/dax` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/firmware` | 4 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/gnss` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/gpio` | 6 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/hid` | 41 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/hwmon` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/iio` | 7 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/input` | 8 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/interconnect` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/irqchip` | 13 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/md` | 24 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/mfd` | 5 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/net` | 63 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/nvmem` | 3 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/of` | 12 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/opp` | 3 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/pci` | 24 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/perf` | 3 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/pinctrl` | 7 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/pwm` | 3 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/ras` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/reset` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/rtc` | 12 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/scsi` | 17 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/tty` | 30 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/uio` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/video` | 8 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/virt` | 8 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/virtio` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/watchdog` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+
+### Tier 4 — Core Kernel (Wave 5)
+
+| Folder | Compiled `.c` | Pre-`199352c` Patched | Status | Bugs Fixed (New) | Commit | Notes |
+|---|---:|---:|---|---:|---|---|
+| `arch` | 72 | 0 | `[ ]` Pending | 0 | — | — |
+| `block` | 46 | 0 | `[ ]` Pending | 0 | — | — |
+| `certs` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+| `crypto` | 80 | 0 | `[ ]` Pending | 0 | — | — |
+| `fs` | 319 | 5 | `[ ]` Pending | 0 | — | — |
+| `init` | 8 | 1 | `[ ]` Pending | 0 | — | — |
+| `kernel` | 225 | 2 | `[ ]` Pending | 0 | — | — |
+| `lib` | 175 | 1 | `[ ]` Pending | 0 | — | — |
+| `mm` | 72 | 3 | `[ ]` Pending | 0 | — | — |
+| `net` | 502 | 1 | `[ ]` Pending | 0 | — | — |
+| `scripts` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `security` | 38 | 3 | `[ ]` Pending | 0 | — | — |
+| `sound` | 60 | 0 | `[ ]` Pending | 0 | — | — |
+
+---
+
+## Detailed Per-Folder Audit Log
+
+_(Appended chronologically as each folder completes audit, idempotency test, Clang `.o` compile verification, and git commit.)_
