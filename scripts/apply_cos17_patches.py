@@ -8210,6 +8210,150 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(mem_buf_path):
         patch_file(mem_buf_path, "mem-buf.c guard ERR_PTR(xfer_mem) deref on hh_msgq_send failure", _mem_buf_errptr)
 
+    def _cam_eeprom_clk(txt: str) -> str:
+        marker = "/* COS17_CAM_EEPROM_CLK_IS_ERR_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tfor (i = 0; i < soc_info->num_clk; i++) {\n"
+            "\t\tsoc_info->clk[i] = devm_clk_get(soc_info->dev,\n"
+            "\t\t\tsoc_info->clk_name[i]);\n"
+            "\t\tif (!soc_info->clk[i]) {\n"
+            '\t\t\tCAM_ERR(CAM_EEPROM, "get failed for %s",\n'
+            "\t\t\t\tsoc_info->clk_name[i]);\n"
+            "\t\t\trc = -ENOENT;\n"
+            "\t\t\treturn rc;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        new = (
+            "\tfor (i = 0; i < soc_info->num_clk; i++) {\n"
+            "\t\tsoc_info->clk[i] = devm_clk_get(soc_info->dev,\n"
+            "\t\t\tsoc_info->clk_name[i]);\n"
+            f"\t\tif (IS_ERR_OR_NULL(soc_info->clk[i])) {{ {marker}\n"
+            '\t\t\tCAM_ERR(CAM_EEPROM, "get failed for %s",\n'
+            "\t\t\t\tsoc_info->clk_name[i]);\n"
+            "\t\t\trc = soc_info->clk[i] ? PTR_ERR(soc_info->clk[i]) : -ENOENT;\n"
+            "\t\t\tsoc_info->clk[i] = NULL;\n"
+            "\t\t\treturn rc;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        assert txt.count(old) == 1, "Anchor devm_clk_get not unique in cam_eeprom_soc.c"
+        return txt.replace(old, new, 1)
+
+    cam_eeprom_soc_path = os.path.join(kroot, "techpack/camera/drivers/cam_sensor_module/cam_eeprom/cam_eeprom_soc.c")
+    if os.path.exists(cam_eeprom_soc_path):
+        patch_file(cam_eeprom_soc_path, "cam_eeprom_soc.c fix devm_clk_get IS_ERR vs NULL check", _cam_eeprom_clk)
+
+    def _cam_ois_clk(txt: str) -> str:
+        marker = "/* COS17_CAM_OIS_CLK_IS_ERR_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tfor (i = 0; i < soc_info->num_clk; i++) {\n"
+            "\t\tsoc_info->clk[i] = devm_clk_get(soc_info->dev,\n"
+            "\t\t\tsoc_info->clk_name[i]);\n"
+            "\t\tif (!soc_info->clk[i]) {\n"
+            '\t\t\tCAM_ERR(CAM_SENSOR, "get failed for %s",\n'
+            "\t\t\t\tsoc_info->clk_name[i]);\n"
+            "\t\t\trc = -ENOENT;\n"
+            "\t\t\treturn rc;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        new = (
+            "\tfor (i = 0; i < soc_info->num_clk; i++) {\n"
+            "\t\tsoc_info->clk[i] = devm_clk_get(soc_info->dev,\n"
+            "\t\t\tsoc_info->clk_name[i]);\n"
+            f"\t\tif (IS_ERR_OR_NULL(soc_info->clk[i])) {{ {marker}\n"
+            '\t\t\tCAM_ERR(CAM_SENSOR, "get failed for %s",\n'
+            "\t\t\t\tsoc_info->clk_name[i]);\n"
+            "\t\t\trc = soc_info->clk[i] ? PTR_ERR(soc_info->clk[i]) : -ENOENT;\n"
+            "\t\t\tsoc_info->clk[i] = NULL;\n"
+            "\t\t\treturn rc;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        assert txt.count(old) == 1, "Anchor devm_clk_get not unique in cam_ois_soc.c"
+        return txt.replace(old, new, 1)
+
+    cam_ois_soc_path = os.path.join(kroot, "techpack/camera/drivers/cam_sensor_module/cam_ois/cam_ois_soc.c")
+    if os.path.exists(cam_ois_soc_path):
+        patch_file(cam_ois_soc_path, "cam_ois_soc.c fix devm_clk_get IS_ERR vs NULL check", _cam_ois_clk)
+
+    def _cam_sensor_clk(txt: str) -> str:
+        marker = "/* COS17_CAM_SENSOR_CLK_IS_ERR_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tfor (i = 0; i < soc_info->num_clk; i++) {\n"
+            "\t\tsoc_info->clk[i] = devm_clk_get(soc_info->dev,\n"
+            "\t\t\t\t\tsoc_info->clk_name[i]);\n"
+            "\t\tif (!soc_info->clk[i]) {\n"
+            '\t\t\tCAM_ERR(CAM_SENSOR, "get failed for %s",\n'
+            "\t\t\t\t soc_info->clk_name[i]);\n"
+            "\t\t\trc = -ENOENT;\n"
+            "\t\t\treturn rc;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        new = (
+            "\tfor (i = 0; i < soc_info->num_clk; i++) {\n"
+            "\t\tsoc_info->clk[i] = devm_clk_get(soc_info->dev,\n"
+            "\t\t\t\t\tsoc_info->clk_name[i]);\n"
+            f"\t\tif (IS_ERR_OR_NULL(soc_info->clk[i])) {{ {marker}\n"
+            '\t\t\tCAM_ERR(CAM_SENSOR, "get failed for %s",\n'
+            "\t\t\t\t soc_info->clk_name[i]);\n"
+            "\t\t\trc = soc_info->clk[i] ? PTR_ERR(soc_info->clk[i]) : -ENOENT;\n"
+            "\t\t\tsoc_info->clk[i] = NULL;\n"
+            "\t\t\treturn rc;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        assert txt.count(old) == 1, "Anchor devm_clk_get not unique in cam_sensor_soc.c"
+        return txt.replace(old, new, 1)
+
+    cam_sensor_soc_path = os.path.join(kroot, "techpack/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_soc.c")
+    if os.path.exists(cam_sensor_soc_path):
+        patch_file(cam_sensor_soc_path, "cam_sensor_soc.c fix devm_clk_get IS_ERR vs NULL check", _cam_sensor_clk)
+
+    def _cam_soc_util_clk(txt: str) -> str:
+        marker = "/* COS17_CAM_SOC_UTIL_CLK_IS_ERR_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tfor (i = 0; i < soc_info->num_clk; i++) {\n"
+            "\t\tsoc_info->clk[i] = clk_get(soc_info->dev,\n"
+            "\t\t\tsoc_info->clk_name[i]);\n"
+            "\t\tif (!soc_info->clk[i]) {\n"
+            '\t\t\tCAM_ERR(CAM_UTIL, "get failed for %s",\n'
+            "\t\t\t\tsoc_info->clk_name[i]);\n"
+            "\t\t\trc = -ENOENT;\n"
+            "\t\t\tgoto put_clk;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        new = (
+            "\tfor (i = 0; i < soc_info->num_clk; i++) {\n"
+            "\t\tsoc_info->clk[i] = clk_get(soc_info->dev,\n"
+            "\t\t\tsoc_info->clk_name[i]);\n"
+            f"\t\tif (IS_ERR_OR_NULL(soc_info->clk[i])) {{ {marker}\n"
+            '\t\t\tCAM_ERR(CAM_UTIL, "get failed for %s",\n'
+            "\t\t\t\tsoc_info->clk_name[i]);\n"
+            "\t\t\trc = soc_info->clk[i] ? PTR_ERR(soc_info->clk[i]) : -ENOENT;\n"
+            "\t\t\tsoc_info->clk[i] = NULL;\n"
+            "\t\t\tgoto put_clk;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        assert txt.count(old) == 1, "Anchor clk_get not unique in cam_soc_util.c"
+        return txt.replace(old, new, 1)
+
+    cam_soc_util_path = os.path.join(kroot, "techpack/camera/drivers/cam_utils/cam_soc_util.c")
+    if os.path.exists(cam_soc_util_path):
+        patch_file(cam_soc_util_path, "cam_soc_util.c fix clk_get IS_ERR vs NULL check", _cam_soc_util_clk)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
