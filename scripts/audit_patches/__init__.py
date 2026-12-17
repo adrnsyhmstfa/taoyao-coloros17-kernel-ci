@@ -2,7 +2,7 @@
 
 from typing import Callable
 
-from . import techpack_dataipa, techpack_datarmnet, techpack_video
+from . import techpack_audio, techpack_dataipa, techpack_datarmnet, techpack_video
 
 
 def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
@@ -10,3 +10,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     techpack_datarmnet.apply(kroot, patch_file)
     techpack_video.apply(kroot, patch_file)
     techpack_dataipa.apply(kroot, patch_file)
+    techpack_audio.apply(kroot, patch_file)
