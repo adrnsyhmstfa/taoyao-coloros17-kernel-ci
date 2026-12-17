@@ -2345,6 +2345,332 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(gf_nl_path):
         patch_file(gf_nl_path, "goodix_fod/netlink.c OOB read, skb leak & pid guard fix", _goodix_fod_netlink)
 
+    # 13. drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c:
+    #     fix fts_ta_buf UAF/leak, 0777 procfs perms, debug read/write bounds, and fw/lockdown read length clamp
+    def _focaltech_ex_fun(txt: str) -> str:
+        marker = "/* COS17_FOCALTECH_EX_FUN_FIX */"
+        if marker in txt:
+            return txt
+
+        dw_old = (
+            "static ssize_t fts_debug_write(\n"
+            "    struct file *filp, const char __user *buff, size_t count, loff_t *ppos)\n"
+            "{\n"
+            "    u8 *writebuf = NULL;\n"
+            "    u8 tmpbuf[PROC_BUF_SIZE] = { 0 };\n"
+            "    int buflen = count;\n"
+            "    int writelen = 0;\n"
+            "    int ret = 0;\n"
+            "    char tmp[PROC_BUF_SIZE];\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(file_inode(filp));\n"
+            "    struct ftxxxx_proc *proc = &ts_data->proc;\n\n"
+            "    if (buflen < 1) {\n"
+            '        FTS_ERROR("apk proc count(%d) fail", buflen);\n'
+            "        return -EINVAL;\n"
+            "    }"
+        )
+        dw_new = (
+            f"static ssize_t fts_debug_write( {marker}\n"
+            "    struct file *filp, const char __user *buff, size_t count, loff_t *ppos)\n"
+            "{\n"
+            "    u8 *writebuf = NULL;\n"
+            "    u8 tmpbuf[PROC_BUF_SIZE] = { 0 };\n"
+            "    int buflen = 0;\n"
+            "    int writelen = 0;\n"
+            "    int ret = 0;\n"
+            "    char tmp[PROC_BUF_SIZE];\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(file_inode(filp));\n"
+            "    struct ftxxxx_proc *proc = &ts_data->proc;\n\n"
+            "    if (!count || count > (64 * 1024)) {\n"
+            '        FTS_ERROR("apk proc count(%zu) fail", count);\n'
+            "        return -EINVAL;\n"
+            "    }\n"
+            "    buflen = (int)count;"
+        )
+        assert dw_old in txt, "Anchor fts_debug_write not found in focaltech_ex_fun.c"
+        txt = txt.replace(dw_old, dw_new, 1)
+
+        wreg_old = (
+            "    case PROC_WRITE_REGISTER:\n"
+            "        ret = fts_write_reg(writebuf[1], writebuf[2]);"
+        )
+        wreg_new = (
+            "    case PROC_WRITE_REGISTER:\n"
+            "        if (buflen < 3) {\n"
+            "            ret = -EINVAL;\n"
+            "            goto proc_write_err;\n"
+            "        }\n"
+            "        ret = fts_write_reg(writebuf[1], writebuf[2]);"
+        )
+        assert wreg_old in txt, "Anchor PROC_WRITE_REGISTER not found in focaltech_ex_fun.c"
+        txt = txt.replace(wreg_old, wreg_new, 1)
+
+        cfg_old = (
+            "    case PROC_CONFIGURE:\n"
+            "        ts_data->spi->mode = writebuf[1];\n"
+            "        ts_data->spi->bits_per_word = writebuf[2];\n"
+            "        ts_data->spi->max_speed_hz = *(u32 *)(writebuf + 4);"
+        )
+        cfg_new = (
+            "    case PROC_CONFIGURE:\n"
+            "        if (buflen < 8) {\n"
+            "            ret = -EINVAL;\n"
+            "            goto proc_write_err;\n"
+            "        }\n"
+            "        ts_data->spi->mode = writebuf[1];\n"
+            "        ts_data->spi->bits_per_word = writebuf[2];\n"
+            "        ts_data->spi->max_speed_hz = *(u32 *)(writebuf + 4);"
+        )
+        assert cfg_old in txt, "Anchor PROC_CONFIGURE not found in focaltech_ex_fun.c"
+        txt = txt.replace(cfg_old, cfg_new, 1)
+
+        dr_old = (
+            "static ssize_t fts_debug_read(\n"
+            "    struct file *filp, char __user *buff, size_t count, loff_t *ppos)\n"
+            "{\n"
+            "    int ret = 0;\n"
+            "    int num_read_chars = 0;\n"
+            "    int buflen = count;\n"
+            "    u8 *readbuf = NULL;\n"
+            "    u8 tmpbuf[PROC_BUF_SIZE] = { 0 };\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(file_inode(filp));\n"
+            "    struct ftxxxx_proc *proc = &ts_data->proc;\n\n"
+            "    if (buflen <= 0) {\n"
+            '        FTS_ERROR("apk proc read count(%d) fail", buflen);\n'
+            "        return -EINVAL;\n"
+            "    }"
+        )
+        dr_new = (
+            "static ssize_t fts_debug_read(\n"
+            "    struct file *filp, char __user *buff, size_t count, loff_t *ppos)\n"
+            "{\n"
+            "    int ret = 0;\n"
+            "    int num_read_chars = 0;\n"
+            "    int buflen = 0;\n"
+            "    u8 *readbuf = NULL;\n"
+            "    u8 tmpbuf[PROC_BUF_SIZE] = { 0 };\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(file_inode(filp));\n"
+            "    struct ftxxxx_proc *proc = &ts_data->proc;\n\n"
+            "    if (!count || count > (64 * 1024)) {\n"
+            '        FTS_ERROR("apk proc read count(%zu) fail", count);\n'
+            "        return -EINVAL;\n"
+            "    }\n"
+            "    buflen = (int)count;"
+        )
+        assert dr_old in txt, "Anchor fts_debug_read not found in focaltech_ex_fun.c"
+        txt = txt.replace(dr_old, dr_new, 1)
+
+        dr_err_old = (
+            "    ret = num_read_chars;\n"
+            "proc_read_err:\n"
+            "    if ((num_read_chars > 0) && copy_to_user(buff, readbuf, num_read_chars)) {"
+        )
+        dr_err_new = (
+            "    ret = num_read_chars;\n"
+            "proc_read_err:\n"
+            "    if (ret > 0 && num_read_chars > 0 && copy_to_user(buff, readbuf, num_read_chars)) {"
+        )
+        assert dr_err_old in txt, "Anchor fts_debug_read proc_read_err not found in focaltech_ex_fun.c"
+        txt = txt.replace(dr_err_old, dr_err_new, 1)
+
+        ta_old = (
+            "static int fts_ta_open(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(inode);\n\n"
+            "    if (ts_data->touch_analysis_support) {\n"
+            '        FTS_INFO("fts_ta open");\n'
+            "        ts_data->ta_buf = kzalloc(FTS_MAX_TOUCH_BUF, GFP_KERNEL);\n"
+            "        if (!ts_data->ta_buf) {\n"
+            '            FTS_ERROR("kzalloc for ta_buf fails");\n'
+            "            return -ENOMEM;\n"
+            "        }\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n\n"
+            "static int fts_ta_release(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(inode);\n\n"
+            "    if (ts_data->touch_analysis_support) {\n"
+            '        FTS_INFO("fts_ta close");\n'
+            "        ts_data->ta_flag = 0;\n"
+            "        if (ts_data->ta_buf) {\n"
+            "            kfree(ts_data->ta_buf);\n"
+            "            ts_data->ta_buf = NULL;\n"
+            "        }\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n\n"
+            "static ssize_t fts_ta_read(\n"
+            "    struct file *filp, char __user *buff, size_t count, loff_t *ppos)\n"
+            "{\n"
+            "    int read_num = (int)count;\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(file_inode(filp));\n\n"
+            "    if (!ts_data->touch_analysis_support || !ts_data->ta_buf) {\n"
+            '        FTS_ERROR("touch_analysis is disabled, or ta_buf is NULL");\n'
+            "        return -EINVAL;\n"
+            "    }\n\n"
+            "    if (!(filp->f_flags & O_NONBLOCK)) {\n"
+            "        ts_data->ta_flag = 1;\n"
+            "        wait_event_interruptible(ts_data->ts_waitqueue, !ts_data->ta_flag);\n"
+            "    }\n\n"
+            "    read_num = (ts_data->ta_size < read_num) ? ts_data->ta_size : read_num;\n"
+            "    if ((read_num > 0) && (copy_to_user(buff, ts_data->ta_buf, read_num))) {\n"
+            '        FTS_ERROR("copy to user error");\n'
+            "        return -EFAULT;\n"
+            "    }\n\n"
+            "    return read_num;\n"
+            "}"
+        )
+        ta_new = (
+            "static DEFINE_MUTEX(fts_ta_lock);\n"
+            "static unsigned int fts_ta_users;\n\n"
+            "static int fts_ta_open(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(inode);\n\n"
+            "    mutex_lock(&fts_ta_lock);\n"
+            "    if (ts_data->touch_analysis_support) {\n"
+            "        if (fts_ta_users) {\n"
+            "            mutex_unlock(&fts_ta_lock);\n"
+            "            return -EBUSY;\n"
+            "        }\n"
+            '        FTS_INFO("fts_ta open");\n'
+            "        if (!ts_data->ta_buf) {\n"
+            "            ts_data->ta_buf = kzalloc(FTS_MAX_TOUCH_BUF, GFP_KERNEL);\n"
+            "            if (!ts_data->ta_buf) {\n"
+            '                FTS_ERROR("kzalloc for ta_buf fails");\n'
+            "                mutex_unlock(&fts_ta_lock);\n"
+            "                return -ENOMEM;\n"
+            "            }\n"
+            "        }\n"
+            "        fts_ta_users = 1;\n"
+            "    }\n"
+            "    mutex_unlock(&fts_ta_lock);\n"
+            "    return 0;\n"
+            "}\n\n"
+            "static int fts_ta_release(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(inode);\n\n"
+            "    mutex_lock(&fts_ta_lock);\n"
+            "    if (ts_data->touch_analysis_support && fts_ta_users > 0) {\n"
+            '        FTS_INFO("fts_ta close");\n'
+            "        fts_ta_users--;\n"
+            "        if (!fts_ta_users) {\n"
+            "            ts_data->ta_flag = 0;\n"
+            "            wake_up_interruptible(&ts_data->ts_waitqueue);\n"
+            "            if (ts_data->irq > 0)\n"
+            "                synchronize_irq(ts_data->irq);\n"
+            "            if (ts_data->ta_buf) {\n"
+            "                kfree(ts_data->ta_buf);\n"
+            "                ts_data->ta_buf = NULL;\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "    mutex_unlock(&fts_ta_lock);\n"
+            "    return 0;\n"
+            "}\n\n"
+            "static ssize_t fts_ta_read(\n"
+            "    struct file *filp, char __user *buff, size_t count, loff_t *ppos)\n"
+            "{\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(file_inode(filp));\n"
+            "    size_t avail, rlen;\n\n"
+            "    mutex_lock(&fts_ta_lock);\n"
+            "    if (!ts_data->touch_analysis_support || !ts_data->ta_buf) {\n"
+            '        FTS_ERROR("touch_analysis is disabled, or ta_buf is NULL");\n'
+            "        mutex_unlock(&fts_ta_lock);\n"
+            "        return -EINVAL;\n"
+            "    }\n"
+            "    if (!(filp->f_flags & O_NONBLOCK)) {\n"
+            "        ts_data->ta_flag = 1;\n"
+            "        mutex_unlock(&fts_ta_lock);\n"
+            "        if (wait_event_interruptible(ts_data->ts_waitqueue, !ts_data->ta_flag)) {\n"
+            "            ts_data->ta_flag = 0;\n"
+            "            return -ERESTARTSYS;\n"
+            "        }\n"
+            "        mutex_lock(&fts_ta_lock);\n"
+            "        if (!ts_data->touch_analysis_support || !ts_data->ta_buf) {\n"
+            "            mutex_unlock(&fts_ta_lock);\n"
+            "            return -EINVAL;\n"
+            "        }\n"
+            "    }\n\n"
+            "    avail = min_t(size_t, ts_data->ta_size, FTS_MAX_TOUCH_BUF);\n"
+            "    rlen = min(count, avail);\n"
+            "    if (rlen > 0 && copy_to_user(buff, ts_data->ta_buf, rlen)) {\n"
+            '        FTS_ERROR("copy to user error");\n'
+            "        mutex_unlock(&fts_ta_lock);\n"
+            "        return -EFAULT;\n"
+            "    }\n"
+            "    mutex_unlock(&fts_ta_lock);\n\n"
+            "    return (ssize_t)rlen;\n"
+            "}"
+        )
+        assert ta_old in txt, "Anchor fts_ta_open/release/read not found in focaltech_ex_fun.c"
+        txt = txt.replace(ta_old, ta_new, 1)
+
+        perm_old1 = "proc->proc_entry = proc_create_data(PROC_NAME, 0777, NULL, &fts_proc_fops, ts_data);"
+        perm_new1 = "proc->proc_entry = proc_create_data(PROC_NAME, 0600, NULL, &fts_proc_fops, ts_data);"
+        perm_old2 = 'ts_data->proc_ta.proc_entry = proc_create_data("fts_ta", 0777, NULL,'
+        perm_new2 = 'ts_data->proc_ta.proc_entry = proc_create_data("fts_ta", 0600, NULL,'
+        assert perm_old1 in txt and perm_old2 in txt, "Anchor proc_create_data 0777 not found in focaltech_ex_fun.c"
+        txt = txt.replace(perm_old1, perm_new1, 1).replace(perm_old2, perm_new2, 1)
+
+        fw_old = (
+            "    ret = copy_to_user(buf, tmp, cnt);\n"
+            "    *pos += cnt;\n"
+            "    if (ret != 0)\n"
+            "        return 0;\n"
+            "    else\n"
+            "        return cnt;"
+        )
+        fw_new = "    return simple_read_from_buffer(buf, count, pos, tmp, cnt);"
+        assert fw_old in txt, "Anchor fts_fw_version_read copy_to_user not found in focaltech_ex_fun.c"
+        txt = txt.replace(fw_old, fw_new, 1)
+
+        ld_old = (
+            "static ssize_t fts_lockdown_info_read(struct file *filp,\n"
+            "            char __user *buf, size_t count, loff_t *pos)\n"
+            "{\n"
+            "    int cnt = 0, ret = 0;\n"
+            "    char tmp[PROC_BUF_SIZE];\n"
+            "    struct fts_ts_data *ts_data = fts_data;\n\n"
+            "    if (*pos != 0)\n"
+            "        return 0;\n\n"
+            "    cnt = snprintf(tmp, PROC_BUF_SIZE,\n"
+            '            "0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x\\n",\n'
+            "            ts_data->lockdown_info[0], ts_data->lockdown_info[1],\n"
+            "            ts_data->lockdown_info[2], ts_data->lockdown_info[3],\n"
+            "            ts_data->lockdown_info[4], ts_data->lockdown_info[5],\n"
+            "            ts_data->lockdown_info[6], ts_data->lockdown_info[7]);\n"
+            "    ret = copy_to_user(buf, tmp, cnt);\n"
+            "    *pos += cnt;\n"
+            "    if (ret != 0)\n"
+            "        return 0;\n"
+            "    else\n"
+            "        return cnt;\n"
+            "}"
+        )
+        ld_new = (
+            "static ssize_t fts_lockdown_info_read(struct file *filp,\n"
+            "            char __user *buf, size_t count, loff_t *pos)\n"
+            "{\n"
+            "    int cnt = 0;\n"
+            "    char tmp[PROC_BUF_SIZE];\n"
+            "    struct fts_ts_data *ts_data = fts_data;\n\n"
+            "    cnt = snprintf(tmp, PROC_BUF_SIZE,\n"
+            '            "0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x\\n",\n'
+            "            ts_data->lockdown_info[0], ts_data->lockdown_info[1],\n"
+            "            ts_data->lockdown_info[2], ts_data->lockdown_info[3],\n"
+            "            ts_data->lockdown_info[4], ts_data->lockdown_info[5],\n"
+            "            ts_data->lockdown_info[6], ts_data->lockdown_info[7]);\n"
+            "    return simple_read_from_buffer(buf, count, pos, tmp, cnt);\n"
+            "}"
+        )
+        assert ld_old in txt, "Anchor fts_lockdown_info_read not found in focaltech_ex_fun.c"
+        return txt.replace(ld_old, ld_new, 1)
+
+    ft_ex_path = os.path.join(kroot, "drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c")
+    if os.path.exists(ft_ex_path):
+        patch_file(ft_ex_path, "focaltech_ex_fun.c ta_buf UAF, procfs 0600 & bounds fix", _focaltech_ex_fun)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
