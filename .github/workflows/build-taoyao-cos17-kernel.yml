@@ -497,6 +497,13 @@ jobs:
             assert_absent '^CONFIG_HID_QVR=y$' out/.config
             assert_absent '^CONFIG_HID_PRODIKEYS=y$' out/.config
             assert_absent '^CONFIG_HID_PICOLCD=y$' out/.config
+            assert_absent '^CONFIG_LIBNVDIMM=y$' out/.config
+            assert_absent '^CONFIG_MTD=y$' out/.config
+            assert_absent '^CONFIG_HID_AKSYS_QRD=y$' out/.config
+            assert_absent '^CONFIG_SCSI_UFSHCD_PCI=y$' out/.config
+            assert_absent '^CONFIG_KEYBOARD_ATKBD=y$' out/.config
+            grep -q '^CONFIG_NVMEM=y$' out/.config
+            grep -q '^CONFIG_QCOM_QFPROM_SYSFS=y$' out/.config
             grep -q '^CONFIG_IR_SPI=y$' out/.config
             grep -q 'current_uid().val % 100000' kernel/configs.c
             grep -q 'COS17_STEALTH_IKCONFIG_OPEN' kernel/configs.c

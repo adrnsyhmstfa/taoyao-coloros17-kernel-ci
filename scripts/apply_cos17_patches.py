@@ -207,7 +207,7 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
         "F2FS_FS_COMPRESSION", "F2FS_FS_LZ4", "F2FS_FS_ZSTD",
         "OVERLAY_FS", "OVERLAY_FS_REDIRECT_ALWAYS_FOLLOW",
         "TMPFS_XATTR", "CGROUP_PIDS",
-        "COMPAT", "COMPAT_VDSO", "DM_USER", "BOOT_CONFIG", "LIBXBC",
+        "COMPAT", "COMPAT_VDSO", "DM_USER", "BOOT_CONFIG", "LIBXBC", "NVMEM",
         "IKCONFIG", "IKCONFIG_PROC",
         "BPF", "BPF_SYSCALL", "BPF_JIT", "BPF_JIT_ALWAYS_ON", "BPF_UNPRIV_DEFAULT_OFF",
         "SECURITY_SELINUX", "SECURITY_SELINUX_DEVELOP", "SECURITY_DMESG_RESTRICT",
@@ -320,6 +320,7 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
             "TOUCHSCREEN_SYNAPTICS_DSX", "TOUCHSCREEN_USB_COMPOSITE",
             "RC_MAP", "DRM_LONTIUM_LT9611UXC",
             "HID_QVR", "HID_PRODIKEYS", "HID_PICOLCD",
+            "LIBNVDIMM", "MTD", "HID_AKSYS_QRD", "SCSI_UFSHCD_PCI", "KEYBOARD_ATKBD",
             "EROFS_FS_DEBUG", "F2FS_CHECK_FS",
         ):
             sc("--disable", opt)
