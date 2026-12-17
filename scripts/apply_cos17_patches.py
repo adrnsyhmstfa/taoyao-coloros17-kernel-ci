@@ -5734,6 +5734,98 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(pci_msm_path):
         patch_file(pci_msm_path, "pci-msm.c list_for_each_entry_safe UAF fix", _pci_msm_list_safe)
 
+    # 34. Round 3 TEE (qseecom_remove sleep-in-spinlock) & Haptic (aw8624 ioctl mutex deadlock)
+    def _qseecom_remove_spinlock(txt: str) -> str:
+        marker = "/* COS17_QSEECOM_REMOVE_SPINLOCK_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tstruct qseecom_registered_kclient_list *kclient = NULL;\n"
+            "\tstruct qseecom_registered_kclient_list *kclient_tmp = NULL;\n"
+            "\tunsigned long flags = 0;\n"
+            "\tint ret = 0;\n\n"
+            "\tatomic_set(&qseecom.qseecom_state, QSEECOM_STATE_NOT_READY);\n"
+            "\tspin_lock_irqsave(&qseecom.registered_kclient_list_lock, flags);\n\n"
+            "\tlist_for_each_entry_safe(kclient, kclient_tmp,\n"
+            "\t\t&qseecom.registered_kclient_list_head, list) {\n\n"
+            "\t\t/* Break the loop if client handle is NULL */\n"
+            "\t\tif (!kclient->handle) {\n"
+            "\t\t\tlist_del(&kclient->list);\n"
+            "\t\t\tkzfree(kclient);\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n\n"
+            "\t\tlist_del(&kclient->list);\n"
+            "\t\tmutex_lock(&app_access_lock);\n"
+            "\t\tret = qseecom_unload_app(kclient->handle->dev, false);\n"
+            "\t\tmutex_unlock(&app_access_lock);\n"
+            "\t\tif (!ret) {\n"
+            "\t\t\tkzfree(kclient->handle->dev);\n"
+            "\t\t\tkzfree(kclient->handle);\n"
+            "\t\t\tkzfree(kclient);\n"
+            "\t\t}\n"
+            "\t}\n\n"
+            "\tspin_unlock_irqrestore(&qseecom.registered_kclient_list_lock, flags);"
+        )
+        new = (
+            f"\tstruct qseecom_registered_kclient_list *kclient = NULL; {marker}\n"
+            "\tunsigned long flags = 0;\n"
+            "\tint ret = 0;\n\n"
+            "\tatomic_set(&qseecom.qseecom_state, QSEECOM_STATE_NOT_READY);\n"
+            "\tspin_lock_irqsave(&qseecom.registered_kclient_list_lock, flags);\n\n"
+            "\twhile (!list_empty(&qseecom.registered_kclient_list_head)) {\n"
+            "\t\tkclient = list_first_entry(&qseecom.registered_kclient_list_head,\n"
+            "\t\t\tstruct qseecom_registered_kclient_list, list);\n"
+            "\t\tlist_del(&kclient->list);\n"
+            "\t\tspin_unlock_irqrestore(&qseecom.registered_kclient_list_lock, flags);\n\n"
+            "\t\t/* Break the loop if client handle is NULL */\n"
+            "\t\tif (!kclient->handle) {\n"
+            "\t\t\tkzfree(kclient);\n"
+            "\t\t\tspin_lock_irqsave(&qseecom.registered_kclient_list_lock, flags);\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n\n"
+            "\t\tmutex_lock(&app_access_lock);\n"
+            "\t\tret = qseecom_unload_app(kclient->handle->dev, false);\n"
+            "\t\tmutex_unlock(&app_access_lock);\n"
+            "\t\tif (!ret) {\n"
+            "\t\t\tkzfree(kclient->handle->dev);\n"
+            "\t\t\tkzfree(kclient->handle);\n"
+            "\t\t\tkzfree(kclient);\n"
+            "\t\t}\n"
+            "\t\tspin_lock_irqsave(&qseecom.registered_kclient_list_lock, flags);\n"
+            "\t}\n\n"
+            "\tspin_unlock_irqrestore(&qseecom.registered_kclient_list_lock, flags);"
+        )
+        assert old in txt, "Anchor qseecom_remove spinlock loop not found in qseecom.c"
+        return txt.replace(old, new, 1)
+
+    qseecom_path = os.path.join(kroot, "drivers/misc/qseecom.c")
+    if os.path.exists(qseecom_path):
+        patch_file(qseecom_path, "qseecom.c qseecom_remove sleep-in-spinlock fix", _qseecom_remove_spinlock)
+
+    def _aw8624_ioctl_mutex(txt: str) -> str:
+        marker = "/* COS17_AW8624_IOCTL_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tif (_IOC_TYPE(cmd) != AW8624_HAPTIC_IOCTL_MAGIC) {\n"
+            '\t\tdev_err(aw8624->dev, "%s: cmd magic err\\n", __func__);\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}"
+        )
+        new = (
+            "\tif (_IOC_TYPE(cmd) != AW8624_HAPTIC_IOCTL_MAGIC) {\n"
+            '\t\tdev_err(aw8624->dev, "%s: cmd magic err\\n", __func__);\n'
+            f"\t\tmutex_unlock(&aw8624->lock); {marker}\n"
+            "\t\treturn -EINVAL;\n"
+            "\t}"
+        )
+        assert old in txt, "Anchor aw8624_file_unlocked_ioctl not found in aw8624.c"
+        return txt.replace(old, new, 1)
+
+    aw8624_path = os.path.join(kroot, "drivers/input/misc/aw8622x_haptic/aw8624.c")
+    if os.path.exists(aw8624_path):
+        patch_file(aw8624_path, "aw8624.c ioctl mutex_unlock leak fix", _aw8624_ioctl_mutex)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""

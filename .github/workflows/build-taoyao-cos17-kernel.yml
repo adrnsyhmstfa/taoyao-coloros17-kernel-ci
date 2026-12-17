@@ -323,6 +323,10 @@ jobs:
           if [ -f drivers/input/misc/aw8622x_haptic/aw8624.c ]; then
             grep -q 'COS17_AW8624_CHARDEV_FIX' drivers/input/misc/aw8622x_haptic/aw8624.c
             grep -q 'COS17_AW8624_SEQ_FIX' drivers/input/misc/aw8622x_haptic/aw8624.c
+            grep -q 'COS17_AW8624_IOCTL_MUTEX_FIX' drivers/input/misc/aw8622x_haptic/aw8624.c
+          fi
+          if [ -f drivers/misc/qseecom.c ]; then
+            grep -q 'COS17_QSEECOM_REMOVE_SPINLOCK_FIX' drivers/misc/qseecom.c
           fi
           if [ -f drivers/input/misc/aw8622x_haptic/aw8622x.c ]; then
             grep -q 'COS17_AW8622X_SEQ_FIX' drivers/input/misc/aw8622x_haptic/aw8622x.c
