@@ -314,6 +314,7 @@ jobs:
           fi
           if [ -f drivers/input/fingerprint/goodix_fod/netlink.c ]; then
             grep -q 'COS17_GOODIX_FOD_NETLINK_FIX' drivers/input/fingerprint/goodix_fod/netlink.c
+            grep -q 'COS17_GOODIX_FOD_SPI_FIX' drivers/input/fingerprint/goodix_fod/gf_spi.c
           fi
           if [ -f drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c ]; then
             grep -q 'COS17_FOCALTECH_EX_FUN_FIX' drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c
