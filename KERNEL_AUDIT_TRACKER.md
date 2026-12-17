@@ -38,17 +38,17 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 2 / 127 (1.6%)
-- **Audited Compiled `.c` Files:** 14 / 3,860 (0.4%)
-- **New Bugs Fixed (Post-`199352c`):** 8
+- **Audited Folders:** 3 / 127 (2.4%)
+- **Audited Compiled `.c` Files:** 33 / 3,860 (0.9%)
+- **New Bugs Fixed (Post-`199352c`):** 15
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
 | Folder | Compiled `.c` | Pre-`199352c` Patched | Status | Bugs Fixed (New) | Commit | Notes |
 |---|---:|---:|---|---:|---|---|
 | `techpack/stub` | 1 | 0 | `[x]` Clean | 0 | `4cad048` | Full manual read of `stub.c` (empty stub only) |
-| `techpack/datarmnet` | 13 | 1 | `[x]` Fixed | 8 | `techpack_datarmnet` | `rmnet_genl` div0 & skb leak, `rmnet_descriptor` ack OOB/NULL deinit, `rmnet_config` err leak, `rmnet_handlers` & `rmnet_map_data` u16 underflows, `rmnet_map_command` bounds (13/13 `.o` OK) |
-| `techpack/video` | 19 | 1 | `[ ]` Pending | 0 | — | — |
+| `techpack/datarmnet` | 13 | 1 | `[x]` Fixed | 8 | `47c9d29` | `rmnet_genl` div0 & skb leak, `rmnet_descriptor` ack OOB/NULL deinit, `rmnet_config` RCU teardown/err leak, `rmnet_handlers` & `rmnet_map_data` u16 underflows, `rmnet_map_command` bounds (13/13 `.o` OK) |
+| `techpack/video` | 19 | 1 | `[x]` Fixed | 7 | `techpack_video` | `hfi_common` ioremap rc=0 & `__handle_reset_clk` ERR_PTR/rc=0, `res_parse` `of_parse_phandle` NULL/`of_node_put`/`cb_lock`, `msm_vidc_common` `dpb_extra_binfo` leak & `!inst` order, `msm_vidc_debug` EINVAL fallthrough (19/19 `.o` OK) |
 | `techpack/dataipa` | 49 | 1 | `[ ]` Pending | 0 | — | — |
 | `techpack/audio` | 128 | 23 | `[ ]` Pending | 0 | — | — |
 | `techpack/display` | 137 | 23 | `[ ]` Pending | 0 | — | — |
@@ -212,5 +212,19 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
   7. `rmnet_map_data.c` (`rmnet_map_segment_coal_skb`): Guarded IPv4 `coal_meta.ip_len < sizeof(*iph)` and `pkt_len < coal_meta.ip_len + coal_meta.trans_len` before subtraction in single-NLO fast-forward and multi-NLO loop.
   8. `rmnet_map_command.c` (`rmnet_map_command`, `rmnet_map_send_ack`): Added `skb->len >= sizeof(struct rmnet_map_header) + sizeof(*cmd)` validation before dereferencing `cmd`, and `skb->len >= sizeof(struct rmnet_map_dl_csum_trailer)` check before `pskb_trim`.
 - **Verification:** `apply_cos17_patches.py` 2× idempotent (`0` diffs on pass 2); all 13/13 `techpack/datarmnet/core/*.o` compiled with Clang (`RC=0`, `0` warnings/errors).
+
+### 3. `techpack/video` (19 `.c` files — 7 Bugs Fixed)
+- **Scope:** All 19 compiled files under `techpack/video/msm/vidc/`.
+- **Patch Module:** `scripts/audit_patches/techpack_video.py`
+- **Findings & Fixes:**
+  1. `hfi_common.c` (`__init_regs_and_interrupts`): Set `rc = -ENOMEM;` before `goto error_irq_fail;` when `devm_ioremap_nocache()` fails (previously returned stale `rc = 0`).
+  2. `hfi_common.c` (`__handle_reset_clk`): Cleared `rst = NULL` and jumped to `failed_to_reset` when `devm_reset_control_get()` returns `ERR_PTR`, fixed `!rst` checks to `IS_ERR_OR_NULL(rst)` (avoiding `PTR_ERR(NULL) == 0`), returned `-EINVAL` on default case, and returned `rc` instead of hardcoded `0`.
+  3. `msm_vidc_res_parse.c` (`msm_vidc_load_regulator_table`): Fixed `IS_ERR(regulator_node)` to `IS_ERR_OR_NULL(regulator_node)` (`of_parse_phandle` returns `NULL`), and added missing `of_node_put(regulator_node)` on loop exit and OOM path.
+  4. `msm_vidc_res_parse.c` (`msm_vidc_populate_context_bank`): Protected `list_del(&cb->list)` in `err_setup_cb` with `core->resources.cb_lock`.
+  5. `msm_vidc_res_parse.c` (`msm_vidc_populate_legacy_context_bank`): Added missing `of_node_put()` on `domains_parent_node`, `domains_child_node`, and `ctx_node` across all exit/error paths, and protected `list_del(&cb->list)` with `res->cb_lock`.
+  6. `msm_vidc_common.c` (`set_dpb_only_buffers`, `msm_comm_set_recon_buffers`): Freed `inst->dpb_extra_binfo` (and cleared pointer to `NULL`) when `msm_comm_smem_alloc` fails instead of calling `kfree(NULL binfo)`, and initialized `buf_list` after `if (!inst)`.
+  7. `msm_vidc_debug.c` (`debug_level_write`): Added missing `goto exit;` after `rc = -EINVAL;` so invalid bounds/offsets do not fall through to `simple_write_to_buffer`.
+- **Verification:** `apply_cos17_patches.py` 2× idempotent (`0` diffs on pass 2); all 19/19 `techpack/video/msm/vidc/*.o` compiled with Clang (`RC=0`, `0` warnings/errors, including extra AST warning pass).
+
 
 
