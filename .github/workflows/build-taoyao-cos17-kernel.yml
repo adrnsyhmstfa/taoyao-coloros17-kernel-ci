@@ -436,6 +436,7 @@ jobs:
           if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
             grep -q '^CONFIG_FGETPRIORITY=y$' out/.config
             grep -q 'COS17_FGETPRIORITY_KALLSYMS_SAFE' drivers/fgetpriority/routine_raw.c
+            grep -q 'COS17_FGETPRIORITY_SILENT_LOG' drivers/fgetpriority/main.c
           fi
           if [ "${{ inputs.ram_vm_tuning }}" = "true" ]; then
             grep -q '^CONFIG_LRU_GEN=y$' out/.config
@@ -547,7 +548,7 @@ jobs:
           }
 
           echo "=== Kernel Banner ==="
-          grep -m1 '^Linux version ' "$IMG_STRINGS"
+          grep -m1 '^Linux version [0-9]' "$IMG_STRINGS"
 
           if [ "${{ inputs.coloros17_mode }}" = "true" ]; then
             grep -q 'Linux version 5\.10\.' "$IMG_STRINGS"
@@ -569,6 +570,7 @@ jobs:
           fi
           if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
             grep -qi 'fgetpriority' "$MAP"
+            assert_img_absent 'fgetpriority: init:'
             echo "[OK] Verified fgetpriority symbols"
           fi
           assert_img_absent '/proc/rekernel'

@@ -771,7 +771,7 @@ def patch_bbg_safety(kroot: str) -> None:
 
 
 def patch_fgetpriority_stealth(kroot: str) -> None:
-    """Keep fgetpriority self-patch independent of kallsyms lookup on gphook_find_user so it can be safely hidden."""
+    """Keep fgetpriority self-patch kallsyms-independent and silence boot dmesg log strings."""
     def _raw(txt: str) -> str:
         marker = "COS17_FGETPRIORITY_KALLSYMS_SAFE"
         if marker in txt:
@@ -784,10 +784,34 @@ def patch_fgetpriority_stealth(kroot: str) -> None:
         )
         return txt.replace(target, replacement, 1)
 
+    def _main(txt: str) -> str:
+        marker = "COS17_FGETPRIORITY_SILENT_LOG"
+        if marker in txt:
+            return txt
+        target = (
+            "#ifdef pr_fmt\n"
+            "#undef pr_fmt\n"
+            "#define pr_fmt(fmt) \"fgetpriority: \" fmt\n"
+            "#endif"
+        )
+        assert target in txt, "Anchor pr_fmt not found in drivers/fgetpriority/main.c"
+        replacement = (
+            f"{target}\n"
+            f"/* {marker}: suppress boot dmesg & .rodata log strings cleanly */\n"
+            "#undef pr_info\n"
+            "#define pr_info(fmt, ...) no_printk(fmt, ##__VA_ARGS__)"
+        )
+        return txt.replace(target, replacement, 1)
+
     patch_file(
         os.path.join(kroot, "drivers/fgetpriority/routine_raw.c"),
         "fgetpriority kallsyms-independent self-patch",
         _raw,
+    )
+    patch_file(
+        os.path.join(kroot, "drivers/fgetpriority/main.c"),
+        "fgetpriority silent pr_info boot log",
+        _main,
     )
 
 
