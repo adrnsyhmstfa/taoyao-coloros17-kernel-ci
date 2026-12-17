@@ -4381,6 +4381,270 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(midisp_file_path):
         patch_file(midisp_file_path, "mi_disp_file.c DSI cmd tx/rx bounds & overflow fix", _midisp_dsi_cmd)
 
+    # 19. drivers/input/fingerprint/goodix_fod/gf_spi.c:
+    #     fix open mutex deadlock & users > 0 GPIO free, release NULL/underflow,
+    #     disable_regulator_3V0 NULL deref, and input_unregister_device double-free
+    def _goodix_fod_spi(txt: str) -> str:
+        marker = "/* COS17_GOODIX_FOD_SPI_FIX */"
+        if marker in txt:
+            return txt
+        vreg_old = (
+            "static int disable_regulator_3V0(struct regulator *vreg);\n"
+            "static int enable_regulator_3V0(struct device *dev,struct regulator **pp_vreg);\n\n"
+            "static int disable_regulator_3V0(struct regulator *vreg)\n"
+            "{\n"
+            "\tdevm_regulator_put(vreg);\n"
+            "\tvreg = NULL;\n"
+            "\treturn 0;\n"
+            "}"
+        )
+        vreg_new = (
+            f"static int disable_regulator_3V0(struct regulator **pp_vreg); {marker}\n"
+            "static int enable_regulator_3V0(struct device *dev,struct regulator **pp_vreg);\n\n"
+            "static int disable_regulator_3V0(struct regulator **pp_vreg)\n"
+            "{\n"
+            "\tif (!pp_vreg || IS_ERR_OR_NULL(*pp_vreg))\n"
+            "\t\treturn 0;\n"
+            "\tregulator_disable(*pp_vreg);\n"
+            "\tdevm_regulator_put(*pp_vreg);\n"
+            "\t*pp_vreg = NULL;\n"
+            "\treturn 0;\n"
+            "}"
+        )
+        assert vreg_old in txt, "Anchor disable_regulator_3V0 not found in gf_spi.c"
+        txt = txt.replace(vreg_old, vreg_new, 1)
+
+        open_old = (
+            "\tif (status == 0) {\n\n"
+            "#ifdef GF_PW_CTL\n"
+            '\t\trc = gpio_request(gf_dev->pwr_gpio, "goodix_pwr");\n\n'
+            "\t\tif (rc) {\n"
+            "\t\t\tdev_err(&gf_dev->spi->dev,\n"
+            '\t\t\t\t"Failed to request PWR GPIO. rc = %d\\n", rc);\n'
+            "\t\t\tmutex_unlock(&device_list_lock);\n"
+            "\t\t\terr = -EPERM;\n"
+            "\t\t\tgoto open_error1;\n"
+            "\t\t}\n"
+            "#endif\n"
+            '\t\trc = gpio_request(gf_dev->reset_gpio, "gpio-reset");\n\n'
+            "\t\tif (rc) {\n"
+            "\t\t\tdev_err(&gf_dev->spi->dev,\n"
+            '\t\t\t\t"Failed to request RESET GPIO. rc = %d\\n", rc);\n'
+            "\t\t\tmutex_unlock(&device_list_lock);\n"
+            "\t\t\terr = -EPERM;\n"
+            "\t\t\tgoto open_error1;\n"
+            "\t\t} else {\n"
+            '\t\t\tdev_err(&gf_dev->spi->dev, "requestd RESET GPIO = %d\\n",\n'
+            "\t\t\t\tgf_dev->reset_gpio);\n"
+            "\t\t\tgpio_direction_output(gf_dev->reset_gpio, 0);\n"
+            "\t\t}\n"
+            '\t\trc = gpio_request(gf_dev->irq_gpio, "gpio-irq");\n\n'
+            "\t\tif (rc) {\n"
+            "\t\t\tdev_err(&gf_dev->spi->dev,\n"
+            '\t\t\t\t"Failed to request IRQ GPIO %d . rc = %d\\n",\n'
+            "\t\t\t\tgf_dev->irq_gpio, rc);\n"
+            "\t\t\tmutex_unlock(&device_list_lock);\n"
+            "\t\t\terr = -EPERM;\n"
+            "\t\t\tgoto open_error2;\n"
+            "\t\t}\n\n"
+            "\t\tgpio_direction_input(gf_dev->irq_gpio);\n"
+            "\t\trc = request_threaded_irq(gf_dev->irq, NULL, gf_irq,\n"
+            "\t\t\t\t\t  IRQF_TRIGGER_RISING | IRQF_ONESHOT,\n"
+            '\t\t\t\t\t  "gf", gf_dev);\n\n'
+            "\t\tif (!rc) {\n"
+            "\t\t\tenable_irq_wake(gf_dev->irq);\n"
+            "\t\t\tgf_dev->irq_enabled = 1;\n"
+            "\t\t\tgf_disable_irq(gf_dev);\n"
+            "\t\t} else {\n"
+            "\t\t\terr = -EPERM;\n"
+            "\t\t\tgoto open_error3;\n"
+            "\t\t}\n\n"
+            "\t\tgf_dev->users++;\n"
+            "\t\tfilp->private_data = gf_dev;\n"
+            "\t\tnonseekable_open(inode, filp);\n"
+            '\t\tpr_debug("Succeed to open device. irq = %d\\n", gf_dev->irq);\n'
+            "\t} else {\n"
+            '\t\tpr_debug("No device for minor %d\\n", iminor(inode));\n'
+            "\t}\n\n"
+            "\tmutex_unlock(&device_list_lock);\n"
+            "\treturn status;\n"
+            "open_error3:\n"
+            "\tgpio_free(gf_dev->irq_gpio);\n"
+            "open_error2:\n"
+            "\tgpio_free(gf_dev->reset_gpio);\n"
+            "open_error1:\n"
+            "\treturn err;"
+        )
+        open_new = (
+            "\tif (status == 0) {\n"
+            "\t\tif (gf_dev->users == 0) {\n"
+            "#ifdef GF_PW_CTL\n"
+            '\t\t\trc = gpio_request(gf_dev->pwr_gpio, "goodix_pwr");\n'
+            "\t\t\tif (rc) {\n"
+            "\t\t\t\tdev_err(&gf_dev->spi->dev,\n"
+            '\t\t\t\t\t"Failed to request PWR GPIO. rc = %d\\n", rc);\n'
+            "\t\t\t\terr = -EPERM;\n"
+            "\t\t\t\tgoto open_error0;\n"
+            "\t\t\t}\n"
+            "#endif\n"
+            '\t\t\trc = gpio_request(gf_dev->reset_gpio, "gpio-reset");\n'
+            "\t\t\tif (rc) {\n"
+            "\t\t\t\tdev_err(&gf_dev->spi->dev,\n"
+            '\t\t\t\t\t"Failed to request RESET GPIO. rc = %d\\n", rc);\n'
+            "\t\t\t\terr = -EPERM;\n"
+            "\t\t\t\tgoto open_error1;\n"
+            "\t\t\t} else {\n"
+            '\t\t\t\tdev_err(&gf_dev->spi->dev, "requestd RESET GPIO = %d\\n",\n'
+            "\t\t\t\t\tgf_dev->reset_gpio);\n"
+            "\t\t\t\tgpio_direction_output(gf_dev->reset_gpio, 0);\n"
+            "\t\t\t}\n"
+            '\t\t\trc = gpio_request(gf_dev->irq_gpio, "gpio-irq");\n'
+            "\t\t\tif (rc) {\n"
+            "\t\t\t\tdev_err(&gf_dev->spi->dev,\n"
+            '\t\t\t\t\t"Failed to request IRQ GPIO %d . rc = %d\\n",\n'
+            "\t\t\t\t\tgf_dev->irq_gpio, rc);\n"
+            "\t\t\t\terr = -EPERM;\n"
+            "\t\t\t\tgoto open_error2;\n"
+            "\t\t\t}\n\n"
+            "\t\t\tgpio_direction_input(gf_dev->irq_gpio);\n"
+            "\t\t\trc = request_threaded_irq(gf_dev->irq, NULL, gf_irq,\n"
+            "\t\t\t\t\t\t  IRQF_TRIGGER_RISING | IRQF_ONESHOT,\n"
+            '\t\t\t\t\t\t  "gf", gf_dev);\n'
+            "\t\t\tif (!rc) {\n"
+            "\t\t\t\tenable_irq_wake(gf_dev->irq);\n"
+            "\t\t\t\tgf_dev->irq_enabled = 1;\n"
+            "\t\t\t\tgf_disable_irq(gf_dev);\n"
+            "\t\t\t} else {\n"
+            "\t\t\t\terr = -EPERM;\n"
+            "\t\t\t\tgoto open_error3;\n"
+            "\t\t\t}\n"
+            "\t\t}\n\n"
+            "\t\tgf_dev->users++;\n"
+            "\t\tfilp->private_data = gf_dev;\n"
+            "\t\tnonseekable_open(inode, filp);\n"
+            '\t\tpr_debug("Succeed to open device. irq = %d\\n", gf_dev->irq);\n'
+            "\t} else {\n"
+            '\t\tpr_debug("No device for minor %d\\n", iminor(inode));\n'
+            "\t}\n\n"
+            "\tmutex_unlock(&device_list_lock);\n"
+            "\treturn status;\n"
+            "open_error3:\n"
+            "\tgpio_free(gf_dev->irq_gpio);\n"
+            "open_error2:\n"
+            "\tgpio_free(gf_dev->reset_gpio);\n"
+            "open_error1:\n"
+            "#ifdef GF_PW_CTL\n"
+            "\tgpio_free(gf_dev->pwr_gpio);\n"
+            "open_error0:\n"
+            "#endif\n"
+            "\tmutex_unlock(&device_list_lock);\n"
+            "\treturn err;"
+        )
+        assert open_old in txt, "Anchor gf_open not found in gf_spi.c"
+        txt = txt.replace(open_old, open_new, 1)
+
+        rel_old = (
+            "\tmutex_lock(&device_list_lock);\n"
+            "\tgf_dev = filp->private_data;\n"
+            "\tfilp->private_data = NULL;\n"
+            "\t/*\n"
+            "\t *Disable fp_vdd_vreg regulator\n"
+            "\t */\n"
+            "#ifdef CONFIG_FINGERPRINT_FP_VREG_CONTROL\n"
+            '\tpr_info("disable fp_vdd_vreg!\\n");\n\n'
+            "\tif (regulator_is_enabled(gf_dev->vreg)) {\n"
+            "\t\tregulator_disable(gf_dev->vreg);\n"
+            "\t\tregulator_put(gf_dev->vreg);\n"
+            "\t\tgf_dev->vreg = NULL;\n"
+            "\t}\n"
+            "#endif\n"
+            "\tgf_dev->users--;\n\n"
+            "\tif (!gf_dev->users) {"
+        )
+        rel_new = (
+            "\tmutex_lock(&device_list_lock);\n"
+            "\tgf_dev = filp->private_data;\n"
+            "\tfilp->private_data = NULL;\n"
+            "\tif (!gf_dev) {\n"
+            "\t\tmutex_unlock(&device_list_lock);\n"
+            "\t\treturn -ENODEV;\n"
+            "\t}\n"
+            "\t/*\n"
+            "\t *Disable fp_vdd_vreg regulator\n"
+            "\t */\n"
+            "#ifdef CONFIG_FINGERPRINT_FP_VREG_CONTROL\n"
+            '\tpr_info("disable fp_vdd_vreg!\\n");\n\n'
+            "\tif (regulator_is_enabled(gf_dev->vreg)) {\n"
+            "\t\tregulator_disable(gf_dev->vreg);\n"
+            "\t\tregulator_put(gf_dev->vreg);\n"
+            "\t\tgf_dev->vreg = NULL;\n"
+            "\t}\n"
+            "#endif\n"
+            "\tif (gf_dev->users > 0 && --gf_dev->users == 0) {"
+        )
+        assert rel_old in txt, "Anchor gf_release not found in gf_spi.c"
+        txt = txt.replace(rel_old, rel_new, 1)
+
+        prb_old = (
+            "error_regulator:\n"
+            "\tdisable_regulator_3V0(p_3v0_vreg);\n\n"
+            "\tinput_unregister_device(gf_dev->input);\n"
+            "error_input:\n\n"
+            "\tif (gf_dev->input != NULL) {\n"
+            "\t\tinput_free_device(gf_dev->input);\n"
+            "\t}"
+        )
+        prb_new = (
+            "error_regulator:\n"
+            "\tdisable_regulator_3V0(&p_3v0_vreg);\n\n"
+            "\tif (gf_dev->input != NULL) {\n"
+            "\t\tinput_unregister_device(gf_dev->input);\n"
+            "\t\tgf_dev->input = NULL;\n"
+            "\t}\n"
+            "error_input:\n\n"
+            "\tif (gf_dev->input != NULL) {\n"
+            "\t\tinput_free_device(gf_dev->input);\n"
+            "\t\tgf_dev->input = NULL;\n"
+            "\t}"
+        )
+        assert prb_old in txt, "Anchor gf_probe error_regulator not found in gf_spi.c"
+        txt = txt.replace(prb_old, prb_new, 1)
+
+        rem_old = (
+            "\tdisable_regulator_3V0(p_3v0_vreg);\n"
+            "\t/*wakeup_source_destroy(fp_wakelock);*/\n"
+            "\twakeup_source_unregister(fp_wakelock);\n"
+            "\tfp_wakelock = NULL;\n"
+            "\t/* make sure ops on existing fds can abort cleanly */\n"
+            "\tif (gf_dev->irq) {\n"
+            "\t\tfree_irq(gf_dev->irq, gf_dev);\n"
+            "\t}\n\n"
+            "\tif (gf_dev->input != NULL) {\n"
+            "\t\tinput_unregister_device(gf_dev->input);\n"
+            "\t}\n\n"
+            "\tinput_free_device(gf_dev->input);"
+        )
+        rem_new = (
+            "\tdisable_regulator_3V0(&p_3v0_vreg);\n"
+            "\t/*wakeup_source_destroy(fp_wakelock);*/\n"
+            "\twakeup_source_unregister(fp_wakelock);\n"
+            "\tfp_wakelock = NULL;\n"
+            "\t/* make sure ops on existing fds can abort cleanly */\n"
+            "\tif (gf_dev->irq) {\n"
+            "\t\tfree_irq(gf_dev->irq, gf_dev);\n"
+            "\t}\n\n"
+            "\tif (gf_dev->input != NULL) {\n"
+            "\t\tinput_unregister_device(gf_dev->input);\n"
+            "\t\tgf_dev->input = NULL;\n"
+            "\t}"
+        )
+        assert rem_old in txt, "Anchor gf_remove not found in gf_spi.c"
+        return txt.replace(rem_old, rem_new, 1)
+
+    gf_spi_path = os.path.join(kroot, "drivers/input/fingerprint/goodix_fod/gf_spi.c")
+    if os.path.exists(gf_spi_path):
+        patch_file(gf_spi_path, "goodix_fod gf_spi.c deadlock, vreg & input double-free fix", _goodix_fod_spi)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
