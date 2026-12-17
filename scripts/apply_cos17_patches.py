@@ -7721,6 +7721,33 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(audio_hwacc_path):
         patch_file(audio_hwacc_path, "audio_hwacc_effects.c assign q6asm_read_v2 return value to rc", _audio_hwacc_rc)
 
+    def _rmnet_iplen(txt: str) -> str:
+        marker = "/* COS17_RMNET_IPLEN_SIGNED_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "static void rmnet_map_move_headers(struct sk_buff *skb)\n"
+            "{\n"
+            "\tstruct iphdr *iph;\n"
+            "\tu16 ip_len;\n"
+            "\tu16 trans_len = 0;\n"
+            "\tu8 proto;"
+        )
+        new = (
+            "static void rmnet_map_move_headers(struct sk_buff *skb)\n"
+            "{\n"
+            "\tstruct iphdr *iph;\n"
+            f"\tint ip_len; {marker}\n"
+            "\tu16 trans_len = 0;\n"
+            "\tu8 proto;"
+        )
+        assert txt.count(old) == 1, "Anchor rmnet_map_move_headers not unique in rmnet_map_data.c"
+        return txt.replace(old, new, 1)
+
+    rmnet_map_path = os.path.join(kroot, "techpack/datarmnet/core/rmnet_map_data.c")
+    if os.path.exists(rmnet_map_path):
+        patch_file(rmnet_map_path, "rmnet_map_data.c fix u16 ip_len underflow in rmnet_map_move_headers", _rmnet_iplen)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
