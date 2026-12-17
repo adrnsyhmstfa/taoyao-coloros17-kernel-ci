@@ -7748,6 +7748,134 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(rmnet_map_path):
         patch_file(rmnet_map_path, "rmnet_map_data.c fix u16 ip_len underflow in rmnet_map_move_headers", _rmnet_iplen)
 
+    def _cam_smmu_map_sg(txt: str) -> str:
+        marker = "/* COS17_CAM_SMMU_MAP_SG_FIX */"
+        if marker in txt:
+            return txt
+
+        h1_old = (
+            "\tif (size != sec_heap_iova_len) {\n"
+            '\t\tCAM_ERR(CAM_SMMU, "IOMMU mapping failed");\n'
+            "\t\tgoto err_unmap_sg;\n"
+            "\t}"
+        )
+        h1_new = (
+            f"\tif (size != sec_heap_iova_len) {{ {marker}\n"
+            '\t\tCAM_ERR(CAM_SMMU, "IOMMU mapping failed");\n'
+            "\t\trc = -ENOMEM;\n"
+            "\t\tgoto err_unmap_sg;\n"
+            "\t}"
+        )
+        assert txt.count(h1_old) == 1, "Anchor reserve_sec_heap not unique in cam_smmu_api.c"
+        txt = txt.replace(h1_old, h1_new, 1)
+
+        h2_old = (
+            "\t\tsize = iommu_map_sg(domain, iova, table->sgl, table->nents,\n"
+            "\t\t\t\tprot);\n\n"
+            "\t\tif (size < 0) {\n"
+            '\t\t\tCAM_ERR(CAM_SMMU, "IOMMU mapping failed");\n'
+            "\t\t\trc = cam_smmu_free_iova(iova,\n"
+            "\t\t\t\tsize, iommu_cb_set.cb_info[idx].handle);\n"
+            "\t\t\tif (rc)\n"
+            '\t\t\t\tCAM_ERR(CAM_SMMU, "IOVA free failed");\n'
+            "\t\t\trc = -ENOMEM;\n"
+            "\t\t\tgoto err_unmap_sg;\n"
+            "\t\t}"
+        )
+        h2_new = (
+            "\t\tsize = iommu_map_sg(domain, iova, table->sgl, table->nents,\n"
+            "\t\t\t\tprot);\n\n"
+            "\t\tif (size != *len_ptr) {\n"
+            '\t\t\tCAM_ERR(CAM_SMMU, "IOMMU mapping failed");\n'
+            "\t\t\trc = cam_smmu_free_iova(iova,\n"
+            "\t\t\t\t*len_ptr, iommu_cb_set.cb_info[idx].handle);\n"
+            "\t\t\tif (rc)\n"
+            '\t\t\t\tCAM_ERR(CAM_SMMU, "IOVA free failed");\n'
+            "\t\t\trc = -ENOMEM;\n"
+            "\t\t\tgoto err_unmap_sg;\n"
+            "\t\t}"
+        )
+        assert txt.count(h2_old) == 1, "Anchor map_buffer_validate not unique in cam_smmu_api.c"
+        txt = txt.replace(h2_old, h2_new, 1)
+
+        h3a_old = (
+            "\tif (iommu_map_sg(domain,\n"
+            "\t\tiova,\n"
+            "\t\ttable->sgl,\n"
+            "\t\ttable->nents,\n"
+            "\t\tiommu_dir) != virt_len) {\n"
+            '\t\tCAM_ERR(CAM_SMMU, "iommu_map_sg() failed");\n'
+            "\t\tgoto err_iommu_map;\n"
+            "\t}"
+        )
+        h3a_new = (
+            "\tif (iommu_map_sg(domain,\n"
+            "\t\tiova,\n"
+            "\t\ttable->sgl,\n"
+            "\t\ttable->nents,\n"
+            "\t\tiommu_dir) != virt_len) {\n"
+            '\t\tCAM_ERR(CAM_SMMU, "iommu_map_sg() failed");\n'
+            "\t\trc = -ENOMEM;\n"
+            "\t\tgoto err_scratch_va;\n"
+            "\t}"
+        )
+        assert txt.count(h3a_old) == 1, "Anchor map_scratch_buffer iommu_map_sg not unique in cam_smmu_api.c"
+        txt = txt.replace(h3a_old, h3a_new, 1)
+
+        h3b_old = (
+            "err_mapping_info:\n"
+            "\tunmapped = iommu_unmap(domain, iova,  virt_len);\n"
+            "\tif (unmapped != virt_len)\n"
+            '\t\tCAM_ERR(CAM_SMMU, "Unmapped only %zx instead of %zx",\n'
+            "\t\t\tunmapped, virt_len);\n"
+            "err_iommu_map:\n"
+            "\t__free_pages(page, get_order(phys_len));"
+        )
+        h3b_new = (
+            "err_mapping_info:\n"
+            "\tunmapped = iommu_unmap(domain, iova,  virt_len);\n"
+            "\tif (unmapped != virt_len)\n"
+            '\t\tCAM_ERR(CAM_SMMU, "Unmapped only %zx instead of %zx",\n'
+            "\t\t\tunmapped, virt_len);\n"
+            "err_scratch_va:\n"
+            "\tcam_smmu_free_scratch_va(&iommu_cb_set.cb_info[idx].scratch_map,\n"
+            "\t\tiova, virt_len);\n"
+            "err_iommu_map:\n"
+            "\t__free_pages(page, get_order(phys_len));"
+        )
+        assert txt.count(h3b_old) == 1, "Anchor map_scratch_buffer err_mapping_info not unique in cam_smmu_api.c"
+        txt = txt.replace(h3b_old, h3b_new, 1)
+        return txt
+
+    cam_smmu_path = os.path.join(kroot, "techpack/camera/drivers/cam_smmu/cam_smmu_api.c")
+    if os.path.exists(cam_smmu_path):
+        patch_file(cam_smmu_path, "cam_smmu_api.c fix iommu_map_sg checks, rc=0 and scratch_va leaks", _cam_smmu_map_sg)
+
+    def _cam_cci_rc(txt: str) -> str:
+        marker = "/* COS17_CAM_CCI_RC_SIGNED_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "static int32_t cam_cci_release(struct v4l2_subdev *sd,\n"
+            "\tenum cci_i2c_master_t master)\n"
+            "{\n"
+            "\tuint8_t rc = 0;\n"
+            "\tstruct cci_device *cci_dev;"
+        )
+        new = (
+            "static int32_t cam_cci_release(struct v4l2_subdev *sd,\n"
+            "\tenum cci_i2c_master_t master)\n"
+            "{\n"
+            f"\tint32_t rc = 0; {marker}\n"
+            "\tstruct cci_device *cci_dev;"
+        )
+        assert txt.count(old) == 1, "Anchor cam_cci_release not unique in cam_cci_core.c"
+        return txt.replace(old, new, 1)
+
+    cam_cci_path = os.path.join(kroot, "techpack/camera/drivers/cam_sensor_module/cam_cci/cam_cci_core.c")
+    if os.path.exists(cam_cci_path):
+        patch_file(cam_cci_path, "cam_cci_core.c fix uint8_t rc in cam_cci_release", _cam_cci_rc)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
