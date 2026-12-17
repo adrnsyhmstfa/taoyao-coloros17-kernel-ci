@@ -5194,6 +5194,194 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(tfa_strcpy_path):
         patch_file(tfa_strcpy_path, "tfa98xx.c bounded strlcpy fix", _tfa98xx_strcpy)
 
+    # 30. Round 3 Audio fixes: mutex deadlocks in msm-pcm-q6-v2, msm-compress-q6-v2, model_loader + tfa9874 NULL/RPC bounds
+    def _msm_pcm_mutex(txt: str) -> str:
+        marker = "/* COS17_MSM_PCM_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\t} else {\n"
+            '\t\t\tpr_err("%s: prtd not found\\n", __func__);\n'
+            "\t\t\treturn -ENODEV;\n"
+            "\t\t}\n"
+            "\t} else {\n"
+            '\t\tpr_err("%s: substream ref count is invalid\\n", __func__);\n'
+            "\t\treturn -ENODEV;\n"
+            "\t}\n"
+            "exit:"
+        )
+        new = (
+            f"\t\t}} else {{ {marker}\n"
+            '\t\t\tpr_err("%s: prtd not found\\n", __func__);\n'
+            "\t\t\trc = -ENODEV;\n"
+            "\t\t\tgoto exit;\n"
+            "\t\t}\n"
+            "\t} else {\n"
+            '\t\tpr_err("%s: substream ref count is invalid\\n", __func__);\n'
+            "\t\trc = -ENODEV;\n"
+            "\t\tgoto exit;\n"
+            "\t}\n"
+            "exit:"
+        )
+        assert old in txt, "Anchor msm_pcm_soft_volume mutex leak not found in msm-pcm-q6-v2.c"
+        return txt.replace(old, new, 1)
+
+    msm_pcm_path = os.path.join(kroot, "techpack/audio/asoc/msm-pcm-q6-v2.c")
+    if os.path.exists(msm_pcm_path):
+        patch_file(msm_pcm_path, "msm-pcm-q6-v2.c mutex_unlock leak fix", _msm_pcm_mutex)
+
+    def _msm_compress_mutex(txt: str) -> str:
+        marker = "/* COS17_MSM_COMPRESS_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tmutex_lock(&pdata->lock);\n"
+            "\tcstream = pdata->cstream[fe_id];\n"
+            "\tif (cstream == NULL) {\n"
+            '\t\tpr_err("%s cstream is null\\n", __func__);\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tprtd = cstream->runtime->private_data;\n"
+            "\tif (!prtd) {\n"
+            '\t\tpr_err("%s: prtd is null\\n", __func__);\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}"
+        )
+        new = (
+            "\tmutex_lock(&pdata->lock);\n"
+            "\tcstream = pdata->cstream[fe_id];\n"
+            f"\tif (cstream == NULL) {{ {marker}\n"
+            '\t\tpr_err("%s cstream is null\\n", __func__);\n'
+            "\t\tret = -EINVAL;\n"
+            "\t\tgoto done;\n"
+            "\t}\n\n"
+            "\tprtd = cstream->runtime->private_data;\n"
+            "\tif (!prtd) {\n"
+            '\t\tpr_err("%s: prtd is null\\n", __func__);\n'
+            "\t\tret = -EINVAL;\n"
+            "\t\tgoto done;\n"
+            "\t}"
+        )
+        assert old in txt, "Anchor msm_compr mutex leak not found in msm-compress-q6-v2.c"
+        return txt.replace(old, new, 1)
+
+    msm_cmp_path = os.path.join(kroot, "techpack/audio/asoc/msm-compress-q6-v2.c")
+    if os.path.exists(msm_cmp_path):
+        patch_file(msm_cmp_path, "msm-compress-q6-v2.c mutex_unlock leak fix", _msm_compress_mutex)
+
+    def _model_loader_mutex(txt: str) -> str:
+        marker = "/* COS17_MODEL_LOADER_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        free_old = (
+            "\tmutex_lock(&client->cmd_lock);\n"
+            '\tpr_debug("%s: endter\\n",__func__);\n'
+            "\tif (NULL == sm || NULL == client)\n"
+            "\t\treturn -EFAULT;"
+        )
+        free_new = (
+            f"\tif (NULL == sm || NULL == client) {{ {marker}\n"
+            "\t\treturn -EFAULT;\n"
+            "\t}\n\n"
+            "\tmutex_lock(&client->cmd_lock);\n"
+            '\tpr_debug("%s: endter\\n",__func__);'
+        )
+        assert free_old in txt, "Anchor voice_snd_model_buf_free not found in model_loader.c"
+        txt = txt.replace(free_old, free_new, 1)
+
+        alloc_old = (
+            "\tmutex_lock(&client->cmd_lock);\n\n"
+            '\tpr_debug("%s: enter\\n",__func__);\n\n'
+            "\tif (NULL == sm || NULL == client)\n"
+            "\t\treturn -EFAULT;"
+        )
+        alloc_new = (
+            "\tif (NULL == sm || NULL == client)\n"
+            "\t\treturn -EFAULT;\n\n"
+            "\tmutex_lock(&client->cmd_lock);\n\n"
+            '\tpr_debug("%s: enter\\n",__func__);'
+        )
+        assert alloc_old in txt, "Anchor voice_snd_model_buf_alloc not found in model_loader.c"
+        return txt.replace(alloc_old, alloc_new, 1)
+
+    model_loader_path = os.path.join(kroot, "techpack/audio/dsp/model_loader.c")
+    if os.path.exists(model_loader_path):
+        patch_file(model_loader_path, "model_loader.c NULL check before mutex_lock fix", _model_loader_mutex)
+
+    def _tfa_container_null(txt: str) -> str:
+        marker = "/* COS17_TFA_CONTAINER_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\tblob = kmalloc(tfadsp_max_msg_size, GFP_KERNEL);\n"
+            "\t\t/* add command ID for multi-msg = 0x008015 */"
+        )
+        new = (
+            "\t\tblob = kmalloc(tfadsp_max_msg_size, GFP_KERNEL);\n"
+            f"\t\tif (!blob) {marker}\n"
+            "\t\t\treturn Tfa98xx_Error_Fail;\n"
+            "\t\t/* add command ID for multi-msg = 0x008015 */"
+        )
+        assert old in txt, "Anchor blob kmalloc not found in tfa_container.c"
+        return txt.replace(old, new, 1)
+
+    tfa_cnt_path = os.path.join(kroot, "techpack/audio/asoc/codecs/tfa9874/src/tfa_container.c")
+    if os.path.exists(tfa_cnt_path):
+        patch_file(tfa_cnt_path, "tfa_container.c blob NULL check fix", _tfa_container_null)
+
+    def _tfa98xx_rpc(txt: str) -> str:
+        marker = "/* COS17_TFA98XX_RPC_BOUNDS_FIX */"
+        if marker in txt:
+            return txt
+        rd_old = (
+            "\tstruct tfa98xx *tfa98xx = file->private_data;\n"
+            "\tuint8_t *buffer = NULL;\n"
+            "\tint ret = 0;\n\n"
+            "\tbuffer = kmalloc(count, GFP_KERNEL);"
+        )
+        rd_new = (
+            "\tstruct tfa98xx *tfa98xx = file->private_data;\n"
+            "\tuint8_t *buffer = NULL;\n"
+            "\tint ret = 0;\n\n"
+            f"\tif (!tfa98xx) {marker}\n"
+            "\t\treturn -ENODEV;\n"
+            "\tif (!count)\n"
+            "\t\treturn 0;\n"
+            "\tif (count > (64 * 1024))\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tbuffer = kmalloc(count, GFP_KERNEL);"
+        )
+        assert rd_old in txt, "Anchor tfa98xx_misc_device_rpc_read not found in tfa98xx.c"
+        txt = txt.replace(rd_old, rd_new, 1)
+
+        wr_old = (
+            "\tstruct tfa98xx *tfa98xx = file->private_data;\n"
+            "\tuint8_t *buffer;\n"
+            "\tint err = 0;\n\n"
+            "\tif (count == 0)\n"
+            "\t\treturn 0;\n\n"
+            "\t/* msg_file.name is not used */\n"
+            "\tbuffer = kmalloc(count, GFP_KERNEL);"
+        )
+        wr_new = (
+            "\tstruct tfa98xx *tfa98xx = file->private_data;\n"
+            "\tuint8_t *buffer;\n"
+            "\tint err = 0;\n\n"
+            "\tif (!tfa98xx)\n"
+            "\t\treturn -ENODEV;\n"
+            "\tif (count == 0)\n"
+            "\t\treturn 0;\n"
+            "\tif (count > (64 * 1024))\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\t/* msg_file.name is not used */\n"
+            "\tbuffer = kmalloc(count, GFP_KERNEL);"
+        )
+        assert wr_old in txt, "Anchor tfa98xx_misc_device_rpc_write not found in tfa98xx.c"
+        return txt.replace(wr_old, wr_new, 1)
+
+    if os.path.exists(tfa_strcpy_path):
+        patch_file(tfa_strcpy_path, "tfa98xx.c rpc read/write count bounds & NULL fix", _tfa98xx_rpc)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""

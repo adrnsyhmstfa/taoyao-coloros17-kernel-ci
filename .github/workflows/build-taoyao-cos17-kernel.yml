@@ -355,6 +355,13 @@ jobs:
           fi
           if [ -f techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c ]; then
             grep -q 'COS17_TFA98XX_STRCPY_FIX' techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c
+            grep -q 'COS17_TFA98XX_RPC_BOUNDS_FIX' techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c
+            grep -q 'COS17_TFA_CONTAINER_NULL_FIX' techpack/audio/asoc/codecs/tfa9874/src/tfa_container.c
+          fi
+          if [ -f techpack/audio/asoc/msm-pcm-q6-v2.c ]; then
+            grep -q 'COS17_MSM_PCM_MUTEX_FIX' techpack/audio/asoc/msm-pcm-q6-v2.c
+            grep -q 'COS17_MSM_COMPRESS_MUTEX_FIX' techpack/audio/asoc/msm-compress-q6-v2.c
+            grep -q 'COS17_MODEL_LOADER_MUTEX_FIX' techpack/audio/dsp/model_loader.c
           fi
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
