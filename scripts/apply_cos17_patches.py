@@ -5529,6 +5529,71 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(sde_cat_path):
         patch_file(sde_cat_path, "sde_hw_catalog.c sde_cfg deref before NULL fix", _sde_catalog_null)
 
+    # 32. Round 3 Camera fixes: cam_icp_hw_mgr mutex deadlocks + cam_ois_core NULL deref
+    def _cam_icp_mutex(txt: str) -> str:
+        marker = "/* COS17_CAM_ICP_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        cmd_old = (
+            "\trc = cam_packet_util_validate_cmd_desc(cmd_desc);\n"
+            "\tif (rc)\n"
+            "\t\treturn rc;"
+        )
+        cmd_new = (
+            "\trc = cam_packet_util_validate_cmd_desc(cmd_desc);\n"
+            "\tif (rc)\n"
+            f"\t\tgoto end; {marker}"
+        )
+        assert cmd_old in txt, "Anchor cam_packet_util_validate_cmd_desc not found in cam_icp_hw_mgr.c"
+        txt = txt.replace(cmd_old, cmd_new, 1)
+
+        pkt_old = (
+            "\tif (cam_packet_util_validate_packet(packet, prepare_args->remain_len))\n"
+            "\t\treturn -EINVAL;"
+        )
+        pkt_new = (
+            "\tif (cam_packet_util_validate_packet(packet, prepare_args->remain_len)) {\n"
+            "\t\tmutex_unlock(&ctx_data->ctx_mutex);\n"
+            "\t\treturn -EINVAL;\n"
+            "\t}"
+        )
+        assert pkt_old in txt, "Anchor cam_packet_util_validate_packet not found in cam_icp_hw_mgr.c"
+        return txt.replace(pkt_old, pkt_new, 1)
+
+    cam_icp_path = os.path.join(kroot, "techpack/camera/drivers/cam_icp/icp_hw/icp_hw_mgr/cam_icp_hw_mgr.c")
+    if os.path.exists(cam_icp_path):
+        patch_file(cam_icp_path, "cam_icp_hw_mgr.c mutex_unlock leak fixes", _cam_icp_mutex)
+
+    def _cam_ois_null(txt: str) -> str:
+        marker = "/* COS17_CAM_OIS_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tstruct device                     *dev = &(o_ctrl->pdev->dev);\n"
+            "\tstruct cam_sensor_i2c_reg_setting  i2c_reg_setting;\n"
+            "\tvoid                              *vaddr = NULL;\n\n"
+            "\tif (!o_ctrl) {\n"
+            '\t\tCAM_ERR(CAM_OIS, "Invalid Args");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}"
+        )
+        new = (
+            f"\tstruct device                     *dev; {marker}\n"
+            "\tstruct cam_sensor_i2c_reg_setting  i2c_reg_setting;\n"
+            "\tvoid                              *vaddr = NULL;\n\n"
+            "\tif (!o_ctrl || !o_ctrl->pdev) {\n"
+            '\t\tCAM_ERR(CAM_OIS, "Invalid Args");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n"
+            "\tdev = &(o_ctrl->pdev->dev);"
+        )
+        assert old in txt, "Anchor cam_ois_fw_download not found in cam_ois_core.c"
+        return txt.replace(old, new, 1)
+
+    cam_ois_path = os.path.join(kroot, "techpack/camera/drivers/cam_sensor_module/cam_ois/cam_ois_core.c")
+    if os.path.exists(cam_ois_path):
+        patch_file(cam_ois_path, "cam_ois_core.c o_ctrl/pdev deref before NULL fix", _cam_ois_null)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
