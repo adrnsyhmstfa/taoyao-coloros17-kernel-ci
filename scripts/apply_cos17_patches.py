@@ -8859,7 +8859,7 @@ static bool cos17_rkpvb_vaddr_to_off(const struct cos17_rkpvb_load *loads,
 	int i;
 
 	for (i = 0; i < nload; i++) {
-		if (va >= loads[i].va && va < loads[i].va + loads[i].sz) {
+		if (va >= loads[i].va && (va - loads[i].va) < loads[i].sz) {
 			*out_off = loads[i].off + (va - loads[i].va);
 			return true;
 		}
