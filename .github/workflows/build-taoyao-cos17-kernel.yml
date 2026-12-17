@@ -372,10 +372,13 @@ jobs:
             grep -q 'COS17_TFA98XX_STRCPY_FIX' techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c
             grep -q 'COS17_TFA98XX_RPC_BOUNDS_FIX' techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c
             grep -q 'COS17_TFA_CONTAINER_NULL_FIX' techpack/audio/asoc/codecs/tfa9874/src/tfa_container.c
+            grep -q 'COS17_TFA_CONTAINER_BUF_NULL_FIX' techpack/audio/asoc/codecs/tfa9874/src/tfa_container.c
+            grep -q 'COS17_TFA_DSP_KMALLOC_FIX' techpack/audio/asoc/codecs/tfa9874/src/tfa_dsp.c
           fi
           if [ -f techpack/audio/asoc/msm-pcm-q6-v2.c ]; then
             grep -q 'COS17_MSM_PCM_MUTEX_FIX' techpack/audio/asoc/msm-pcm-q6-v2.c
             grep -q 'COS17_MSM_COMPRESS_MUTEX_FIX' techpack/audio/asoc/msm-compress-q6-v2.c
+            grep -q 'COS17_MSM_TRANSCODE_MUTEX_FIX' techpack/audio/asoc/msm-transcode-loopback-q6-v2.c
             grep -q 'COS17_MODEL_LOADER_MUTEX_FIX' techpack/audio/dsp/model_loader.c
           fi
           if [ -f techpack/display/msm/dsi/dsi_ctrl.c ]; then
@@ -394,6 +397,11 @@ jobs:
           fi
           if [ -f drivers/pci/controller/pci-msm.c ]; then
             grep -q 'COS17_PCI_MSM_LIST_SAFE_FIX' drivers/pci/controller/pci-msm.c
+            grep -q 'COS17_PCI_MSM_PROBE_MUTEX_FIX' drivers/pci/controller/pci-msm.c
+          fi
+          if [ -f drivers/slimbus/slimbus.c ]; then
+            grep -q 'COS17_SLIMBUS_MUTEX_FIX' drivers/slimbus/slimbus.c
+            grep -q 'COS17_SLIM_MSM_OOB_FIX' drivers/slimbus/slim-msm.c
           fi
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
