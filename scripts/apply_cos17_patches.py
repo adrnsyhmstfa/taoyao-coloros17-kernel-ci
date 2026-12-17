@@ -4645,6 +4645,97 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(gf_spi_path):
         patch_file(gf_spi_path, "goodix_fod gf_spi.c deadlock, vreg & input double-free fix", _goodix_fod_spi)
 
+    # 20. drivers/input/touchscreen/goodix_9916/goodix_ts_core.c:
+    #     fix 0666 procfs permissions (use 0440), validate tx/rx/used_size bounds, and clean up tp_data_dump
+    def _goodix_procfs(txt: str) -> str:
+        marker = "/* COS17_GOODIX_PROCFS_FIX */"
+        if marker in txt:
+            return txt
+        raw_old = (
+            "\trx = info->buff[0];\n"
+            "\ttx = info->buff[1];\n"
+            '\tseq_printf(m, "TX:%d  RX:%d\\n", tx, rx);'
+        )
+        raw_new = (
+            "\trx = info->buff[0];\n"
+            "\ttx = info->buff[1];\n"
+            f"\tif (tx <= 0 || rx <= 0 || tx > 256 || rx > 256 || {marker}\n"
+            "\t    (size_t)2 + (size_t)2 * tx * rx > ARRAY_SIZE(info->buff)) {\n"
+            '\t\tts_err("Invalid rawdata dims tx=%d rx=%d", tx, rx);\n'
+            "\t\tret = -EINVAL;\n"
+            "\t\tgoto exit;\n"
+            "\t}\n"
+            '\tseq_printf(m, "TX:%d  RX:%d\\n", tx, rx);'
+        )
+        assert raw_old in txt, "Anchor rawdata_proc_show dims not found in goodix_ts_core.c"
+        txt = txt.replace(raw_old, raw_new, 1)
+
+        frm_old = (
+            "\tret = cd->hw_ops->get_frame_data(cd, info);\n"
+            "\tif (ret < 0 || info->used_size == 0)\n"
+            "\t\tgoto exit;"
+        )
+        frm_new = (
+            "\tret = cd->hw_ops->get_frame_data(cd, info);\n"
+            "\tif (ret < 0 || info->used_size <= 0 ||\n"
+            "\t    info->used_size > ARRAY_SIZE(info->buff))\n"
+            "\t\tgoto exit;"
+        )
+        assert frm_old in txt, "Anchor framedata_proc_show not found in goodix_ts_core.c"
+        txt = txt.replace(frm_old, frm_new, 1)
+
+        proc_old = (
+            "static void goodix_ts_procfs_init(struct goodix_ts_core *core_data)\n"
+            "{\n"
+            '\tif (!proc_mkdir("goodix_ts", NULL))\n'
+            "\t\treturn;\n"
+            '\tproc_create_data("tp_data_dump",\n'
+            "\t\t\t0666, NULL, &rawdata_proc_fops, core_data);\n"
+            '\tproc_create_data("goodix_ts/tp_capacitance_data",\n'
+            "\t\t\t0666, NULL, &rawdata_proc_fops, core_data);\n\n"
+            "\tif (core_data->bus->ic_type == IC_TYPE_BERLIN_D) {\n"
+            '\t\tproc_create_data("goodix_ts/get_frame_data",\n'
+            "\t\t\t\t0666, NULL, &framedata_proc_fops, core_data);\n"
+            "\t}\n"
+            "}\n\n"
+            "static void goodix_ts_procfs_exit(struct goodix_ts_core *core_data)\n"
+            "{\n"
+            '\tremove_proc_entry("goodix_ts/tp_capacitance_data", NULL);\n'
+            "\tif (core_data->bus->ic_type == IC_TYPE_BERLIN_D)\n"
+            '\t\tremove_proc_entry("goodix_ts/get_frame_data", NULL);\n'
+            '\tremove_proc_entry("goodix_ts", NULL);\n'
+            "}"
+        )
+        proc_new = (
+            "static void goodix_ts_procfs_init(struct goodix_ts_core *core_data)\n"
+            "{\n"
+            '\tif (!proc_mkdir("goodix_ts", NULL))\n'
+            "\t\treturn;\n"
+            '\tproc_create_data("tp_data_dump",\n'
+            "\t\t\t0440, NULL, &rawdata_proc_fops, core_data);\n"
+            '\tproc_create_data("goodix_ts/tp_capacitance_data",\n'
+            "\t\t\t0440, NULL, &rawdata_proc_fops, core_data);\n\n"
+            "\tif (core_data->bus->ic_type == IC_TYPE_BERLIN_D) {\n"
+            '\t\tproc_create_data("goodix_ts/get_frame_data",\n'
+            "\t\t\t\t0440, NULL, &framedata_proc_fops, core_data);\n"
+            "\t}\n"
+            "}\n\n"
+            "static void goodix_ts_procfs_exit(struct goodix_ts_core *core_data)\n"
+            "{\n"
+            '\tremove_proc_entry("tp_data_dump", NULL);\n'
+            '\tremove_proc_entry("goodix_ts/tp_capacitance_data", NULL);\n'
+            "\tif (core_data->bus->ic_type == IC_TYPE_BERLIN_D)\n"
+            '\t\tremove_proc_entry("goodix_ts/get_frame_data", NULL);\n'
+            '\tremove_proc_entry("goodix_ts", NULL);\n'
+            "}"
+        )
+        assert proc_old in txt, "Anchor goodix_ts_procfs_init/exit not found in goodix_ts_core.c"
+        return txt.replace(proc_old, proc_new, 1)
+
+    goodix_core_proc_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_ts_core.c")
+    if os.path.exists(goodix_core_proc_path):
+        patch_file(goodix_core_proc_path, "goodix_ts_core.c 0440 procfs & rawdata bounds fix", _goodix_procfs)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
