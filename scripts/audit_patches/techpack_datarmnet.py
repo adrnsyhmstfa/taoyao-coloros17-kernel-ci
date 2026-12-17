@@ -168,10 +168,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}",
                 "\trc = rmnet_descriptor_init(port);\n"
                 "\tif (rc) { /* COS17_RMNET_CONFIG_ERR_CLEANUP_FIX */\n"
-                "\t\trmnet_descriptor_deinit(port);\n"
                 "\t\tnetdev_rx_handler_unregister(real_dev);\n"
-                "\t\tdev_put(real_dev);\n"
+                "\t\trmnet_descriptor_deinit(port);\n"
                 "\t\tkfree(port);\n"
+                "\t\tdev_put(real_dev);\n"
                 "\t\treturn rc;\n"
                 "\t}",
             ),
