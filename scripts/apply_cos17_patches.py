@@ -9107,6 +9107,89 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(pcm_routing_path):
         patch_file(pcm_routing_path, "msm-pcm-routing-v2.c guard negative signed fe_id before array index", _pcm_routing_fe_bounds)
 
+    def _spcom_safety(txt: str) -> str:
+        marker = "/* COS17_SPCOM_SAFETY_FIX */"
+        if marker in txt:
+            return txt
+        pairs = [
+            (
+                "\tcdev = kzalloc(sizeof(*cdev), GFP_KERNEL);\n"
+                "\tif (!cdev) {\n"
+                "\t\tret = -ENOMEM;\n"
+                "\t\tgoto exit_unregister_drv;\n"
+                "\t}",
+                f"\tcdev = cdev_alloc(); {marker}\n"
+                "\tif (!cdev) {\n"
+                "\t\tret = -ENOMEM;\n"
+                "\t\tgoto exit_unregister_drv;\n"
+                "\t}",
+            ),
+            (
+                "\tcdev_init(cdev, &fops);\n"
+                "\tcdev->owner = THIS_MODULE;",
+                "\tcdev->ops = &fops;\n"
+                "\tcdev->owner = THIS_MODULE;",
+            ),
+            (
+                "exit_free_cdev:\n"
+                "\tkfree(cdev);",
+                "exit_free_cdev:\n"
+                "\tkobject_put(&cdev->kobj);",
+            ),
+            (
+                "\tmutex_lock(&ch->lock);\n"
+                "\tdevice_destroy(spcom_dev->driver_class, ch->devt);\n"
+                "\tkfree(ch->cdev);\n"
+                "\tmutex_unlock(&ch->lock);",
+                "\tmutex_lock(&ch->lock);\n"
+                "\tdevice_destroy(spcom_dev->driver_class, ch->devt);\n"
+                "\tif (ch->cdev) {\n"
+                "\t\tcdev_del(ch->cdev);\n"
+                "\t\tch->cdev = NULL;\n"
+                "\t}\n"
+                "\tmutex_unlock(&ch->lock);",
+            ),
+            (
+                "\t\tif (ch->rpmsg_abort) {\n"
+                "\t\t\tif (ch->rpmsg_rx_buf) {\n"
+                '\t\t\t\tspcom_pr_dbg("ch [%s] rx aborted free %zd bytes\\n",\n'
+                "\t\t\t\t\tch->name, ch->actual_rx_size);\n"
+                "\t\t\t\tkfree(ch->rpmsg_rx_buf);\n"
+                "\t\t\t\tch->actual_rx_size = 0;\n"
+                "\t\t\t}\n"
+                "\t\t\tgoto rx_aborted;\n"
+                "\t\t}",
+                "\t\tif (ch->rpmsg_abort) {\n"
+                "\t\t\tif (ch->rpmsg_rx_buf) {\n"
+                '\t\t\t\tspcom_pr_dbg("ch [%s] rx aborted free %zd bytes\\n",\n'
+                "\t\t\t\t\tch->name, ch->actual_rx_size);\n"
+                "\t\t\t\tkfree(ch->rpmsg_rx_buf);\n"
+                "\t\t\t\tch->rpmsg_rx_buf = NULL;\n"
+                "\t\t\t\tch->actual_rx_size = 0;\n"
+                "\t\t\t}\n"
+                "\t\t\tgoto rx_aborted;\n"
+                "\t\t}",
+            ),
+            (
+                "\tif (!ch) {\n"
+                '\t\tspcom_pr_err("%s: invalid ch\\n", ch->name);\n'
+                "\t\treturn -EINVAL;\n"
+                "\t}",
+                "\tif (!ch) {\n"
+                '\t\tspcom_pr_err("invalid ch\\n");\n'
+                "\t\treturn -EINVAL;\n"
+                "\t}",
+            ),
+        ]
+        for idx, (old, new) in enumerate(pairs, 1):
+            assert txt.count(old) == 1, f"spcom.c anchor pair {idx} count={txt.count(old)}"
+            txt = txt.replace(old, new, 1)
+        return txt
+
+    spcom_path = os.path.join(kroot, "drivers/soc/qcom/spcom.c")
+    if os.path.exists(spcom_path):
+        patch_file(spcom_path, "spcom.c fix cdev UAF, rpmsg_rx_buf double-free, and NULL deref", _spcom_safety)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
