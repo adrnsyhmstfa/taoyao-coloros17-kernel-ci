@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 3 / 127 (2.4%)
-- **Audited Compiled `.c` Files:** 33 / 3,860 (0.9%)
-- **New Bugs Fixed (Post-`199352c`):** 15
+- **Audited Folders:** 4 / 127 (3.1%)
+- **Audited Compiled `.c` Files:** 82 / 3,860 (2.1%)
+- **New Bugs Fixed (Post-`199352c`):** 25
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -48,8 +48,8 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 |---|---:|---:|---|---:|---|---|
 | `techpack/stub` | 1 | 0 | `[x]` Clean | 0 | `4cad048` | Full manual read of `stub.c` (empty stub only) |
 | `techpack/datarmnet` | 13 | 1 | `[x]` Fixed | 8 | `47c9d29` | `rmnet_genl` div0 & skb leak, `rmnet_descriptor` ack OOB/NULL deinit, `rmnet_config` RCU teardown/err leak, `rmnet_handlers` & `rmnet_map_data` u16 underflows, `rmnet_map_command` bounds (13/13 `.o` OK) |
-| `techpack/video` | 19 | 1 | `[x]` Fixed | 7 | `techpack_video` | `hfi_common` ioremap rc=0 & `__handle_reset_clk` ERR_PTR/rc=0, `res_parse` `of_parse_phandle` NULL/`of_node_put`/`cb_lock`, `msm_vidc_common` `dpb_extra_binfo` leak & `!inst` order, `msm_vidc_debug` EINVAL fallthrough (19/19 `.o` OK) |
-| `techpack/dataipa` | 49 | 1 | `[ ]` Pending | 0 | — | — |
+| `techpack/video` | 19 | 1 | `[x]` Fixed | 7 | `63bec7e` | `hfi_common` ioremap rc=0 & `__handle_reset_clk` ERR_PTR/rc=0, `res_parse` `of_parse_phandle` NULL/`of_node_put`/`cb_lock`, `msm_vidc_common` `dpb_extra_binfo` leak & `!inst` order, `msm_vidc_debug` EINVAL fallthrough (19/19 `.o` OK) |
+| `techpack/dataipa` | 49 | 1 | `[x]` Fixed | 10 | `techpack_dataipa` | `ipa_wdi3_i` ioremap NULL+leak, `ipa.c` `log_buffer[0]` OOM/RM ioctl refcount leak/compat copy, `ipa_odl` & `rmnet_ipa` stack leaks/copy_to_user, `ipa_gsb` skb bounds, `ipa_flt`/`ipa_wigig_i` neg index, `ipa_qmi_service` OOM leak (8/8 modified `.o` OK, 49/49 AST pass) |
 | `techpack/audio` | 128 | 23 | `[ ]` Pending | 0 | — | — |
 | `techpack/display` | 137 | 23 | `[ ]` Pending | 0 | — | — |
 | `techpack/camera` | 140 | 15 | `[ ]` Pending | 0 | — | — |
@@ -225,6 +225,23 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
   6. `msm_vidc_common.c` (`set_dpb_only_buffers`, `msm_comm_set_recon_buffers`): Freed `inst->dpb_extra_binfo` (and cleared pointer to `NULL`) when `msm_comm_smem_alloc` fails instead of calling `kfree(NULL binfo)`, and initialized `buf_list` after `if (!inst)`.
   7. `msm_vidc_debug.c` (`debug_level_write`): Added missing `goto exit;` after `rc = -EINVAL;` so invalid bounds/offsets do not fall through to `simple_write_to_buffer`.
 - **Verification:** `apply_cos17_patches.py` 2× idempotent (`0` diffs on pass 2); all 19/19 `techpack/video/msm/vidc/*.o` compiled with Clang (`RC=0`, `0` warnings/errors, including extra AST warning pass).
+
+### 4. `techpack/dataipa` (49 `.c` files — 10 Bugs Fixed)
+- **Scope:** All 49 compiled files under `techpack/dataipa/` (respecting pre-`199352c` fix in `ipa_uc_holb_monitor.c`).
+- **Patch Module:** `scripts/audit_patches/techpack_dataipa.py`
+- **Findings & Fixes:**
+  1. `ipa_wdi3_i.c` (`ipa3_conn_wdi3_pipes`): Added missing `NULL` checks after both `ioremap()` doorbell mappings (previously immediate NULL deref in `iowrite32`), and added missing `iounmap(db_addr)` after both writes (preventing double ioremap leak).
+  2. `ipa.c` (`ipa3_init_active_clients_log` — spotted via Clang AST `-Wtautological-pointer-compare`): Fixed `log_buffer == NULL` array check to `log_buffer[0] == NULL || !active_clients_table_buf` with cleanup on OOM.
+  3. `ipa.c` (`ipa3_ioctl`): Replaced direct `return -EINVAL;` in `IPA_IOC_RM_ADD_DEPENDENCY` / `IPA_IOC_RM_DEL_DEPENDENCY` with `retval = -EINVAL; break;` so `IPA_ACTIVE_CLIENTS_DEC_SIMPLE()` runs (preventing permanent IPA clock refcount leak).
+  4. `ipa.c` (`compat_ipa3_nat_ipv6ct_alloc_table`, `compat_ipa3_ioctl`): Zero-initialized stack structs (`table_alloc32`, `nat_mem32`, `nat_mem`) and returned `-EFAULT` instead of positive uncopied byte counts from `copy_from_user`/`copy_to_user`.
+  5. `ipa_odl.c` (`ipa_adpl_ioctl`): Zero-initialized stack struct `odl_pipe_info` before partial field assignment and `copy_to_user`.
+  6. `rmnet_ipa.c` (`ipa3_wwan_ioctl`): Zero-initialized `ext_ioctl_data` and `ioctl_data` stack structs (eliminating `if_name`/union stack leaks on `GET_LLP`/`GET_QOS`/`GET_OPMODE`), and added `break;` on `copy_to_user` failure before `copy_from_user` in `RMNET_IOCTL_GET_EPID` and `RMNET_IOCTL_GET_EP_PAIR`.
+  7. `ipa_gsb.c` (`ipa_gsb_ipa_notify_cb`): Added `skb->len < sizeof(struct ipa_gsb_mux_hdr)` validation before reading `mux_hdr->iface_hdl` and dropped dead `u8 hdl < 0` test.
+  8. `ipa_flt.c` (`__ipa_add_ep_flt_rule`): Added `ipa_ep_idx < 0` guard before indexing `ipa3_ctx->flt_tbl[ipa_ep_idx][ip]`.
+  9. `ipa_wigig_i.c` (`ipa3_wigig_disconn_pipe`): Guarded any negative `ipa_ep_idx < 0` (not just `== -1`) before indexing `ipa3_ctx->ep[ipa_ep_idx]`.
+  10. `ipa_qmi_service.c` (`ipa3_qmi_service_init_worker`): Freed `ipa3_qmi_ctx` on `destroy_ipa_A7_svc_wq` when `ipa3_svc_handle` `vzalloc()` fails.
+- **Verification:** `apply_cos17_patches.py` 2× idempotent (`0` diffs on pass 2); all 8/8 newly modified `.o` targets compiled with Clang (`RC=0`, `0` warnings/errors), and all 49/49 `techpack/dataipa` files compiled cleanly under Clang extra AST warnings (`RC=0`).
+
 
 
 
