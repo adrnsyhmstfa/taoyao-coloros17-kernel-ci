@@ -6077,6 +6077,85 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(xiaomi_touch_r3_path):
         patch_file(xiaomi_touch_r3_path, "xiaomi_touch.c strip raw kernel/phys addr dmesg leak", _xiaomi_touch_no_kaslr_leak)
 
+    # 36. Round 4 Camera mutex deadlock fixes: cam_sensor_core, cam_lrme_hw_core, cam_top_tpg_ver1
+    def _cam_sensor_mutex(txt: str) -> str:
+        marker = "/* COS17_CAM_SENSOR_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\t\trc = s_ctrl->bridge_intf.crm_cb->notify_timer(&timer);\n"
+            "\t\t\tif (rc) {\n"
+            "\t\t\t\tCAM_ERR(CAM_SENSOR,\n"
+            '\t\t\t\t\t"Enable CRM SOF freeze timer failed rc: %d",\n'
+            "\t\t\t\t\trc);\n"
+            "\t\t\t\treturn rc;\n"
+            "\t\t\t}"
+        )
+        new = (
+            "\t\t\trc = s_ctrl->bridge_intf.crm_cb->notify_timer(&timer);\n"
+            "\t\t\tif (rc) {\n"
+            "\t\t\t\tCAM_ERR(CAM_SENSOR,\n"
+            '\t\t\t\t\t"Enable CRM SOF freeze timer failed rc: %d",\n'
+            "\t\t\t\t\trc);\n"
+            f"\t\t\t\tgoto release_mutex; {marker}\n"
+            "\t\t\t}"
+        )
+        assert old in txt, "Anchor notify_timer return rc not found in cam_sensor_core.c"
+        return txt.replace(old, new, 1)
+
+    cam_sensor_r4_path = os.path.join(kroot, "techpack/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_core.c")
+    if os.path.exists(cam_sensor_r4_path):
+        patch_file(cam_sensor_r4_path, "cam_sensor_core.c notify_timer mutex_unlock leak fix", _cam_sensor_mutex)
+
+    def _cam_lrme_mutex(txt: str) -> str:
+        marker = "/* COS17_CAM_LRME_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tif (lrme_core->req_submit != NULL) {\n"
+            '\t\tCAM_ERR(CAM_LRME, "req_submit is not NULL");\n'
+            "\t\treturn -EBUSY;\n"
+            "\t}"
+        )
+        new = (
+            "\tif (lrme_core->req_submit != NULL) {\n"
+            '\t\tCAM_ERR(CAM_LRME, "req_submit is not NULL");\n'
+            f"\t\tmutex_unlock(&lrme_hw->hw_mutex); {marker}\n"
+            "\t\treturn -EBUSY;\n"
+            "\t}"
+        )
+        assert old in txt, "Anchor req_submit mutex_unlock leak not found in cam_lrme_hw_core.c"
+        return txt.replace(old, new, 1)
+
+    cam_lrme_path = os.path.join(kroot, "techpack/camera/drivers/cam_lrme/lrme_hw_mgr/lrme_hw/cam_lrme_hw_core.c")
+    if os.path.exists(cam_lrme_path):
+        patch_file(cam_lrme_path, "cam_lrme_hw_core.c hw_mutex unlock leak fix", _cam_lrme_mutex)
+
+    def _cam_tpg_mutex(txt: str) -> str:
+        marker = "/* COS17_CAM_TPG_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\trc = cam_top_tpg_get_format(reserv->in_port[0]->format,\n"
+            "\t\t\t&encode_format);\n"
+            "\t\tif (rc)\n"
+            "\t\t\treturn rc;\n\n"
+            "\t\ttpg_data->dt_cfg[i].data_type = reserv->in_port[i]->dt;"
+        )
+        new = (
+            "\t\trc = cam_top_tpg_get_format(reserv->in_port[i]->format,\n"
+            "\t\t\t&encode_format);\n"
+            "\t\tif (rc)\n"
+            f"\t\t\tgoto error; {marker}\n\n"
+            "\t\ttpg_data->dt_cfg[i].data_type = reserv->in_port[i]->dt;"
+        )
+        assert old in txt, "Anchor multi-DT get_format not found in cam_top_tpg_ver1.c"
+        return txt.replace(old, new, 1)
+
+    cam_tpg_path = os.path.join(kroot, "techpack/camera/drivers/cam_isp/isp_hw_mgr/isp_hw/top_tpg/cam_top_tpg_ver1.c")
+    if os.path.exists(cam_tpg_path):
+        patch_file(cam_tpg_path, "cam_top_tpg_ver1.c mutex_unlock & port index fix", _cam_tpg_mutex)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
