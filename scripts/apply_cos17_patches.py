@@ -628,20 +628,29 @@ def patch_ikconfig_app_stealth(kroot: str) -> None:
 
 
 def patch_nomount_stealth(kroot: str) -> None:
-    """Prevent built-in NoMount from creating world-readable /sys/module/nomount/version via __modver."""
+    """Prevent built-in NoMount from creating /sys/module/nomount/version and close add_key('nomount') -EPERM/-ENODEV oracle."""
     def _nomount(txt: str) -> str:
-        marker = "COS17_NOMOUNT_NO_SYSFS_MODVER"
-        if marker in txt:
-            return txt
-        target = "MODULE_VERSION(NOMOUNT_VERSION);"
-        assert target in txt, "Anchor MODULE_VERSION(NOMOUNT_VERSION); not found in fs/nomount/nomount.c"
-        return txt.replace(
-            target,
-            f"/* {marker}: omit built-in /sys/module/nomount/version */",
-            1,
-        )
+        marker_ver = "COS17_NOMOUNT_NO_SYSFS_MODVER"
+        marker_key = "COS17_NOMOUNT_NO_KEY_ORACLE"
+        if marker_ver not in txt:
+            target = "MODULE_VERSION(NOMOUNT_VERSION);"
+            assert target in txt, "Anchor MODULE_VERSION(NOMOUNT_VERSION); not found in fs/nomount/nomount.c"
+            txt = txt.replace(
+                target,
+                f"/* {marker_ver}: omit built-in /sys/module/nomount/version */",
+                1,
+            )
+        if marker_key not in txt:
+            key_old = "    if (!capable(CAP_SYS_ADMIN)) return -EPERM;"
+            assert key_old in txt, "Anchor nm_key_preparse CAP_SYS_ADMIN check not found in fs/nomount/nomount.c"
+            txt = txt.replace(
+                key_old,
+                f"    if (!capable(CAP_SYS_ADMIN)) return -ENODEV; /* {marker_key} */",
+                1,
+            )
+        return txt
 
-    patch_file(os.path.join(kroot, "fs/nomount/nomount.c"), "NoMount strip built-in MODULE_VERSION sysfs entry", _nomount)
+    patch_file(os.path.join(kroot, "fs/nomount/nomount.c"), "NoMount sysfs modver strip & add_key oracle stealth fix", _nomount)
 
 
 def patch_bbg_safety(kroot: str) -> None:

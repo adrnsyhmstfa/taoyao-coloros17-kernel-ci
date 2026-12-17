@@ -333,6 +333,7 @@ jobs:
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
             grep -q '^CONFIG_NOMOUNT=y$' out/.config
             grep -q 'COS17_NOMOUNT_NO_SYSFS_MODVER' fs/nomount/nomount.c
+            grep -q 'COS17_NOMOUNT_NO_KEY_ORACLE' fs/nomount/nomount.c
             assert_absent '^MODULE_VERSION(' fs/nomount/nomount.c
           fi
           if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
