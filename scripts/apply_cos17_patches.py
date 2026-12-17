@@ -4869,6 +4869,144 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(cam_sens_path):
         patch_file(cam_sens_path, "cam_sensor_core.c copy_from_user check fix", _cam_sensor_cfu)
 
+    # 22. drivers/nfc/qti/{nfc_i2c_drv.c,nfc_common.c}:
+    #     fix unlocked irq_enabled race, NULL check before &nfc_dev->i2c_dev,
+    #     zero-length ZERO_SIZE_PTR write, and probe init ordering before cdev_add/device_create
+    def _nfc_i2c(txt: str) -> str:
+        marker = "/* COS17_NFC_I2C_FIX */"
+        if marker in txt:
+            return txt
+        rd_old = (
+            "\tstruct nfc_dev *nfc_dev = filp->private_data;\n"
+            "\tstruct i2c_dev *i2c_dev = &nfc_dev->i2c_dev;\n\n"
+            "\tif (!nfc_dev)\n"
+            "\t\treturn -ENODEV;"
+        )
+        rd_new = (
+            f"\tstruct nfc_dev *nfc_dev = filp->private_data; {marker}\n"
+            "\tstruct i2c_dev *i2c_dev;\n\n"
+            "\tif (!nfc_dev)\n"
+            "\t\treturn -ENODEV;\n"
+            "\ti2c_dev = &nfc_dev->i2c_dev;"
+        )
+        assert rd_old in txt, "Anchor nfc_i2c_dev_read header not found in nfc_i2c_drv.c"
+        txt = txt.replace(rd_old, rd_new, 1)
+
+        irq_old = (
+            "\t\t\tif (!i2c_dev->irq_enabled) {\n"
+            "\t\t\t\ti2c_dev->irq_enabled = true;\n"
+            "\t\t\t\tenable_irq(i2c_dev->client->irq);\n"
+            "\t\t\t}"
+        )
+        irq_new = "\t\t\ti2c_enable_irq(nfc_dev);"
+        assert irq_old in txt, "Anchor unlocked enable_irq not found in nfc_i2c_drv.c"
+        txt = txt.replace(irq_old, irq_new, 1)
+
+        wr_old = (
+            "\tif (!nfc_dev) {\n"
+            "\t\tret = -ENODEV;\n"
+            "\t\tgoto out;\n"
+            "\t}\n\n"
+            "\tif (count > nfc_dev->kbuflen) {"
+        )
+        wr_new = (
+            "\tif (!nfc_dev) {\n"
+            "\t\tret = -ENODEV;\n"
+            "\t\tgoto out;\n"
+            "\t}\n\n"
+            "\tif (!count) {\n"
+            "\t\tret = 0;\n"
+            "\t\tgoto out;\n"
+            "\t}\n\n"
+            "\tif (count > nfc_dev->kbuflen) {"
+        )
+        assert wr_old in txt, "Anchor nfc_i2c_dev_write not found in nfc_i2c_drv.c"
+        return txt.replace(wr_old, wr_new, 1)
+
+    nfc_i2c_path = os.path.join(kroot, "drivers/nfc/qti/nfc_i2c_drv.c")
+    if os.path.exists(nfc_i2c_path):
+        patch_file(nfc_i2c_path, "nfc_i2c_drv.c irq lock & zero write fix", _nfc_i2c)
+
+    def _nfc_common(txt: str) -> str:
+        marker = "/* COS17_NFC_COMMON_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tcdev_init(&nfc_dev->c_dev, nfc_fops);\n"
+            "\tret = cdev_add(&nfc_dev->c_dev, nfc_dev->devno, count);\n"
+            "\tif (ret < 0) {\n"
+            '\t\tpr_err("%s: failed to add cdev ret %d\\n", __func__, ret);\n'
+            "\t\tclass_destroy(nfc_dev->nfc_class);\n"
+            "\t\tunregister_chrdev_region(nfc_dev->devno, count);\n"
+            "\t\treturn ret;\n"
+            "\t}\n"
+            "\tnfc_dev->nfc_device = device_create(nfc_dev->nfc_class, NULL,\n"
+            "\t\t\t\t\t    nfc_dev->devno, nfc_dev, devname);\n"
+            "\tif (IS_ERR(nfc_dev->nfc_device)) {\n"
+            "\t\tret = PTR_ERR(nfc_dev->nfc_device);\n"
+            '\t\tpr_err("%s: failed to create the device ret %d\\n",\n'
+            "\t\t\t__func__, ret);\n"
+            "\t\tcdev_del(&nfc_dev->c_dev);\n"
+            "\t\tclass_destroy(nfc_dev->nfc_class);\n"
+            "\t\tunregister_chrdev_region(nfc_dev->devno, count);\n"
+            "\t\treturn ret;\n"
+            "\t}\n\n"
+            "\tnfc_dev->ipcl = ipc_log_context_create(NUM_OF_IPC_LOG_PAGES,\n"
+            "\t\t\t\t\t\tdev_name(nfc_dev->nfc_device), 0);\n\n"
+            "\tnfc_dev->kbuflen = MAX_BUFFER_SIZE;\n"
+            "\tnfc_dev->kbuf = kzalloc(MAX_BUFFER_SIZE, GFP_KERNEL | GFP_DMA);\n"
+            "\tif (!nfc_dev->kbuf) {\n"
+            "\t\tnfc_misc_remove(nfc_dev, count);\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n\n"
+            "\tnfc_dev->cold_reset.rsp_pending = false;\n"
+            "\tnfc_dev->cold_reset.is_nfc_enabled = false;\n"
+            "\tinit_waitqueue_head(&nfc_dev->cold_reset.read_wq);"
+        )
+        new = (
+            f"\tnfc_dev->kbuflen = MAX_BUFFER_SIZE; {marker}\n"
+            "\tnfc_dev->kbuf = kzalloc(MAX_BUFFER_SIZE, GFP_KERNEL | GFP_DMA);\n"
+            "\tif (!nfc_dev->kbuf) {\n"
+            "\t\tclass_destroy(nfc_dev->nfc_class);\n"
+            "\t\tunregister_chrdev_region(nfc_dev->devno, count);\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\tnfc_dev->cold_reset.rsp_pending = false;\n"
+            "\tnfc_dev->cold_reset.is_nfc_enabled = false;\n"
+            "\tinit_waitqueue_head(&nfc_dev->cold_reset.read_wq);\n\n"
+            "\tcdev_init(&nfc_dev->c_dev, nfc_fops);\n"
+            "\tret = cdev_add(&nfc_dev->c_dev, nfc_dev->devno, count);\n"
+            "\tif (ret < 0) {\n"
+            '\t\tpr_err("%s: failed to add cdev ret %d\\n", __func__, ret);\n'
+            "\t\tkfree(nfc_dev->kbuf);\n"
+            "\t\tnfc_dev->kbuf = NULL;\n"
+            "\t\tclass_destroy(nfc_dev->nfc_class);\n"
+            "\t\tunregister_chrdev_region(nfc_dev->devno, count);\n"
+            "\t\treturn ret;\n"
+            "\t}\n"
+            "\tnfc_dev->nfc_device = device_create(nfc_dev->nfc_class, NULL,\n"
+            "\t\t\t\t\t    nfc_dev->devno, nfc_dev, devname);\n"
+            "\tif (IS_ERR(nfc_dev->nfc_device)) {\n"
+            "\t\tret = PTR_ERR(nfc_dev->nfc_device);\n"
+            '\t\tpr_err("%s: failed to create the device ret %d\\n",\n'
+            "\t\t\t__func__, ret);\n"
+            "\t\tcdev_del(&nfc_dev->c_dev);\n"
+            "\t\tkfree(nfc_dev->kbuf);\n"
+            "\t\tnfc_dev->kbuf = NULL;\n"
+            "\t\tclass_destroy(nfc_dev->nfc_class);\n"
+            "\t\tunregister_chrdev_region(nfc_dev->devno, count);\n"
+            "\t\treturn ret;\n"
+            "\t}\n\n"
+            "\tnfc_dev->ipcl = ipc_log_context_create(NUM_OF_IPC_LOG_PAGES,\n"
+            "\t\t\t\t\t\tdev_name(nfc_dev->nfc_device), 0);"
+        )
+        assert old in txt, "Anchor nfc_misc_probe not found in nfc_common.c"
+        return txt.replace(old, new, 1)
+
+    nfc_common_path = os.path.join(kroot, "drivers/nfc/qti/nfc_common.c")
+    if os.path.exists(nfc_common_path):
+        patch_file(nfc_common_path, "nfc_common.c probe init order fix", _nfc_common)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
