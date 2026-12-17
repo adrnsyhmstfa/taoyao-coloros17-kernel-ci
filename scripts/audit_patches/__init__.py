@@ -2,8 +2,9 @@
 
 from typing import Callable
 
+from . import techpack_datarmnet
+
 
 def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     """Apply all systematic per-folder kernel audit fixes in order."""
-    # Wave 1 (techpack/*) and subsequent waves register here per folder.
-    _ = (kroot, patch_file)
+    techpack_datarmnet.apply(kroot, patch_file)
