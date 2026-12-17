@@ -286,7 +286,8 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
         sc("--enable", "FGETPRIORITY")
 
     # Strip debug / profiler / dead foreign driver & test / legacy attack-surface overhead
-    # (keep IKCONFIG_PROC=y for Android 17 system_server & STACKPROTECTOR_STRONG=y for kernel hardening;
+    # (keep IKCONFIG_PROC=y for Android 17 system_server, STACKPROTECTOR_STRONG=y for kernel hardening,
+    #  and TIPC=y because Qualcomm SM7325 /vendor/bin/netmgrd requires AF_TIPC in netmgr_tipc_listener_init;
     #  app-level stealth is enforced in kernel/configs.c via app_id >= 10000 open+read gate)
     if args.strip_debug:
         for opt in (
@@ -306,7 +307,7 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
             "SCSI_UFS_HISI", "PCIE_KIRIN", "THERMAL_EMULATION",
             "NETFILTER_XT_TARGET_TRACE",
             "TOUCHSCREEN_SYNAPTICS_DSX_TEST_REPORTING",
-            "TIPC", "IO_URING",
+            "IO_URING",
             "ARCH_HISI", "ARCH_SUNXI", "MTK_TIMER",
             "SERIAL_SPRD", "SERIAL_SPRD_CONSOLE", "PINCTRL_AMD",
             "ANDROID_VSOC", "USB_DUMMY_HCD", "USB_GSPCA", "XZ_DEC_X86",

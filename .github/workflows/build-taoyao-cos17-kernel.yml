@@ -262,6 +262,7 @@ jobs:
           grep -q '^CONFIG_SECCOMP_FILTER=y$' out/.config
           grep -q '^CONFIG_MEDIA_CAMERA_SUPPORT=y$' out/.config
           grep -q '^CONFIG_VIDEO_DEV=y$' out/.config
+          grep -q '^CONFIG_TIPC=y$' out/.config
           grep -q '^CONFIG_CRYPTO_CHACHA20_NEON=y$' out/.config
           grep -q '^CONFIG_CRYPTO_POLY1305_NEON=y$' out/.config
           grep -q '^CONFIG_CRYPTO_NHPOLY1305_NEON=y$' out/.config
@@ -348,7 +349,6 @@ jobs:
             assert_absent '^CONFIG_THERMAL_EMULATION=y$' out/.config
             assert_absent '^CONFIG_NETFILTER_XT_TARGET_TRACE=y$' out/.config
             assert_absent '^CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_TEST_REPORTING=y$' out/.config
-            assert_absent '^CONFIG_TIPC=y$' out/.config
             assert_absent '^CONFIG_IO_URING=y$' out/.config
             assert_absent '^CONFIG_ARCH_HISI=y$' out/.config
             assert_absent '^CONFIG_ARCH_SUNXI=y$' out/.config
