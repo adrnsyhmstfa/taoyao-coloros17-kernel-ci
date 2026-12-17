@@ -9568,6 +9568,158 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(pcie_qcom_path):
         patch_file(pcie_qcom_path, "pcie-qcom.c fix pm_runtime_get_sync refcount leak in probe", _pcie_qcom_pm_leak)
 
+    def _cvp_list_cursor(txt: str) -> str:
+        marker = "/* COS17_CVP_LIST_CURSOR_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tif (core->ssr_type == SSR_SESSION_ABORT) {\n"
+            "\t\tstruct msm_cvp_inst *inst = NULL, *s;\n\n"
+            '\t\tdprintk(CVP_ERR, "Session abort triggered\\n");\n'
+            "\t\tlist_for_each_entry(inst, &core->instances, list) {\n"
+            "\t\t\tdprintk(CVP_WARN,\n"
+            '\t\t\t\t"Session to abort: inst %#x cmd %x ref %x\\n",\n'
+            "\t\t\t\tinst, inst->cur_cmd_type,\n"
+            "\t\t\t\tkref_read(&inst->kref));\n"
+            "\t\t\tbreak;\n"
+            "\t\t}"
+        )
+        new = (
+            "\tif (core->ssr_type == SSR_SESSION_ABORT) {\n"
+            f"\t\tstruct msm_cvp_inst *inst = NULL, *tmp, *s; {marker}\n\n"
+            '\t\tdprintk(CVP_ERR, "Session abort triggered\\n");\n'
+            "\t\tlist_for_each_entry(tmp, &core->instances, list) {\n"
+            "\t\t\tinst = tmp;\n"
+            "\t\t\tdprintk(CVP_WARN,\n"
+            '\t\t\t\t"Session to abort: inst %#x cmd %x ref %x\\n",\n'
+            "\t\t\t\tinst, inst->cur_cmd_type,\n"
+            "\t\t\t\tkref_read(&inst->kref));\n"
+            "\t\t\tbreak;\n"
+            "\t\t}"
+        )
+        assert txt.count(old) == 1, f"msm_cvp_common.c anchor count={txt.count(old)}"
+        return txt.replace(old, new, 1)
+
+    cvp_list_path = os.path.join(kroot, "drivers/media/platform/msm/cvp/msm_cvp_common.c")
+    if os.path.exists(cvp_list_path):
+        patch_file(cvp_list_path, "msm_cvp_common.c fix list_for_each_entry OOB cursor check", _cvp_list_cursor)
+
+    def _qcrypto_list_cursor(txt: str) -> str:
+        marker = "/* COS17_QCRYPTO_LIST_CURSOR_FIX */"
+        if marker in txt:
+            return txt
+        pairs = [
+            (
+                "\tstruct crypto_engine *entry = NULL;\n"
+                "\tunsigned long flags;\n\n"
+                "\tspin_lock_irqsave(&cp->lock, flags);\n"
+                "\tlist_for_each_entry(entry, &cp->engine_list, elist) {\n"
+                "\t\tif (entry->ce_device == device)\n"
+                "\t\t\tbreak;\n"
+                "\t}\n"
+                "\tspin_unlock_irqrestore(&cp->lock, flags);\n\n"
+                "\tif (((entry != NULL) && (entry->ce_device != device)) ||\n"
+                "\t\t(entry == NULL)) {\n"
+                '\t\tpr_err("Device node for CE device %d NOT FOUND!!\\n",\n'
+                "\t\t\t\tdevice);\n"
+                "\t\treturn NULL;\n"
+                "\t}\n\n"
+                "\treturn entry;",
+                f"\tstruct crypto_engine *entry, *found = NULL; {marker}\n"
+                "\tunsigned long flags;\n\n"
+                "\tspin_lock_irqsave(&cp->lock, flags);\n"
+                "\tlist_for_each_entry(entry, &cp->engine_list, elist) {\n"
+                "\t\tif (entry->ce_device == device) {\n"
+                "\t\t\tfound = entry;\n"
+                "\t\t\tbreak;\n"
+                "\t\t}\n"
+                "\t}\n"
+                "\tspin_unlock_irqrestore(&cp->lock, flags);\n\n"
+                "\tif (!found) {\n"
+                '\t\tpr_err("Device node for CE device %d NOT FOUND!!\\n",\n'
+                "\t\t\t\tdevice);\n"
+                "\t\treturn NULL;\n"
+                "\t}\n\n"
+                "\treturn found;",
+            ),
+            (
+                "\tstruct crypto_engine *entry = NULL;\n"
+                "\tunsigned long flags;\n\n"
+                "\tspin_lock_irqsave(&cp->lock, flags);\n"
+                "\tlist_for_each_entry(entry, &cp->engine_list, elist) {\n"
+                "\t\tif ((entry->ce_device == device) &&\n"
+                "\t\t\t(entry->ce_hw_instance == hw_instance))\n"
+                "\t\t\tbreak;\n"
+                "\t}\n"
+                "\tspin_unlock_irqrestore(&cp->lock, flags);\n\n"
+                "\tif (((entry != NULL) &&\n"
+                "\t\t((entry->ce_device != device)\n"
+                "\t\t|| (entry->ce_hw_instance != hw_instance)))\n"
+                "\t\t|| (entry == NULL)) {\n"
+                '\t\tpr_err("Device node for CE device %d NOT FOUND!!\\n",\n'
+                "\t\t\t\t\t\t device);\n"
+                "\t\treturn NULL;\n"
+                "\t}\n"
+                "\treturn entry;",
+                "\tstruct crypto_engine *entry, *found = NULL;\n"
+                "\tunsigned long flags;\n\n"
+                "\tspin_lock_irqsave(&cp->lock, flags);\n"
+                "\tlist_for_each_entry(entry, &cp->engine_list, elist) {\n"
+                "\t\tif ((entry->ce_device == device) &&\n"
+                "\t\t\t(entry->ce_hw_instance == hw_instance)) {\n"
+                "\t\t\tfound = entry;\n"
+                "\t\t\tbreak;\n"
+                "\t\t}\n"
+                "\t}\n"
+                "\tspin_unlock_irqrestore(&cp->lock, flags);\n\n"
+                "\tif (!found) {\n"
+                '\t\tpr_err("Device node for CE device %d NOT FOUND!!\\n",\n'
+                "\t\t\t\t\t\t device);\n"
+                "\t\treturn NULL;\n"
+                "\t}\n"
+                "\treturn found;",
+            ),
+        ]
+        for idx, (old, new) in enumerate(pairs, 1):
+            assert txt.count(old) == 1, f"qcrypto.c anchor pair {idx} count={txt.count(old)}"
+            txt = txt.replace(old, new, 1)
+        return txt
+
+    qcrypto_list_path = os.path.join(kroot, "drivers/crypto/msm/qcrypto.c")
+    if os.path.exists(qcrypto_list_path):
+        patch_file(qcrypto_list_path, "qcrypto.c fix list_for_each_entry OOB cursor checks", _qcrypto_list_cursor)
+
+    def _dwc3_msm_list_cursor(txt: str) -> str:
+        marker = "/* COS17_DWC3_MSM_LIST_CURSOR_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tstruct dwc3_msm_req_complete *req_complete = NULL;\n\n"
+            "\t/* Find original request complete function and remove it from list */\n"
+            "\tlist_for_each_entry(req_complete, &mdwc->req_complete_list, list_item) {\n"
+            "\t\tif (req_complete->req == request)\n"
+            "\t\t\tbreak;\n"
+            "\t}\n"
+            "\tif (!req_complete || req_complete->req != request) {"
+        )
+        new = (
+            f"\tstruct dwc3_msm_req_complete *req_complete = NULL, *req_iter; {marker}\n\n"
+            "\t/* Find original request complete function and remove it from list */\n"
+            "\tlist_for_each_entry(req_iter, &mdwc->req_complete_list, list_item) {\n"
+            "\t\tif (req_iter->req == request) {\n"
+            "\t\t\treq_complete = req_iter;\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\tif (!req_complete) {"
+        )
+        assert txt.count(old) == 1, f"dwc3-msm.c anchor count={txt.count(old)}"
+        return txt.replace(old, new, 1)
+
+    dwc3_msm_list_path = os.path.join(kroot, "drivers/usb/dwc3/dwc3-msm.c")
+    if os.path.exists(dwc3_msm_list_path):
+        patch_file(dwc3_msm_list_path, "dwc3-msm.c fix list_for_each_entry OOB cursor check", _dwc3_msm_list_cursor)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
