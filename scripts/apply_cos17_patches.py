@@ -6156,6 +6156,220 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(cam_tpg_path):
         patch_file(cam_tpg_path, "cam_top_tpg_ver1.c mutex_unlock & port index fix", _cam_tpg_mutex)
 
+    # 37. Round 4 Audio, PCI-MSM & Slimbus safety fixes
+    def _msm_transcode_mutex(txt: str) -> str:
+        marker = "/* COS17_MSM_TRANSCODE_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tmutex_lock(&trans->lock);\n\n"
+            "\trtd = snd_pcm_substream_chip(cstream);\n"
+            "\tif (!rtd) {\n"
+            '\t\tpr_err("%s: rtd is NULL\\n", __func__);\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n"
+            "\tcomponent = snd_soc_rtdcom_lookup(rtd, DRV_NAME);\n"
+            "\tif (!component) {\n"
+            '\t\tpr_err("%s: component is NULL\\n", __func__);\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}"
+        )
+        new = (
+            "\tmutex_lock(&trans->lock);\n\n"
+            "\trtd = snd_pcm_substream_chip(cstream);\n"
+            f"\tif (!rtd) {{ {marker}\n"
+            '\t\tpr_err("%s: rtd is NULL\\n", __func__);\n'
+            "\t\tret = -EINVAL;\n"
+            "\t\tgoto exit;\n"
+            "\t}\n"
+            "\tcomponent = snd_soc_rtdcom_lookup(rtd, DRV_NAME);\n"
+            "\tif (!component) {\n"
+            '\t\tpr_err("%s: component is NULL\\n", __func__);\n'
+            "\t\tret = -EINVAL;\n"
+            "\t\tgoto exit;\n"
+            "\t}"
+        )
+        assert old in txt, "Anchor msm_transcode_loopback_set_params not found in msm-transcode-loopback-q6-v2.c"
+        return txt.replace(old, new, 1)
+
+    msm_transcode_path = os.path.join(kroot, "techpack/audio/asoc/msm-transcode-loopback-q6-v2.c")
+    if os.path.exists(msm_transcode_path):
+        patch_file(msm_transcode_path, "msm-transcode-loopback-q6-v2.c mutex_unlock leak fix", _msm_transcode_mutex)
+
+    def _tfa_dsp_kmalloc(txt: str) -> str:
+        marker = "/* COS17_TFA_DSP_KMALLOC_FIX */"
+        if marker in txt:
+            return txt
+        s1_old = (
+            "\t\t\tblob = kmalloc(64 * 1024, GFP_KERNEL); // max length is 64k\n"
+            "\t\t\tlen = tfa_tib_dsp_msgmulti(tfa, -1, (const char*)blob);"
+        )
+        s1_new = (
+            "\t\t\tblob = kmalloc(64 * 1024, GFP_KERNEL); // max length is 64k\n"
+            f"\t\t\tif (!blob) {{ {marker}\n"
+            "\t\t\t\tif (intbuf) {\n"
+            "\t\t\t\t\tkmem_cache_free(tfa->cachep, intbuf);\n"
+            "\t\t\t\t\tintbuf = NULL;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\treturn Tfa98xx_Error_Fail;\n"
+            "\t\t\t}\n"
+            "\t\t\tlen = tfa_tib_dsp_msgmulti(tfa, -1, (const char*)blob);\n"
+            "\t\t\tif (len < 0) {\n"
+            "\t\t\t\tkfree(blob);\n"
+            "\t\t\t\tif (intbuf) {\n"
+            "\t\t\t\t\tkmem_cache_free(tfa->cachep, intbuf);\n"
+            "\t\t\t\t\tintbuf = NULL;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\treturn Tfa98xx_Error_Fail;\n"
+            "\t\t\t}"
+        )
+        assert s1_old in txt, "Anchor 64k blob #1 not found in tfa_dsp.c"
+        txt = txt.replace(s1_old, s1_new, 1)
+
+        s2_old = (
+            "\t\t\tblob = kmalloc(64 * 1024, GFP_KERNEL); //max length is 64k\n"
+            "\t\t\tlength = tfa_tib_dsp_msgmulti(tfa, -1, (const char*)blob);"
+        )
+        s2_new = (
+            "\t\t\tblob = kmalloc(64 * 1024, GFP_KERNEL); //max length is 64k\n"
+            "\t\t\tif (!blob) {\n"
+            "\t\t\t\tif (intbuf) {\n"
+            "\t\t\t\t\tkmem_cache_free(tfa->cachep, intbuf);\n"
+            "\t\t\t\t\tintbuf = NULL;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tlastmessage = 0;\n"
+            "\t\t\t\treturn Tfa98xx_Error_Fail;\n"
+            "\t\t\t}\n"
+            "\t\t\tlength = tfa_tib_dsp_msgmulti(tfa, -1, (const char*)blob);\n"
+            "\t\t\tif (length < 0) {\n"
+            "\t\t\t\tkfree(blob);\n"
+            "\t\t\t\tif (intbuf) {\n"
+            "\t\t\t\t\tkmem_cache_free(tfa->cachep, intbuf);\n"
+            "\t\t\t\t\tintbuf = NULL;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tlastmessage = 0;\n"
+            "\t\t\t\treturn Tfa98xx_Error_Fail;\n"
+            "\t\t\t}"
+        )
+        assert s2_old in txt, "Anchor 64k blob #2 not found in tfa_dsp.c"
+        return txt.replace(s2_old, s2_new, 1)
+
+    tfa_dsp_path = os.path.join(kroot, "techpack/audio/asoc/codecs/tfa9874/src/tfa_dsp.c")
+    if os.path.exists(tfa_dsp_path):
+        patch_file(tfa_dsp_path, "tfa_dsp.c 64KB kmalloc NULL & len checks", _tfa_dsp_kmalloc)
+
+    def _tfa_container_buf_null(txt: str) -> str:
+        marker = "/* COS17_TFA_CONTAINER_BUF_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tif (length == -1) {\n"
+            "\t\tint i;\n"
+            "\t\t/* set last length field to zero */"
+        )
+        new = (
+            "\tif (length == -1) {\n"
+            "\t\tint i;\n"
+            f"\t\tif (!buf) {{ {marker}\n"
+            "\t\t\tkfree(blob);\n"
+            "\t\t\tblob = NULL;\n"
+            "\t\t\treturn -1;\n"
+            "\t\t}\n"
+            "\t\t/* set last length field to zero */"
+        )
+        assert old in txt, "Anchor length == -1 not found in tfa_container.c"
+        return txt.replace(old, new, 1)
+
+    tfa_cnt_r4_path = os.path.join(kroot, "techpack/audio/asoc/codecs/tfa9874/src/tfa_container.c")
+    if os.path.exists(tfa_cnt_r4_path):
+        patch_file(tfa_cnt_r4_path, "tfa_container.c buf NULL check in flush branch", _tfa_container_buf_null)
+
+    def _pci_msm_probe_mutex(txt: str) -> str:
+        marker = "/* COS17_PCI_MSM_PROBE_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tif (size) {\n"
+            "\t\tpcie_dev->filtered_bdfs = devm_kzalloc(&pdev->dev, size,\n"
+            "\t\t\t\t\t\t       GFP_KERNEL);\n"
+            "\t\tif (!pcie_dev->filtered_bdfs)\n"
+            "\t\t\treturn -ENOMEM;"
+        )
+        new = (
+            "\tif (size) {\n"
+            "\t\tpcie_dev->filtered_bdfs = devm_kzalloc(&pdev->dev, size,\n"
+            "\t\t\t\t\t\t       GFP_KERNEL);\n"
+            "\t\tif (!pcie_dev->filtered_bdfs) {\n"
+            "\t\t\tret = -ENOMEM;\n"
+            f"\t\t\tgoto decrease_rc_num; {marker}\n"
+            "\t\t}"
+        )
+        assert old in txt, "Anchor filtered_bdfs mutex leak not found in pci-msm.c"
+        return txt.replace(old, new, 1)
+
+    pci_msm_r4_path = os.path.join(kroot, "drivers/pci/controller/pci-msm.c")
+    if os.path.exists(pci_msm_r4_path):
+        patch_file(pci_msm_r4_path, "pci-msm.c probe filtered_bdfs mutex_unlock fix", _pci_msm_probe_mutex)
+
+    def _slimbus_mutex(txt: str) -> str:
+        marker = "/* COS17_SLIMBUS_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\tif (ctrl->ports[pn].state == SLIM_P_CFG)\n"
+            "\t\t\treturn -EISCONN;\n"
+            "\t\tctrl->ports[pn].cfg = *cfg;"
+        )
+        new = (
+            "\t\tif (ctrl->ports[pn].state == SLIM_P_CFG) {\n"
+            f"\t\t\tmutex_unlock(&ctrl->sched.m_reconf); {marker}\n"
+            "\t\t\treturn -EISCONN;\n"
+            "\t\t}\n"
+            "\t\tctrl->ports[pn].cfg = *cfg;"
+        )
+        assert old in txt, "Anchor slim_config_mgrports not found in slimbus.c"
+        return txt.replace(old, new, 1)
+
+    slimbus_path = os.path.join(kroot, "drivers/slimbus/slimbus.c")
+    if os.path.exists(slimbus_path):
+        patch_file(slimbus_path, "slimbus.c slim_config_mgrports mutex_unlock fix", _slimbus_mutex)
+
+    def _slim_msm_oob(txt: str) -> str:
+        marker = "/* COS17_SLIM_MSM_OOB_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tstruct slim_port_cfg cfg = dev->ctrl.ports[portnum].cfg;\n\n"
+            "\tif (!dev) {\n"
+            '\t\tpr_err("%s:Dev node is null\\n", __func__);\n'
+            "\t\treturn;\n"
+            "\t}\n"
+            "\tif (portnum >= dev->port_nums) {\n"
+            '\t\tpr_err("%s:Invalid port\\n", __func__);\n'
+            "\t\treturn;\n"
+            "\t}\n"
+            "\tctrl = &dev->ctrl;"
+        )
+        new = (
+            f"\tstruct slim_port_cfg cfg; {marker}\n\n"
+            "\tif (!dev) {\n"
+            '\t\tpr_err("%s:Dev node is null\\n", __func__);\n'
+            "\t\treturn;\n"
+            "\t}\n"
+            "\tif (portnum >= dev->port_nums) {\n"
+            '\t\tpr_err("%s:Invalid port\\n", __func__);\n'
+            "\t\treturn;\n"
+            "\t}\n"
+            "\tcfg = dev->ctrl.ports[portnum].cfg;\n"
+            "\tctrl = &dev->ctrl;"
+        )
+        assert old in txt, "Anchor msm_hw_set_port not found in slim-msm.c"
+        return txt.replace(old, new, 1)
+
+    slim_msm_path = os.path.join(kroot, "drivers/slimbus/slim-msm.c")
+    if os.path.exists(slim_msm_path):
+        patch_file(slim_msm_path, "slim-msm.c msm_hw_set_port OOB & NULL check order fix", _slim_msm_oob)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
