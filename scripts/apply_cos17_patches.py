@@ -9190,6 +9190,207 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(spcom_path):
         patch_file(spcom_path, "spcom.c fix cdev UAF, rpmsg_rx_buf double-free, and NULL deref", _spcom_safety)
 
+    def _aw8622x_sysfs_scnprintf(txt: str) -> str:
+        marker = "/* COS17_AW8622X_SYSFS_SCNPRINTF_FIX */"
+        if marker in txt:
+            return txt
+        pairs = [
+            (
+                "\tfor (i = 0; i < AW8622X_REG_MAX; i++) {\n"
+                "\t\tif (!(aw8622x_reg_access[i] & REG_RD_ACCESS))\n"
+                "\t\t\tcontinue;\n"
+                "\t\taw8622x_i2c_read(aw8622x, i, &reg_val);\n"
+                "\t\tlen += snprintf(buf + len, PAGE_SIZE - len,\n"
+                '\t\t\t\t"reg:0x%02X=0x%02X\\n", i, reg_val);\n'
+                "\t}",
+                f"\tfor (i = 0; i < AW8622X_REG_MAX; i++) {{ {marker}\n"
+                "\t\tif (!(aw8622x_reg_access[i] & REG_RD_ACCESS))\n"
+                "\t\t\tcontinue;\n"
+                "\t\tif (len >= PAGE_SIZE - 1)\n"
+                "\t\t\tbreak;\n"
+                "\t\taw8622x_i2c_read(aw8622x, i, &reg_val);\n"
+                "\t\tlen += scnprintf(buf + len, PAGE_SIZE - len,\n"
+                '\t\t\t\t"reg:0x%02X=0x%02X\\n", i, reg_val);\n'
+                "\t}",
+            ),
+            (
+                "\tlen += snprintf(buf + len, PAGE_SIZE - len,\n"
+                '\t\t\t"haptic_ram len = %d\\n", aw8622x->ram.len);\n'
+                "\tfor (i = 0; i < aw8622x->ram.len; i++) {\n"
+                "\t\taw8622x_i2c_read(aw8622x, AW8622X_REG_RAMDATA, &reg_val);\n"
+                "\t\tif (i % 5 == 0)\n"
+                "\t\t\tlen += snprintf(buf + len,\n"
+                '\t\t\t\tPAGE_SIZE - len, "0x%02X\\n", reg_val);\n'
+                "\t\telse\n"
+                "\t\t\tlen += snprintf(buf + len,\n"
+                '\t\t\t\tPAGE_SIZE - len, "0x%02X,", reg_val);\n'
+                "\t}\n"
+                '\tlen += snprintf(buf + len, PAGE_SIZE - len, "\\n");',
+                "\tlen += scnprintf(buf + len, PAGE_SIZE - len,\n"
+                '\t\t\t"haptic_ram len = %d\\n", aw8622x->ram.len);\n'
+                "\tfor (i = 0; i < aw8622x->ram.len; i++) {\n"
+                "\t\tif (len >= PAGE_SIZE - 1)\n"
+                "\t\t\tbreak;\n"
+                "\t\taw8622x_i2c_read(aw8622x, AW8622X_REG_RAMDATA, &reg_val);\n"
+                "\t\tif (i % 5 == 0)\n"
+                "\t\t\tlen += scnprintf(buf + len,\n"
+                '\t\t\t\tPAGE_SIZE - len, "0x%02X\\n", reg_val);\n'
+                "\t\telse\n"
+                "\t\t\tlen += scnprintf(buf + len,\n"
+                '\t\t\t\tPAGE_SIZE - len, "0x%02X,", reg_val);\n'
+                "\t}\n"
+                '\tlen += scnprintf(buf + len, PAGE_SIZE - len, "\\n");',
+            ),
+        ]
+        for idx, (old, new) in enumerate(pairs, 1):
+            assert txt.count(old) == 1, f"aw8622x.c anchor pair {idx} count={txt.count(old)}"
+            txt = txt.replace(old, new, 1)
+        return txt
+
+    aw8622x_sysfs_path = os.path.join(kroot, "drivers/input/misc/aw8622x_haptic/aw8622x.c")
+    if os.path.exists(aw8622x_sysfs_path):
+        patch_file(aw8622x_sysfs_path, "aw8622x.c prevent sysfs PAGE_SIZE overflow via scnprintf", _aw8622x_sysfs_scnprintf)
+
+    def _aw8624_sysfs_scnprintf(txt: str) -> str:
+        marker = "/* COS17_AW8624_SYSFS_SCNPRINTF_FIX */"
+        if marker in txt:
+            return txt
+        pairs = [
+            (
+                "\tfor (i = 0; i < AW8624_REG_MAX; i++) {\n"
+                "\t\tif (!(aw8624_reg_access[i] & REG_RD_ACCESS))\n"
+                "\t\t\tcontinue;\n"
+                "\t\taw8624_i2c_read(aw8624, i, &reg_val);\n"
+                "\t\tlen +=\n"
+                '\t\t    snprintf(buf + len, PAGE_SIZE - len, "reg:0x%02x=0x%02x \\n",\n'
+                "\t\t\t     i, reg_val);\n"
+                "\t}",
+                f"\tfor (i = 0; i < AW8624_REG_MAX; i++) {{ {marker}\n"
+                "\t\tif (!(aw8624_reg_access[i] & REG_RD_ACCESS))\n"
+                "\t\t\tcontinue;\n"
+                "\t\tif (len >= PAGE_SIZE - 1)\n"
+                "\t\t\tbreak;\n"
+                "\t\taw8624_i2c_read(aw8624, i, &reg_val);\n"
+                "\t\tlen +=\n"
+                '\t\t    scnprintf(buf + len, PAGE_SIZE - len, "reg:0x%02x=0x%02x \\n",\n'
+                "\t\t\t      i, reg_val);\n"
+                "\t}",
+            ),
+            (
+                '\tlen += snprintf(buf + len, PAGE_SIZE - len, "aw8624_haptic_ram:\\n");\n'
+                "\tfor (i = 0; i < aw8624->ram.len; i++) {\n"
+                "\t\taw8624_i2c_read(aw8624, AW8624_REG_RAMDATA, &reg_val);\n"
+                '\t\tlen += snprintf(buf + len, PAGE_SIZE - len, "0x%02x,", reg_val);\n'
+                "\t}\n"
+                '\tlen += snprintf(buf + len, PAGE_SIZE - len, "\\n");',
+                '\tlen += scnprintf(buf + len, PAGE_SIZE - len, "aw8624_haptic_ram:\\n");\n'
+                "\tfor (i = 0; i < aw8624->ram.len; i++) {\n"
+                "\t\tif (len >= PAGE_SIZE - 1)\n"
+                "\t\t\tbreak;\n"
+                "\t\taw8624_i2c_read(aw8624, AW8624_REG_RAMDATA, &reg_val);\n"
+                '\t\tlen += scnprintf(buf + len, PAGE_SIZE - len, "0x%02x,", reg_val);\n'
+                "\t}\n"
+                '\tlen += scnprintf(buf + len, PAGE_SIZE - len, "\\n");',
+            ),
+        ]
+        for idx, (old, new) in enumerate(pairs, 1):
+            assert txt.count(old) == 1, f"aw8624.c anchor pair {idx} count={txt.count(old)}"
+            txt = txt.replace(old, new, 1)
+        return txt
+
+    aw8624_sysfs_path = os.path.join(kroot, "drivers/input/misc/aw8622x_haptic/aw8624.c")
+    if os.path.exists(aw8624_sysfs_path):
+        patch_file(aw8624_sysfs_path, "aw8624.c prevent sysfs PAGE_SIZE overflow via scnprintf", _aw8624_sysfs_scnprintf)
+
+    def _dp_stats_stack_scnprintf(txt: str) -> str:
+        marker = "/* COS17_DP_STATS_SCNPRINTF_FIX */"
+        if marker in txt:
+            return txt
+        pairs = [
+            (
+                "\tchar rxdma_err_cnt[DP_MAX_STRING_LEN];\n"
+                "\tuint32_t tag_len = (HTT_STATS_TLV_LENGTH_GET(*tag_buf) >> 2);\n\n"
+                "\ttag_len = qdf_min(tag_len, (uint32_t)HTT_RX_RXDMA_MAX_ERR_CODE);\n\n"
+                '\tDP_PRINT_STATS("HTT_RX_SOC_FW_REFILL_RING_NUM_RXDMA_ERR_TLV_V");\n\n'
+                "\tfor (i = 0; i <  tag_len; i++) {\n"
+                "\t\tindex += snprintf(&rxdma_err_cnt[index],\n"
+                "\t\t\t\tDP_MAX_STRING_LEN - index,\n"
+                '\t\t\t\t" %u:%u,", i,\n'
+                "\t\t\t\tdp_stats_buf->rxdma_err[i]);\n"
+                "\t}",
+                f"\tchar rxdma_err_cnt[DP_MAX_STRING_LEN] = {{0}}; {marker}\n"
+                "\tuint32_t tag_len = (HTT_STATS_TLV_LENGTH_GET(*tag_buf) >> 2);\n\n"
+                "\ttag_len = qdf_min(tag_len, (uint32_t)HTT_RX_RXDMA_MAX_ERR_CODE);\n\n"
+                '\tDP_PRINT_STATS("HTT_RX_SOC_FW_REFILL_RING_NUM_RXDMA_ERR_TLV_V");\n\n'
+                "\tfor (i = 0; i <  tag_len; i++) {\n"
+                "\t\tif (index >= DP_MAX_STRING_LEN - 1)\n"
+                "\t\t\tbreak;\n"
+                "\t\tindex += scnprintf(&rxdma_err_cnt[index],\n"
+                "\t\t\t\tDP_MAX_STRING_LEN - index,\n"
+                '\t\t\t\t" %u:%u,", i,\n'
+                "\t\t\t\tdp_stats_buf->rxdma_err[i]);\n"
+                "\t}",
+            ),
+            (
+                "\tchar reo_err_cnt[DP_MAX_STRING_LEN];\n"
+                "\tuint32_t tag_len = (HTT_STATS_TLV_LENGTH_GET(*tag_buf) >> 2);\n\n"
+                "\ttag_len = qdf_min(tag_len, (uint32_t)HTT_RX_REO_MAX_ERR_CODE);\n\n"
+                '\tDP_PRINT_STATS("HTT_RX_SOC_FW_REFILL_RING_NUM_REO_ERR_TLV_V");\n\n'
+                "\tfor (i = 0; i <  tag_len; i++) {\n"
+                "\t\tindex += snprintf(&reo_err_cnt[index],\n"
+                "\t\t\t\tDP_MAX_STRING_LEN - index,\n"
+                '\t\t\t\t" %u:%u,", i,\n'
+                "\t\t\t\tdp_stats_buf->reo_err[i]);\n"
+                "\t}",
+                "\tchar reo_err_cnt[DP_MAX_STRING_LEN] = {0};\n"
+                "\tuint32_t tag_len = (HTT_STATS_TLV_LENGTH_GET(*tag_buf) >> 2);\n\n"
+                "\ttag_len = qdf_min(tag_len, (uint32_t)HTT_RX_REO_MAX_ERR_CODE);\n\n"
+                '\tDP_PRINT_STATS("HTT_RX_SOC_FW_REFILL_RING_NUM_REO_ERR_TLV_V");\n\n'
+                "\tfor (i = 0; i <  tag_len; i++) {\n"
+                "\t\tif (index >= DP_MAX_STRING_LEN - 1)\n"
+                "\t\t\tbreak;\n"
+                "\t\tindex += scnprintf(&reo_err_cnt[index],\n"
+                "\t\t\t\tDP_MAX_STRING_LEN - index,\n"
+                '\t\t\t\t" %u:%u,", i,\n'
+                "\t\t\t\tdp_stats_buf->reo_err[i]);\n"
+                "\t}",
+            ),
+            (
+                "\tchar phy_errs[DP_MAX_STRING_LEN];\n\n"
+                '\tDP_PRINT_STATS("HTT_RX_PDEV_FW_STATS_PHY_ERR_TLV");\n\n'
+                '\tDP_PRINT_STATS("mac_id_word: %u",\n'
+                "\t\t       dp_stats_buf->mac_id__word);\n"
+                '\tDP_PRINT_STATS("total_phy_err_cnt: %u",\n'
+                "\t\t       dp_stats_buf->total_phy_err_cnt);\n\n"
+                "\tfor (i = 0; i < HTT_STATS_PHY_ERR_MAX; i++) {\n"
+                "\t\tindex += snprintf(&phy_errs[index],\n"
+                "\t\t\t\tDP_MAX_STRING_LEN - index,\n"
+                '\t\t\t\t" %u:%u,", i, dp_stats_buf->phy_err[i]);\n'
+                "\t}",
+                "\tchar phy_errs[DP_MAX_STRING_LEN] = {0};\n\n"
+                '\tDP_PRINT_STATS("HTT_RX_PDEV_FW_STATS_PHY_ERR_TLV");\n\n'
+                '\tDP_PRINT_STATS("mac_id_word: %u",\n'
+                "\t\t       dp_stats_buf->mac_id__word);\n"
+                '\tDP_PRINT_STATS("total_phy_err_cnt: %u",\n'
+                "\t\t       dp_stats_buf->total_phy_err_cnt);\n\n"
+                "\tfor (i = 0; i < HTT_STATS_PHY_ERR_MAX; i++) {\n"
+                "\t\tif (index >= DP_MAX_STRING_LEN - 1)\n"
+                "\t\t\tbreak;\n"
+                "\t\tindex += scnprintf(&phy_errs[index],\n"
+                "\t\t\t\tDP_MAX_STRING_LEN - index,\n"
+                '\t\t\t\t" %u:%u,", i, dp_stats_buf->phy_err[i]);\n'
+                "\t}",
+            ),
+        ]
+        for idx, (old, new) in enumerate(pairs, 1):
+            assert txt.count(old) == 1, f"dp_stats.c anchor pair {idx} count={txt.count(old)}"
+            txt = txt.replace(old, new, 1)
+        return txt
+
+    dp_stats_path = os.path.join(kroot, "drivers/staging/qca-wifi-host-cmn/dp/wifi3.0/dp_stats.c")
+    if os.path.exists(dp_stats_path):
+        patch_file(dp_stats_path, "dp_stats.c fix stack buffer overflow & uninit read via scnprintf", _dp_stats_stack_scnprintf)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
