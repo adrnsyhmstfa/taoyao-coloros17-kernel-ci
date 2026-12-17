@@ -9391,6 +9391,75 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(dp_stats_path):
         patch_file(dp_stats_path, "dp_stats.c fix stack buffer overflow & uninit read via scnprintf", _dp_stats_stack_scnprintf)
 
+    def _adsp_loader_null(txt: str) -> str:
+        marker = "/* COS17_ADSP_LOADER_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tif (!pdev) {\n"
+            '\t\tdev_err(&pdev->dev, "%s: Platform device null\\n", __func__);\n'
+            "\t\tgoto fail;\n"
+            "\t}"
+        )
+        new = (
+            f"\tif (!pdev) {{ {marker}\n"
+            '\t\tpr_err("%s: Platform device null\\n", __func__);\n'
+            "\t\tgoto fail;\n"
+            "\t}"
+        )
+        assert txt.count(old) == 1, f"adsp-loader.c anchor count={txt.count(old)}"
+        return txt.replace(old, new, 1)
+
+    adsp_loader_path = os.path.join(kroot, "techpack/audio/dsp/adsp-loader.c")
+    if os.path.exists(adsp_loader_path):
+        patch_file(adsp_loader_path, "adsp-loader.c fix NULL pdev->dev dereference in error path", _adsp_loader_null)
+
+    def _epss_l3_ioremap(txt: str) -> str:
+        marker = "/* COS17_EPSS_L3_IOREMAP_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tqp->base = devm_ioremap(&pdev->dev, res->start, resource_size(res));\n"
+            "\tif (IS_ERR(qp->base))\n"
+            "\t\treturn PTR_ERR(qp->base);"
+        )
+        new = (
+            "\tqp->base = devm_ioremap(&pdev->dev, res->start, resource_size(res));\n"
+            f"\tif (!qp->base) {marker}\n"
+            "\t\treturn -ENOMEM;"
+        )
+        assert txt.count(old) == 1, f"epss-l3.c anchor count={txt.count(old)}"
+        return txt.replace(old, new, 1)
+
+    epss_l3_path = os.path.join(kroot, "drivers/interconnect/qcom/epss-l3.c")
+    if os.path.exists(epss_l3_path):
+        patch_file(epss_l3_path, "epss-l3.c fix devm_ioremap IS_ERR check", _epss_l3_ioremap)
+
+    def _snps_hs_ioremap(txt: str) -> str:
+        marker = "/* COS17_SNPS_HS_IOREMAP_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\tphy->phy_rcal_reg = devm_ioremap_nocache(dev,\n"
+            "\t\t\t\t\tres->start, resource_size(res));\n"
+            "\t\tif (IS_ERR(phy->phy_rcal_reg)) {\n"
+            '\t\t\tdev_err(dev, "couldn\'t ioremap phy_rcal_reg\\n");\n'
+            "\t\t\tphy->phy_rcal_reg = NULL;\n"
+            "\t\t}"
+        )
+        new = (
+            "\t\tphy->phy_rcal_reg = devm_ioremap_nocache(dev,\n"
+            "\t\t\t\t\tres->start, resource_size(res));\n"
+            f"\t\tif (!phy->phy_rcal_reg) {marker}\n"
+            '\t\t\tdev_err(dev, "couldn\'t ioremap phy_rcal_reg\\n");'
+        )
+        assert txt.count(old) == 1, f"phy-msm-snps-hs.c anchor count={txt.count(old)}"
+        return txt.replace(old, new, 1)
+
+    snps_hs_path = os.path.join(kroot, "drivers/usb/phy/phy-msm-snps-hs.c")
+    if os.path.exists(snps_hs_path):
+        patch_file(snps_hs_path, "phy-msm-snps-hs.c fix devm_ioremap_nocache IS_ERR check", _snps_hs_ioremap)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
