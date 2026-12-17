@@ -38,16 +38,16 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 1 / 127 (0.8%)
-- **Audited Compiled `.c` Files:** 1 / 3,860 (0.0%)
-- **New Bugs Fixed (Post-`199352c`):** 0
+- **Audited Folders:** 2 / 127 (1.6%)
+- **Audited Compiled `.c` Files:** 14 / 3,860 (0.4%)
+- **New Bugs Fixed (Post-`199352c`):** 8
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
 | Folder | Compiled `.c` | Pre-`199352c` Patched | Status | Bugs Fixed (New) | Commit | Notes |
 |---|---:|---:|---|---:|---|---|
-| `techpack/stub` | 1 | 0 | `[x]` Clean | 0 | `pending` | Full manual read of `stub.c` (empty stub only) |
-| `techpack/datarmnet` | 13 | 1 | `[ ]` Pending | 0 | — | — |
+| `techpack/stub` | 1 | 0 | `[x]` Clean | 0 | `4cad048` | Full manual read of `stub.c` (empty stub only) |
+| `techpack/datarmnet` | 13 | 1 | `[x]` Fixed | 8 | `techpack_datarmnet` | `rmnet_genl` div0 & skb leak, `rmnet_descriptor` ack OOB/NULL deinit, `rmnet_config` err leak, `rmnet_handlers` & `rmnet_map_data` u16 underflows, `rmnet_map_command` bounds (13/13 `.o` OK) |
 | `techpack/video` | 19 | 1 | `[ ]` Pending | 0 | — | — |
 | `techpack/dataipa` | 49 | 1 | `[ ]` Pending | 0 | — | — |
 | `techpack/audio` | 128 | 23 | `[ ]` Pending | 0 | — | — |
@@ -198,4 +198,19 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 - **Method:** Direct full-file read + v2 scanner (`0` candidates).
 - **Findings:** Empty placeholder function `_techpack_stub(void)` only; `0` bugs.
 - **Verification:** Unmodified (`stub.c` intact in CI baseline).
+
+### 2. `techpack/datarmnet` (13 `.c` files — 8 Bugs Fixed)
+- **Scope:** All 13 compiled files under `techpack/datarmnet/core/`.
+- **Patch Module:** `scripts/audit_patches/techpack_datarmnet.py`
+- **Findings & Fixes:**
+  1. `rmnet_genl.c` (`rmnet_create_pid_bps_resp`): `RMNET_GENL_NSEC_TO_SEC(time_diff_ns)` evaluates to `0` when Netlink `PID_BPS_REQ` queries arrive `< 1s` apart (or clock moves back), causing `do_div(..., 0)` kernel panic; guarded clock regression (`tx_bps = 0`) and clamped `time_diff_sec >= 1`.
+  2. `rmnet_genl.c` (`rmnet_core_genl_send_resp`): Freed leaked Netlink `skb` via `nlmsg_free(skb)` when `genlmsg_put` or `nla_put` fails (preserving `genlmsg_unicast` ownership).
+  3. `rmnet_descriptor.c` (`rmnet_descriptor_deinit`): Guarded `if (!pool) return;` and cleared `port->frag_desc_pool = NULL;` preventing NULL deref when `pool` allocation fails in `rmnet_descriptor_init`.
+  4. `rmnet_descriptor.c` (`rmnet_frag_send_ack` / `rmnet_frag_command`): Added `alloc_len >= sizeof(*qmap) + sizeof(*cmd)` bounds check, `skb_put_zero()`, and valid `qmap` + `cmd` copy instead of OOB write / transmitting uninitialized zero-length SKB.
+  5. `rmnet_config.c` (`rmnet_register_real_device`): Released `netdev_rx_handler_unregister(real_dev)`, `dev_put(real_dev)`, and `kfree(port)` on `rmnet_descriptor_init()` failure.
+  6. `rmnet_handlers.c` (`__rmnet_map_ingress_handler`): Guarded `ntohs(qmap->pkt_len) < pad` before `u16 len` subtraction to prevent 16-bit underflow on malformed QMAP packets.
+  7. `rmnet_map_data.c` (`rmnet_map_segment_coal_skb`): Guarded IPv4 `coal_meta.ip_len < sizeof(*iph)` and `pkt_len < coal_meta.ip_len + coal_meta.trans_len` before subtraction in single-NLO fast-forward and multi-NLO loop.
+  8. `rmnet_map_command.c` (`rmnet_map_command`, `rmnet_map_send_ack`): Added `skb->len >= sizeof(struct rmnet_map_header) + sizeof(*cmd)` validation before dereferencing `cmd`, and `skb->len >= sizeof(struct rmnet_map_dl_csum_trailer)` check before `pskb_trim`.
+- **Verification:** `apply_cos17_patches.py` 2× idempotent (`0` diffs on pass 2); all 13/13 `techpack/datarmnet/core/*.o` compiled with Clang (`RC=0`, `0` warnings/errors).
+
 
