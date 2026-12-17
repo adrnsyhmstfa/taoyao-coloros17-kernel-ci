@@ -224,7 +224,15 @@ jobs:
           make "${MAKE_ARGS[@]}" taoyao_defconfig
 
           echo "=== Key Config Verification ==="
-          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_KSU_MULTI_MANAGER_SUPPORT|CONFIG_KPROBES|CONFIG_KRETPROBES|CONFIG_KALLSYMS_ALL|CONFIG_NOMOUNT|CONFIG_FGETPRIORITY|CONFIG_BBG|CONFIG_REKERNEL|CONFIG_PSI|CONFIG_CGROUP_FREEZER|CONFIG_CGROUP_PIDS|CONFIG_TMPFS_XATTR|CONFIG_UCLAMP_BUCKETS_COUNT|CONFIG_RCU_BOOST|CONFIG_BPF_UNPRIV_DEFAULT_OFF|CONFIG_SECURITY_DMESG_RESTRICT|CONFIG_STACKPROTECTOR|CONFIG_IKCONFIG_PROC|CONFIG_LRU_GEN|CONFIG_MEMCG|CONFIG_EROFS_FS|CONFIG_F2FS_FS_COMPRESSION|CONFIG_ZRAM_WRITEBACK|CONFIG_NET_SCH_FQ|CONFIG_DEFAULT_FQ|CONFIG_DEFAULT_NET_SCH|CONFIG_MQ_IOSCHED_KYBER|CONFIG_DM_USER|CONFIG_BOOT_CONFIG|CONFIG_DEFAULT_TCP_CONG|CONFIG_DEBUG_KERNEL|CONFIG_DEBUG_FS|CONFIG_DEBUG_INFO|CONFIG_IKHEADERS|CONFIG_PAGE_OWNER|CONFIG_UPROBES)' out/.config || true
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_KSU_MULTI_MANAGER_SUPPORT|CONFIG_KPROBES|CONFIG_KRETPROBES|CONFIG_KALLSYMS_ALL|CONFIG_NOMOUNT|CONFIG_FGETPRIORITY|CONFIG_BBG|CONFIG_REKERNEL|CONFIG_PSI|CONFIG_CGROUP_FREEZER|CONFIG_CGROUP_PIDS|CONFIG_TMPFS_XATTR|CONFIG_UCLAMP_BUCKETS_COUNT|CONFIG_ARCH_MMAP_RND_BITS|CONFIG_RCU_BOOST|CONFIG_BPF_UNPRIV_DEFAULT_OFF|CONFIG_SECURITY_DMESG_RESTRICT|CONFIG_STACKPROTECTOR|CONFIG_TIPC|CONFIG_IO_URING|CONFIG_MEDIA_CAMERA_SUPPORT|CONFIG_MEDIA_RADIO_SUPPORT|CONFIG_MEDIA_TUNER|CONFIG_IKCONFIG_PROC|CONFIG_LRU_GEN|CONFIG_MEMCG|CONFIG_EROFS_FS|CONFIG_F2FS_FS_COMPRESSION|CONFIG_ZRAM_WRITEBACK|CONFIG_NET_SCH_FQ|CONFIG_DEFAULT_FQ|CONFIG_DEFAULT_NET_SCH|CONFIG_MQ_IOSCHED_KYBER|CONFIG_DM_USER|CONFIG_BOOT_CONFIG|CONFIG_DEFAULT_TCP_CONG|CONFIG_DEBUG_KERNEL|CONFIG_DEBUG_FS|CONFIG_DEBUG_INFO|CONFIG_IKHEADERS|CONFIG_PAGE_OWNER|CONFIG_UPROBES)' out/.config || true
+
+          # Note: POSIX bash 'set -e' exempts '! cmd' from errexit; use assert_absent() for true fail-fast checks.
+          assert_absent() {
+            if grep -q -- "$1" "$2"; then
+              echo "[FAIL] Forbidden match '$1' found in $2"
+              exit 1
+            fi
+          }
 
           grep -q '^CONFIG_EROFS_FS=y$' out/.config
           grep -q '^CONFIG_ZRAM_WRITEBACK=y$' out/.config
@@ -244,6 +252,7 @@ jobs:
           grep -q '^CONFIG_CGROUP_PIDS=y$' out/.config
           grep -q '^CONFIG_TMPFS_XATTR=y$' out/.config
           grep -q '^CONFIG_UCLAMP_BUCKETS_COUNT=20$' out/.config
+          grep -q '^CONFIG_ARCH_MMAP_RND_BITS=24$' out/.config
           grep -q '^CONFIG_RCU_BOOST=y$' out/.config
           grep -q '^CONFIG_BPF_UNPRIV_DEFAULT_OFF=y$' out/.config
           grep -q '^CONFIG_SECURITY_DMESG_RESTRICT=y$' out/.config
@@ -251,14 +260,19 @@ jobs:
           grep -q '^CONFIG_STACKPROTECTOR_STRONG=y$' out/.config
           grep -q '^CONFIG_SECCOMP=y$' out/.config
           grep -q '^CONFIG_SECCOMP_FILTER=y$' out/.config
+          grep -q '^CONFIG_MEDIA_CAMERA_SUPPORT=y$' out/.config
+          grep -q '^CONFIG_VIDEO_DEV=y$' out/.config
           grep -q '^CONFIG_CRYPTO_CHACHA20_NEON=y$' out/.config
           grep -q '^CONFIG_CRYPTO_POLY1305_NEON=y$' out/.config
           grep -q '^CONFIG_CRYPTO_NHPOLY1305_NEON=y$' out/.config
           grep -q '^CONFIG_CRYPTO_GHASH_ARM64_CE=y$' out/.config
           grep -q '^CONFIG_CRYPTO_AES_ARM64_CE_CCM=y$' out/.config
           grep -q '^CONFIG_CRYPTO_SHA512_ARM64=y$' out/.config
-          ! grep -q '^CONFIG_REKERNEL=y$' out/.config
+          assert_absent '^CONFIG_REKERNEL=y$' out/.config
           grep -q 'COS17_BINDER_FREEZE_ENABLED' drivers/android/binder.c
+          grep -q 'COS17_BINDER_FROZEN_RACE_FIX' drivers/android/binder.c
+          grep -q 'COS17_BINDER_FREEZE_ROLLBACK' drivers/android/binder.c
+          grep -q 'COS17_KERNFS_STACK_FIX' fs/kernfs/file.c
           grep -q 'sizeof(boost_buf)' drivers/thermal/thermal_core.c
           grep -q 'sizeof(board_sensor_second_temp)' drivers/thermal/thermal_core.c
           if [ -f drivers/input/touchscreen/goodix_9916/goodix_ts_core.c ]; then
@@ -279,19 +293,20 @@ jobs:
             grep -q '^CONFIG_KSU=y$' out/.config
             grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
             grep -q '^CONFIG_KSU_MULTI_MANAGER_SUPPORT=y$' out/.config
-            ! grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y$' out/.config
-            ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
-            ! grep -q '^CONFIG_KPROBES=y$' out/.config
+            assert_absent '^CONFIG_KSU_TRACEPOINT_HOOK=y$' out/.config
+            assert_absent '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
+            assert_absent '^CONFIG_KPROBES=y$' out/.config
             grep -q 'susfs_sus_kstat_spoof_proc_fd_seq_show' fs/proc/fd.c
             grep -q 'bypass_orig_flow:' fs/proc/fd.c
             grep -q 'COS17_EXTRA_KALLSYMS_HIDE' scripts/kallsyms.c
+            grep -q 'strchr(sym_name' scripts/kallsyms.c
             grep -q 'COS17_CLEAN_VERSION_NAME' KernelSU/kernel/Kbuild
-            ! grep -q -- '-dirty' KernelSU/kernel/Kbuild
+            assert_absent '-dirty' KernelSU/kernel/Kbuild
           fi
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
             grep -q '^CONFIG_NOMOUNT=y$' out/.config
             grep -q 'COS17_NOMOUNT_NO_SYSFS_MODVER' fs/nomount/nomount.c
-            ! grep -q '^MODULE_VERSION(' fs/nomount/nomount.c
+            assert_absent '^MODULE_VERSION(' fs/nomount/nomount.c
           fi
           if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
             grep -q '^CONFIG_FGETPRIORITY=y$' out/.config
@@ -309,31 +324,43 @@ jobs:
           if [ "${{ inputs.strip_debug }}" = "true" ]; then
             grep -q '^CONFIG_BBG=y$' out/.config
             grep -q '^CONFIG_IKCONFIG_PROC=y$' out/.config
-            ! grep -q '^CONFIG_DEBUG_KERNEL=y$' out/.config
-            ! grep -q '^CONFIG_DEBUG_FS=y$' out/.config
-            ! grep -q '^CONFIG_DEBUG_INFO=y$' out/.config
-            ! grep -q '^CONFIG_IKHEADERS=y$' out/.config
-            ! grep -q '^CONFIG_UPROBES=y$' out/.config
-            ! grep -q '^CONFIG_MSM_DEBUGCC_LAHAINA=y$' out/.config
-            ! grep -q '^CONFIG_SM_DEBUGCC_SHIMA=y$' out/.config
-            ! grep -q '^CONFIG_SM_DEBUGCC_YUPIK=y$' out/.config
-            ! grep -q '^CONFIG_IOMMU_TLBSYNC_DEBUG=y$' out/.config
-            ! grep -q '^CONFIG_QTI_BATTERY_GLINK_DEBUG=y$' out/.config
-            ! grep -q '^CONFIG_MSM_GPI_DMA_DEBUG=y$' out/.config
-            ! grep -q '^CONFIG_SPMI_MSM_PMIC_ARB_DEBUG=y$' out/.config
-            ! grep -q '^CONFIG_SPMI_QTI_GLINK_DEBUG=y$' out/.config
-            ! grep -q '^CONFIG_PRINTK_CALLER=y$' out/.config
-            ! grep -q '^CONFIG_QCOM_RTB=y$' out/.config
-            ! grep -q '^CONFIG_QCOM_RTB_QGKI=y$' out/.config
-            ! grep -q '^CONFIG_QCOM_RTB_SEPARATE_CPUS=y$' out/.config
-            ! grep -q '^CONFIG_FUNCTION_ERROR_INJECTION=y$' out/.config
-            ! grep -q '^CONFIG_MAGIC_SYSRQ=y$' out/.config
-            ! grep -q '^CONFIG_SCSI_UFS_HISI=y$' out/.config
-            ! grep -q '^CONFIG_PCIE_KIRIN=y$' out/.config
-            ! grep -q '^CONFIG_THERMAL_EMULATION=y$' out/.config
-            ! grep -q '^CONFIG_NETFILTER_XT_TARGET_TRACE=y$' out/.config
-            ! grep -q '^CONFIG_NL80211_TESTMODE=y$' out/.config
-            ! grep -q '^CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_TEST_REPORTING=y$' out/.config
+            assert_absent '^CONFIG_DEBUG_KERNEL=y$' out/.config
+            assert_absent '^CONFIG_DEBUG_FS=y$' out/.config
+            assert_absent '^CONFIG_DEBUG_INFO=y$' out/.config
+            assert_absent '^CONFIG_IKHEADERS=y$' out/.config
+            assert_absent '^CONFIG_UPROBES=y$' out/.config
+            assert_absent '^CONFIG_MSM_DEBUGCC_LAHAINA=y$' out/.config
+            assert_absent '^CONFIG_SM_DEBUGCC_SHIMA=y$' out/.config
+            assert_absent '^CONFIG_SM_DEBUGCC_YUPIK=y$' out/.config
+            assert_absent '^CONFIG_IOMMU_TLBSYNC_DEBUG=y$' out/.config
+            assert_absent '^CONFIG_QTI_BATTERY_GLINK_DEBUG=y$' out/.config
+            assert_absent '^CONFIG_MSM_GPI_DMA_DEBUG=y$' out/.config
+            assert_absent '^CONFIG_SPMI_MSM_PMIC_ARB_DEBUG=y$' out/.config
+            assert_absent '^CONFIG_SPMI_QTI_GLINK_DEBUG=y$' out/.config
+            assert_absent '^CONFIG_PRINTK_CALLER=y$' out/.config
+            assert_absent '^CONFIG_QCOM_RTB=y$' out/.config
+            assert_absent '^CONFIG_QCOM_RTB_QGKI=y$' out/.config
+            assert_absent '^CONFIG_QCOM_RTB_SEPARATE_CPUS=y$' out/.config
+            assert_absent '^CONFIG_FUNCTION_ERROR_INJECTION=y$' out/.config
+            assert_absent '^CONFIG_MAGIC_SYSRQ=y$' out/.config
+            assert_absent '^CONFIG_SCSI_UFS_HISI=y$' out/.config
+            assert_absent '^CONFIG_PCIE_KIRIN=y$' out/.config
+            assert_absent '^CONFIG_THERMAL_EMULATION=y$' out/.config
+            assert_absent '^CONFIG_NETFILTER_XT_TARGET_TRACE=y$' out/.config
+            assert_absent '^CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_TEST_REPORTING=y$' out/.config
+            assert_absent '^CONFIG_TIPC=y$' out/.config
+            assert_absent '^CONFIG_IO_URING=y$' out/.config
+            assert_absent '^CONFIG_ARCH_HISI=y$' out/.config
+            assert_absent '^CONFIG_ARCH_SUNXI=y$' out/.config
+            assert_absent '^CONFIG_MTK_TIMER=y$' out/.config
+            assert_absent '^CONFIG_SERIAL_SPRD=y$' out/.config
+            assert_absent '^CONFIG_PINCTRL_AMD=y$' out/.config
+            assert_absent '^CONFIG_ANDROID_VSOC=y$' out/.config
+            assert_absent '^CONFIG_USB_DUMMY_HCD=y$' out/.config
+            assert_absent '^CONFIG_USB_GSPCA=y$' out/.config
+            assert_absent '^CONFIG_XZ_DEC_X86=y$' out/.config
+            assert_absent '^CONFIG_MEDIA_RADIO_SUPPORT=y$' out/.config
+            assert_absent '^CONFIG_MEDIA_TUNER=y$' out/.config
             grep -q 'current_uid().val % 100000' kernel/configs.c
             grep -q 'COS17_STEALTH_IKCONFIG_OPEN' kernel/configs.c
             grep -q 'COS17_STEALTH_PROC_VERSION' fs/proc/version.c
@@ -372,30 +399,41 @@ jobs:
           MAP="out/System.map"
           test -s "$IMG"
           ls -lh "$IMG"
+          IMG_STRINGS="$(mktemp)"
+          trap 'rm -f "$IMG_STRINGS"' EXIT
+          strings "$IMG" > "$IMG_STRINGS"
+
+          assert_img_absent() {
+            if grep -q -- "$1" "$IMG_STRINGS"; then
+              echo "[FAIL] Forbidden string '$1' found in $IMG"
+              exit 1
+            fi
+          }
+
           echo "=== Kernel Banner ==="
-          strings "$IMG" | grep -m1 '^Linux version '
+          grep -m1 '^Linux version ' "$IMG_STRINGS"
 
           if [ "${{ inputs.coloros17_mode }}" = "true" ]; then
-            strings "$IMG" | grep -q 'Linux version 5\.10\.'
-            strings "$IMG" | grep -q '(build-user@build-host)'
+            grep -q 'Linux version 5\.10\.' "$IMG_STRINGS"
+            grep -q '(build-user@build-host)' "$IMG_STRINGS"
             echo "[OK] Verified Android 17 UTS 5.10.x in compiled Image"
           fi
           if [ "${{ inputs.enable_ksu_susfs }}" = "true" ]; then
             grep -qw 'kernelsu_init' "$MAP"
             grep -qw 'susfs_init' "$MAP"
-            strings "$IMG" | grep -q 'v2.4.0'
+            grep -q 'v2.4.0' "$IMG_STRINGS"
             echo "[OK] Verified BakaSU (UAPI 6) + SuSFS v2.4.0 symbols"
           fi
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
             grep -qi 'nomount' "$MAP"
-            ! strings "$IMG" | grep -q '^nomount\.version='
+            assert_img_absent '^nomount\.version='
             echo "[OK] Verified NoMount symbols (no /sys/module/nomount/version leak)"
           fi
           if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
             grep -qi 'fgetpriority' "$MAP"
             echo "[OK] Verified fgetpriority symbols"
           fi
-          ! strings "$IMG" | grep -q '/proc/rekernel'
+          assert_img_absent '/proc/rekernel'
           echo "[OK] Verified Re:Kernel is completely absent"
 
       - name: Pack AnyKernel3 Flashable ZIP & Checksums

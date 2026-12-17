@@ -225,8 +225,9 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
     ):
         sc("--enable", opt)
 
-    # Finer 5% UCLAMP granularity matching Android 12-17 GKI (instead of coarse 20% with 5 buckets)
+    # Finer 5% UCLAMP granularity & max 24-bit mmap ASLR entropy (ARM64_VA_BITS=39) matching Android 12-17 GKI
     sc("--set-val", "UCLAMP_BUCKETS_COUNT", "20")
+    sc("--set-val", "ARCH_MMAP_RND_BITS", "24")
 
     # Enable BBR2 + FQ default qdisc if tcp_bbr2.c exists (otherwise fallback default qdisc to FQ-CoDel)
     if os.path.exists(os.path.join(kroot, "net/ipv4/tcp_bbr2.c")):
@@ -284,7 +285,7 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
     if args.enable_fgetpriority:
         sc("--enable", "FGETPRIORITY")
 
-    # Strip debug / profiler / dead foreign driver & test overhead
+    # Strip debug / profiler / dead foreign driver & test / legacy attack-surface overhead
     # (keep IKCONFIG_PROC=y for Android 17 system_server & STACKPROTECTOR_STRONG=y for kernel hardening;
     #  app-level stealth is enforced in kernel/configs.c via app_id >= 10000 open+read gate)
     if args.strip_debug:
@@ -303,8 +304,13 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
             "QTI_TZ_LOG", "MSM_REMOTEQDSS", "MSM_IDLE_STATS",
             "INTERCONNECT_TEST", "USB_EHSET_TEST_FIXTURE", "USB_LINK_LAYER_TEST",
             "SCSI_UFS_HISI", "PCIE_KIRIN", "THERMAL_EMULATION",
-            "NETFILTER_XT_TARGET_TRACE", "NL80211_TESTMODE",
+            "NETFILTER_XT_TARGET_TRACE",
             "TOUCHSCREEN_SYNAPTICS_DSX_TEST_REPORTING",
+            "TIPC", "IO_URING",
+            "ARCH_HISI", "ARCH_SUNXI", "MTK_TIMER",
+            "SERIAL_SPRD", "SERIAL_SPRD_CONSOLE", "PINCTRL_AMD",
+            "ANDROID_VSOC", "USB_DUMMY_HCD", "USB_GSPCA", "XZ_DEC_X86",
+            "MEDIA_RADIO_SUPPORT",
             "UPROBES", "SCHED_DEBUG", "DYNAMIC_DEBUG", "DEBUG_INFO_BTF_SYSFS", "PRINTK_CALLER",
             "FUNCTION_ERROR_INJECTION", "MAGIC_SYSRQ",
             "EROFS_FS_DEBUG", "F2FS_CHECK_FS",
@@ -658,7 +664,7 @@ def patch_fgetpriority_stealth(kroot: str) -> None:
 
 
 def patch_kallsyms_extra_hide(kroot: str) -> None:
-    """Extend SuSFS build-time scripts/kallsyms.c filter to also hide fgetpriority, NoMount, and Baseband Guard symbols."""
+    """Extend SuSFS build-time scripts/kallsyms.c filter to handle ThinLTO .llvm.* suffixes and hide all BakaSU, SuSFS, fgetpriority, NoMount, and Baseband Guard symbols."""
     def _ksym(txt: str) -> str:
         marker = "COS17_EXTRA_KALLSYMS_HIDE"
         if marker in txt:
@@ -674,12 +680,21 @@ def patch_kallsyms_extra_hide(kroot: str) -> None:
         assert target in txt, "Anchor ksu_susfs_symbol_hide loop not found in scripts/kallsyms.c"
         replacement = (
             "\tif (ksu_susfs_symbol_hide) {\n"
-            f"\t\t/* {marker}: also strip fgetpriority, NoMount, and Baseband Guard symbols */\n"
+            f"\t\t/* {marker}: strip ThinLTO/clone suffixes (.llvm./.isra./.constprop.) for SuSFS exact\n"
+            "\t\t * list and prefix-hide BakaSU, SuSFS, fgetpriority, NoMount, and Baseband Guard symbols */\n"
             "\t\tstatic const char * const cos17_extra_hide_prefixes[] = {\n"
+            '\t\t\t"ksu_",\n'
+            '\t\t\t"susfs_",\n'
             '\t\t\t"fgetpriority",\n'
             '\t\t\t"gphook_",\n'
+            '\t\t\t"getpriority_hook_",\n'
+            '\t\t\t"getpriority_kp_",\n'
+            '\t\t\t"kp_find_user",\n'
+            '\t\t\t"get_ksym_size",\n'
+            '\t\t\t"init_kprobe",\n'
             '\t\t\t"nomount",\n'
-            '\t\t\t"nm_key_",\n'
+            '\t\t\t"nm_",\n'
+            '\t\t\t"dummy_key_",\n'
             '\t\t\t"baseband_guard",\n'
             '\t\t\t"bbg_",\n'
             '\t\t\t"bb_file_permission",\n'
@@ -688,11 +703,37 @@ def patch_kallsyms_extra_hide(kroot: str) -> None:
             '\t\t\t"bb_bprm_set_creds",\n'
             '\t\t\t"bb_cred_",\n'
             '\t\t\t"is_allowed_partition_dev_resolve",\n'
+            '\t\t\t"reverse_allow_match_and_cache",\n'
+            '\t\t\t"do_ksu_",\n'
+            '\t\t\t"do_track_throne",\n'
+            '\t\t\t"is_ksud_",\n'
+            '\t\t\t"setup_ksu_cred",\n'
+            '\t\t\t"crown_manager",\n'
+            '\t\t\t"detect_conflict_thread",\n'
+            '\t\t\t"do_dynamic_manager",\n'
+            '\t\t\t"do_get_kernel_patch_implement",\n'
+            '\t\t\t"do_get_managers",\n'
+            '\t\t\t"do_get_hook_type",\n'
+            '\t\t\t"do_get_full_version",\n'
+            '\t\t\t"has_v1_signature_file",\n'
+            '\t\t\t"manage_try_umount",\n'
+            '\t\t\t"my_sel_open_handle_status",\n'
+            '\t\t\t"my_write_access",\n'
+            '\t\t\t"my_write_context",\n'
+            '\t\t\t"stop_init_rc_hook",\n'
+            '\t\t\t"get_pkg_from_apk_path",\n'
+            '\t\t\t"is_manager",\n'
+            '\t\t\t"is_zygote_next",\n'
+            '\t\t\t"try_umount",\n'
+            '\t\t\t"security_context_to_sid_live",\n'
             "\t\t\tNULL\n"
             "\t\t};\n"
-            "\t\tconst char * const *p;\n\n"
+            "\t\tconst char * const *p;\n"
+            "\t\tconst char *dot = strchr(sym_name, '.');\n"
+            "\t\tsize_t base_len = dot ? (size_t)(dot - sym_name) : strlen(sym_name);\n\n"
             "\t\tfor (p = ksu_susfs_prefixes; *p; p++)\n"
-            "\t\t\tif (!strcmp(sym_name, *p))\n"
+            "\t\t\tif (!strcmp(sym_name, *p) ||\n"
+            "\t\t\t    (dot && strlen(*p) == base_len && !strncmp(sym_name, *p, base_len)))\n"
             "\t\t\t\treturn 0;\n"
             "\t\tfor (p = cos17_extra_hide_prefixes; *p; p++)\n"
             "\t\t\tif (!strncmp(sym_name, *p, strlen(*p)))\n"
@@ -701,11 +742,11 @@ def patch_kallsyms_extra_hide(kroot: str) -> None:
         )
         return txt.replace(target, replacement, 1)
 
-    patch_file(os.path.join(kroot, "scripts/kallsyms.c"), "kallsyms extra add-on symbol hiding", _ksym)
+    patch_file(os.path.join(kroot, "scripts/kallsyms.c"), "kallsyms ThinLTO + extra add-on symbol hiding", _ksym)
 
 
 def patch_driver_safety_fixes(kroot: str) -> None:
-    """Fix verified memory-safety & crash bugs in Xiaomi 5.4 thermal_core.c and goodix_ts_core.c."""
+    """Fix verified memory-safety, stack-overflow, and crash bugs in thermal_core.c, goodix_ts_core.c, and fs/kernfs/file.c."""
     # 1. drivers/thermal/thermal_core.c: fix 4096-into-128 BSS overflow + format-string bugs
     def _thermal(txt: str) -> str:
         replacements = [
@@ -786,36 +827,114 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(goodix_path):
         patch_file(goodix_path, "goodix_ts_core.c missing braces & pm_runtime_enable guard", _goodix)
 
-
-def patch_binder_freeze(kroot: str) -> None:
-    """Re-enable BINDER_FREEZE & BINDER_GET_FROZEN_INFO ioctls in drivers/android/binder.c (reverts stale 2023 LineageOS #if 0 hack for Android 17 CachedAppOptimizer)."""
-    def _binder(txt: str) -> str:
-        marker = "/* COS17_BINDER_FREEZE_ENABLED */"
+    # 3. fs/kernfs/file.c: shrink buf_onstack from 4097B (4176B stack frame warning) to 128B (kmalloc fallback already present)
+    def _kernfs(txt: str) -> str:
+        marker = "/* COS17_KERNFS_STACK_FIX */"
         if marker in txt:
             return txt
-        pat_open = "#if 0\n\tcase BINDER_FREEZE: {"
-        pat_close = (
-            "\t\tbreak;\n"
-            "\t}\n"
-            "#endif\n"
-            "\tcase BINDER_ENABLE_ONEWAY_SPAM_DETECTION: {"
+        target = "\tchar buf_onstack[SZ_4K + 1] __aligned(sizeof(long));"
+        assert target in txt, "Anchor buf_onstack[SZ_4K + 1] not found in fs/kernfs/file.c"
+        return txt.replace(
+            target,
+            f"\tchar buf_onstack[128] __aligned(sizeof(long)); {marker}",
+            1,
         )
-        if pat_open in txt:
-            assert pat_close in txt, "Anchor '#endif / case BINDER_ENABLE_ONEWAY_SPAM_DETECTION:' not found in drivers/android/binder.c"
-            txt = txt.replace(pat_open, f"\t{marker}\n\tcase BINDER_FREEZE: {{", 1)
-            txt = txt.replace(
-                pat_close,
-                "\t\tbreak;\n\t}\n\tcase BINDER_ENABLE_ONEWAY_SPAM_DETECTION: {",
-                1,
+
+    patch_file(
+        os.path.join(kroot, "fs/kernfs/file.c"),
+        "kernfs_fop_write 4KB->128B stack frame fix",
+        _kernfs,
+    )
+
+
+def patch_binder_freeze(kroot: str) -> None:
+    """Re-enable BINDER_FREEZE & BINDER_GET_FROZEN_INFO ioctls and fix 2 upstream Linux 5.4 binder freeze races/leaks."""
+    def _binder(txt: str) -> str:
+        # 1. Remove stale 2023 LineageOS #if 0 around BINDER_FREEZE / BINDER_GET_FROZEN_INFO
+        marker = "/* COS17_BINDER_FREEZE_ENABLED */"
+        if marker not in txt:
+            pat_open = "#if 0\n\tcase BINDER_FREEZE: {"
+            pat_close = (
+                "\t\tbreak;\n"
+                "\t}\n"
+                "#endif\n"
+                "\tcase BINDER_ENABLE_ONEWAY_SPAM_DETECTION: {"
             )
-            return txt
-        plain_case = "\tcase BINDER_FREEZE: {"
-        assert plain_case in txt, "Anchor 'case BINDER_FREEZE:' not found in drivers/android/binder.c"
-        return txt.replace(plain_case, f"\t{marker}\n{plain_case}", 1)
+            if pat_open in txt:
+                assert pat_close in txt, "Anchor '#endif / case BINDER_ENABLE_ONEWAY_SPAM_DETECTION:' not found in drivers/android/binder.c"
+                txt = txt.replace(pat_open, f"\t{marker}\n\tcase BINDER_FREEZE: {{", 1)
+                txt = txt.replace(
+                    pat_close,
+                    "\t\tbreak;\n\t}\n\tcase BINDER_ENABLE_ONEWAY_SPAM_DETECTION: {",
+                    1,
+                )
+            else:
+                plain_case = "\tcase BINDER_FREEZE: {"
+                assert plain_case in txt, "Anchor 'case BINDER_FREEZE:' not found in drivers/android/binder.c"
+                txt = txt.replace(plain_case, f"\t{marker}\n{plain_case}", 1)
+
+        # 2. Fix unlocked read of proc->is_frozen in binder_proc_transaction() (prevents spurious BR_DEAD_REPLY)
+        race_marker = "/* COS17_BINDER_FROZEN_RACE_FIX */"
+        if race_marker not in txt:
+            race_old = (
+                "\tif ((proc->is_frozen && !oneway) || proc->is_dead ||\n"
+                "\t\t\t(thread && thread->is_dead)) {\n"
+                "\t\tbinder_inner_proc_unlock(proc);\n"
+                "\t\tbinder_node_unlock(node);\n"
+                "\t\treturn proc->is_frozen ? BR_FROZEN_REPLY : BR_DEAD_REPLY;\n"
+                "\t}"
+            )
+            assert race_old in txt, "Anchor binder_proc_transaction is_frozen race not found in drivers/android/binder.c"
+            race_new = (
+                "\tif ((proc->is_frozen && !oneway) || proc->is_dead ||\n"
+                "\t\t\t(thread && thread->is_dead)) {\n"
+                f"\t\tint ret = (proc->is_frozen && !oneway) ? BR_FROZEN_REPLY : BR_DEAD_REPLY; {race_marker}\n\n"
+                "\t\tbinder_inner_proc_unlock(proc);\n"
+                "\t\tbinder_node_unlock(node);\n"
+                "\t\treturn ret;\n"
+                "\t}"
+            )
+            txt = txt.replace(race_old, race_new, 1)
+
+        # 3. Fix partial-freeze leak when a PID has multiple binder contexts and a later one returns -EAGAIN
+        rb_marker = "/* COS17_BINDER_FREEZE_ROLLBACK */"
+        if rb_marker not in txt:
+            rb_old = (
+                "\t\tfor (i = 0; i < target_procs_count; i++) {\n"
+                "\t\t\tif (ret >= 0)\n"
+                "\t\t\t\tret = binder_ioctl_freeze(&info,\n"
+                "\t\t\t\t\t\t\t  target_procs[i]);\n\n"
+                "\t\t\tbinder_proc_dec_tmpref(target_procs[i]);\n"
+                "\t\t}"
+            )
+            assert rb_old in txt, "Anchor BINDER_FREEZE loop not found in drivers/android/binder.c"
+            rb_new = (
+                f"\t\t{rb_marker}\n"
+                "\t\tfor (i = 0; i < target_procs_count; i++) {\n"
+                "\t\t\tret = binder_ioctl_freeze(&info, target_procs[i]);\n"
+                "\t\t\tif (ret < 0)\n"
+                "\t\t\t\tbreak;\n"
+                "\t\t}\n"
+                "\t\tif (ret < 0 && info.enable) {\n"
+                "\t\t\tstruct binder_freeze_info unfreeze_info = {\n"
+                "\t\t\t\t.pid = info.pid,\n"
+                "\t\t\t\t.enable = 0,\n"
+                "\t\t\t\t.timeout_ms = 0,\n"
+                "\t\t\t};\n"
+                "\t\t\tint j;\n\n"
+                "\t\t\tfor (j = 0; j < i; j++)\n"
+                "\t\t\t\tbinder_ioctl_freeze(&unfreeze_info, target_procs[j]);\n"
+                "\t\t}\n"
+                "\t\tfor (i = 0; i < target_procs_count; i++)\n"
+                "\t\t\tbinder_proc_dec_tmpref(target_procs[i]);"
+            )
+            txt = txt.replace(rb_old, rb_new, 1)
+
+        return txt
 
     patch_file(
         os.path.join(kroot, "drivers/android/binder.c"),
-        "enable BINDER_FREEZE & BINDER_GET_FROZEN_INFO ioctls",
+        "enable BINDER_FREEZE/BINDER_GET_FROZEN_INFO + race & rollback fixes",
         _binder,
     )
 
