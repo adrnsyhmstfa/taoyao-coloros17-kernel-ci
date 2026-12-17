@@ -1076,6 +1076,147 @@ def patch_driver_safety_fixes(kroot: str) -> None:
             _goodix_inspect,
         )
 
+    # 7. techpack/display/msm/mi_disp/{mi_disp_procfs.c,mi_disp_log.c}:
+    #    fix strim() shifting kmalloc pointer before kfree() (SLUB corruption),
+    #    count == 0 ZERO_SIZE_PTR underflow, unbounded kmalloc(count), and missing NUL-termination
+    def _midisp_procfs(txt: str) -> str:
+        marker = "/* COS17_MIDISP_PROCFS_FIX */"
+        if marker in txt:
+            return txt
+        tx_old = (
+            "\tstruct disp_display *dd_ptr = PDE_DATA(file_inode(filp));\n"
+            "\tchar *input = NULL;\n"
+            "\tint type;\n"
+            "\tint ret = 0;\n\n"
+            "\tif (dd_ptr->intf_type != MI_INTF_DSI) {\n"
+            '\t\tDISP_ERROR("unsupported display(%s intf)\\n",\n'
+            "\t\t\tget_disp_intf_type_name(dd_ptr->intf_type));\n"
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tinput = kmalloc(count, GFP_KERNEL);\n"
+            "\tif (!input) {\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\tif (copy_from_user(input, buf, count)) {\n"
+            '\t\tDISP_ERROR("copy from user failed\\n");\n'
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto exit;\n"
+            "\t}\n"
+            "\tinput[count-1] = '\\0';\n"
+            '\tDISP_DEBUG("copy_from_user input: %s\\n", input);\n\n'
+            "\t/* removes leading and trailing whitespace from input_copy */\n"
+            "\tinput = strim(input);\n"
+            "\tret = kstrtoint(input, 10, &type);"
+        )
+        tx_new = (
+            "\tstruct disp_display *dd_ptr = PDE_DATA(file_inode(filp));\n"
+            f"\tchar *input = NULL, *trimmed; {marker}\n"
+            "\tint type;\n"
+            "\tint ret = 0;\n\n"
+            "\tif (dd_ptr->intf_type != MI_INTF_DSI) {\n"
+            '\t\tDISP_ERROR("unsupported display(%s intf)\\n",\n'
+            "\t\t\tget_disp_intf_type_name(dd_ptr->intf_type));\n"
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (!count || count > PAGE_SIZE)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tinput = kmalloc(count + 1, GFP_KERNEL);\n"
+            "\tif (!input) {\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\tif (copy_from_user(input, buf, count)) {\n"
+            '\t\tDISP_ERROR("copy from user failed\\n");\n'
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto exit;\n"
+            "\t}\n"
+            "\tinput[count] = '\\0';\n"
+            '\tDISP_DEBUG("copy_from_user input: %s\\n", input);\n\n'
+            "\t/* removes leading and trailing whitespace without shifting kmalloc pointer */\n"
+            "\ttrimmed = strim(input);\n"
+            "\tret = kstrtoint(trimmed, 10, &type);"
+        )
+        assert tx_old in txt, "Anchor mi_disp_procfs_tx_cmd_set_write not found in mi_disp_procfs.c"
+        txt = txt.replace(tx_old, tx_new, 1)
+
+        rw_old = (
+            "\tinput = kmalloc(count, GFP_KERNEL);\n"
+            "\tif (!input) {\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\tif (copy_from_user(input, buf, count)) {\n"
+            '\t\tDISP_ERROR("copy from user failed\\n");\n'
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto exit;\n"
+            "\t}\n"
+            "\tinput[count-1] = '\\0';\n"
+            '\tDISP_DEBUG("copy_from_user input: %s\\n", input);\n\n'
+            "\tret = mi_dsi_display_write_mipi_reg(dd_ptr->display, input);"
+        )
+        rw_new = (
+            "\tif (!count || count > PAGE_SIZE)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tinput = kmalloc(count + 1, GFP_KERNEL);\n"
+            "\tif (!input) {\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\tif (copy_from_user(input, buf, count)) {\n"
+            '\t\tDISP_ERROR("copy from user failed\\n");\n'
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto exit;\n"
+            "\t}\n"
+            "\tinput[count] = '\\0';\n"
+            '\tDISP_DEBUG("copy_from_user input: %s\\n", input);\n\n'
+            "\tret = mi_dsi_display_write_mipi_reg(dd_ptr->display, input);"
+        )
+        assert rw_old in txt, "Anchor mi_disp_procfs_mipi_rw_write not found in mi_disp_procfs.c"
+        return txt.replace(rw_old, rw_new, 1)
+
+    midisp_procfs_path = os.path.join(kroot, "techpack/display/msm/mi_disp/mi_disp_procfs.c")
+    if os.path.exists(midisp_procfs_path):
+        patch_file(midisp_procfs_path, "mi_disp_procfs.c strim/kfree & count bounds fix", _midisp_procfs)
+
+    def _midisp_log(txt: str) -> str:
+        marker = "/* COS17_MIDISP_LOG_FIX */"
+        if marker in txt:
+            return txt
+        log_old = (
+            "\tinput = kmalloc(count, GFP_KERNEL);\n"
+            "\tif (!input) {\n"
+            "\t\tret = -ENOMEM;\n"
+            "\t\tgoto err_exit;\n"
+            "\t}\n"
+            "\tif (copy_from_user(input, buf, count)) {\n"
+            '\t\tDISP_ERROR("copy from user failed\\n");\n'
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto err_free_mem;\n"
+            "\t}\n\n"
+            "\tlog_buf = &disp_log->log[LOG_TYPE_USER];"
+        )
+        log_new = (
+            f"\tif (!count || count > PAGE_SIZE) {{ {marker}\n"
+            "\t\tret = -EINVAL;\n"
+            "\t\tgoto err_exit;\n"
+            "\t}\n\n"
+            "\tinput = kmalloc(count + 1, GFP_KERNEL);\n"
+            "\tif (!input) {\n"
+            "\t\tret = -ENOMEM;\n"
+            "\t\tgoto err_exit;\n"
+            "\t}\n"
+            "\tif (copy_from_user(input, buf, count)) {\n"
+            '\t\tDISP_ERROR("copy from user failed\\n");\n'
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto err_free_mem;\n"
+            "\t}\n"
+            "\tinput[count] = '\\0';\n\n"
+            "\tlog_buf = &disp_log->log[LOG_TYPE_USER];"
+        )
+        assert log_old in txt, "Anchor mi_disp_log_write not found in mi_disp_log.c"
+        return txt.replace(log_old, log_new, 1)
+
+    midisp_log_path = os.path.join(kroot, "techpack/display/msm/mi_disp/mi_disp_log.c")
+    if os.path.exists(midisp_log_path):
+        patch_file(midisp_log_path, "mi_disp_log.c count bounds & NUL-termination fix", _midisp_log)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""

@@ -285,6 +285,10 @@ jobs:
             assert_absent 'memset(data,0,sizeof(\*data))' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
             grep -q 'COS17_GOODIX_INSPECT_STACK_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
           fi
+          if [ -f techpack/display/msm/mi_disp/mi_disp_procfs.c ]; then
+            grep -q 'COS17_MIDISP_PROCFS_FIX' techpack/display/msm/mi_disp/mi_disp_procfs.c
+            grep -q 'COS17_MIDISP_LOG_FIX' techpack/display/msm/mi_disp/mi_disp_log.c
+          fi
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
             grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config
