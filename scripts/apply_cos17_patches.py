@@ -8472,6 +8472,35 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(dai_q6_path):
         patch_file(dai_q6_path, "msm-dai-q6-v2.c return -ENOMEM on auxpcm_pdata OOM", _dai_q6_auxpcm_oom)
 
+    def _dai_q6_hdmi_cond(txt: str) -> str:
+        marker = "/* COS17_DAI_Q6_HDMI_COND_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "static int get_port_id(int dai_id)\n"
+            "{\n"
+            "\t/* Currently, display devices share a common AFE port */\n"
+            "\tif (dai_id != HDMI_RX || dai_id != HDMI_RX_MS)\n"
+            "\t\treturn DISPLAY_PORT_RX;\n\n"
+            "\treturn dai_id;\n"
+            "}"
+        )
+        new = (
+            "static int get_port_id(int dai_id)\n"
+            "{\n"
+            "\t/* Currently, display devices share a common AFE port */\n"
+            f"\tif (dai_id != HDMI_RX && dai_id != HDMI_RX_MS) {marker}\n"
+            "\t\treturn DISPLAY_PORT_RX;\n\n"
+            "\treturn dai_id;\n"
+            "}"
+        )
+        assert txt.count(old) == 1, "Anchor get_port_id not unique in msm-dai-q6-hdmi-v2.c"
+        return txt.replace(old, new, 1)
+
+    dai_q6_hdmi_path = os.path.join(kroot, "techpack/audio/asoc/msm-dai-q6-hdmi-v2.c")
+    if os.path.exists(dai_q6_hdmi_path):
+        patch_file(dai_q6_hdmi_path, "msm-dai-q6-hdmi-v2.c fix always-true dai_id != HDMI_RX || dai_id != HDMI_RX_MS check", _dai_q6_hdmi_cond)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
