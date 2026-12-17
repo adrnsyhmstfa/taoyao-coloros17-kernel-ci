@@ -1,0 +1,573 @@
+name: Build Xiaomi 12 Lite (taoyao) ColorOS 17 Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: "Upstream kernel GitHub repo (owner/repo)"
+        required: true
+        default: "adrnsyhmstfa/kernel_xiaomi_taoyao"
+      kernel_branch:
+        description: "Kernel branch (lineage-24.0-arunika default, lineage-24.0, or arunika 5.4.305)"
+        type: choice
+        default: "lineage-24.0-arunika"
+        options:
+          - "lineage-24.0"
+          - "lineage-24.0-arunika"
+          - "arunika"
+      localversion:
+        description: "Kernel LOCALVERSION suffix"
+        required: true
+        default: "-Arunika-COS17"
+      enable_ksu_susfs:
+        description: "Integrate BakaSU (main, UAPI 6, inline hook) + SuSFS v2.4.0"
+        type: boolean
+        default: true
+      enable_nomount:
+        description: "Integrate NoMount (maxsteeel/nomount built-in VFS redirect)"
+        type: boolean
+        default: true
+      enable_fgetpriority:
+        description: "Integrate fgetpriority (aerath-stuff/fgetpriority built-in)"
+        type: boolean
+        default: true
+      coloros17_mode:
+        description: "ColorOS 17 / A17 mode (5.10 UTS spoof + SELinux Enforcing gate + Boot-Only AK3)"
+        type: boolean
+        default: true
+      ram_vm_tuning:
+        description: "Enable MGLRU 1000ms + MEMCG + ZRAM lz4 + page_cluster=0 + VM tuning"
+        type: boolean
+        default: true
+      strip_debug:
+        description: "Strip all release-unfriendly debug/UPROBES/IKHEADERS/KGSL_DEBUG configs"
+        type: boolean
+        default: true
+      publish_release:
+        description: "Also publish built ZIP to GitHub Releases"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build taoyao 5.4 Kernel (BakaSU + SuSFS 2.4.0 + NoMount + fgetpriority)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout CI repository
+        uses: actions/checkout@v4
+
+      - name: Maximize runner disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc || true
+          df -h
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          NEEDRESTART_MODE: a
+        run: |
+          sudo -E apt-get update -qq -o Acquire::Retries=3
+          sudo -E apt-get install -y -qq --no-install-recommends \
+            -o Dpkg::Options::="--force-confdef" \
+            -o Dpkg::Options::="--force-confold" \
+            bc bison build-essential ccache cpio curl flex git kmod libelf-dev \
+            libncurses-dev libssl-dev lz4 python3 rsync unzip xz-utils zip zstd \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Download AOSP Clang (r547379, LLVM 20 PGO+BOLT+LTO+Polly)
+        run: |
+          mkdir -p "$RUNNER_TEMP/clang"
+          URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz"
+          for attempt in 1 2 3; do
+            rm -f "$RUNNER_TEMP/clang.tar.gz"
+            if curl -fSL --retry 3 --retry-delay 5 "$URL" -o "$RUNNER_TEMP/clang.tar.gz" && gzip -t "$RUNNER_TEMP/clang.tar.gz"; then
+              break
+            fi
+            echo "[WARN] Clang download attempt $attempt failed; retrying..."
+            sleep 5
+          done
+          tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$RUNNER_TEMP/clang"
+          rm -f "$RUNNER_TEMP/clang.tar.gz"
+          "$RUNNER_TEMP/clang/bin/clang" --version
+
+      - name: Clone taoyao kernel source (${{ inputs.kernel_repo }}@${{ inputs.kernel_branch }})
+        run: |
+          git clone --depth=1 -b "${{ inputs.kernel_branch }}" \
+            "https://github.com/${{ inputs.kernel_repo }}.git" kernel
+          cd kernel
+          git log -n 3 --oneline
+
+      - name: Integrate BakaSU (main, UAPI 6) + SuSFS v2.4.0 Inline Hook (Linux 5.4)
+        if: ${{ inputs.enable_ksu_susfs }}
+        run: |
+          set -euo pipefail
+          cd kernel
+
+          echo "=== [1/3] Cloning BakaSU (main, UAPI 6) ==="
+          # Full clone keeping .git is required by BakaSU Kbuild (LOCAL_GIT_EXISTS + rev-list --count)
+          git clone -b main https://github.com/Baka-SU/BakaSU.git ./KernelSU
+          BAKASU_SHA=$(git -C KernelSU rev-parse --short=8 HEAD)
+          BAKASU_CNT=$(git -C KernelSU rev-list --count HEAD)
+          echo "[INFO] BakaSU main @ ${BAKASU_SHA}, version code will be $((30000 + BAKASU_CNT + 700))"
+          grep -q 'KERNEL_SU_UAPI_VERSION = 6' KernelSU/uapi/supercall.h
+          ln -sfn "../KernelSU/kernel" drivers/kernelsu
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
+            sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          grep -q 'CONFIG_KSU' drivers/Makefile || \
+            echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+
+          echo "=== [2/3] Applying SuSFS v2.4.0 kernel patch for Linux 5.4 ==="
+          git clone --depth=1 -b mainline https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git /tmp/nongki
+          cp /tmp/nongki/Patches/Patch/susfs_patch_to_5.4.patch ./
+          patch -p1 --forward < susfs_patch_to_5.4.patch || true
+          rm -f susfs_patch_to_5.4.patch
+          grep -q 'SUSFS_VERSION "v2.4.0"' include/linux/susfs.h
+          REJ_CNT=$(find . -name '*.rej' | wc -l)
+          echo "[INFO] SuSFS v2.4.0 applied (remaining .rej files: $REJ_CNT)"
+          if [ "$REJ_CNT" -gt 0 ]; then
+            find . -name '*.rej' -print -exec head -n 40 {} \;
+            find . -name '*.rej' -o -name '*.orig' -delete
+          fi
+
+          echo "=== [3/3] Applying SuSFS inline hook patches for BakaSU ==="
+          cp /tmp/nongki/Patches/susfs_inline_hook_patches.sh ./
+          bash susfs_inline_hook_patches.sh
+          rm -f susfs_inline_hook_patches.sh
+
+          # Fail-fast verification matching BakaSU kernel/tools/inline_hook_check.mk
+          grep -q 'ksu_handle_setresuid' kernel/sys.c
+          grep -q 'ksu_handle_execveat' fs/exec.c
+          grep -q 'ksu_handle_faccessat' fs/open.c
+          grep -q 'ksu_handle_sys_read' fs/read_write.c
+          grep -q 'ksu_handle_stat' fs/stat.c
+          grep -q 'ksu_handle_vfs_fstat' fs/stat.c
+          grep -q 'ksu_handle_sys_reboot' kernel/reboot.c
+          grep -q 'ksu_handle_input_handle_event' drivers/input/input.c
+          echo "[OK] Verified all 8 BakaSU SuSFS inline hooks landed cleanly."
+
+      - name: Integrate NoMount (built-in VFS redirect)
+        if: ${{ inputs.enable_nomount }}
+        run: |
+          set -euo pipefail
+          cd kernel
+          curl -fSL "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/master/kernel/setup.sh" \
+            -o /tmp/nomount_setup.sh
+          bash /tmp/nomount_setup.sh master
+          grep -q 'CONFIG_NOMOUNT' fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
+          grep -q 'fs/nomount/Kconfig' fs/Kconfig || sed -i '/^endmenu/i source "fs/nomount/Kconfig"' fs/Kconfig
+          test -L fs/nomount || test -d fs/nomount
+          echo "[OK] NoMount integrated cleanly."
+
+      - name: Integrate fgetpriority (built-in)
+        if: ${{ inputs.enable_fgetpriority }}
+        run: |
+          set -euo pipefail
+          cd kernel
+          git clone --depth=1 https://github.com/aerath-stuff/fgetpriority.git fgetpriority
+          SRC="fgetpriority/kernel"
+          [ -f "$SRC/Kconfig" ] || SRC="fgetpriority"
+          test -f "$SRC/Kconfig"
+          ln -sfn "../$SRC" drivers/fgetpriority
+          grep -q 'CONFIG_FGETPRIORITY' drivers/Makefile || \
+            echo 'obj-$(CONFIG_FGETPRIORITY) += fgetpriority/' >> drivers/Makefile
+          grep -q 'drivers/fgetpriority/Kconfig' drivers/Kconfig || \
+            sed -i '/^endmenu/i source "drivers/fgetpriority/Kconfig"' drivers/Kconfig
+          echo "[OK] fgetpriority integrated cleanly."
+
+      - name: Integrate Baseband Guard (partition write protection)
+        if: ${{ inputs.strip_debug }}
+        run: |
+          set -euo pipefail
+          cd kernel
+          curl -fSL "https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh" -o /tmp/bbg_setup.sh
+          bash /tmp/bbg_setup.sh
+          echo "[OK] Baseband Guard integrated cleanly."
+
+      - name: Apply ColorOS 17 native source patches & release defconfig
+        run: |
+          python3 scripts/apply_cos17_patches.py \
+            --kernel-root kernel \
+            --defconfig taoyao_defconfig \
+            --localversion="${{ inputs.localversion }}" \
+            ${{ inputs.coloros17_mode && '--coloros17-mode' || '' }} \
+            ${{ inputs.ram_vm_tuning && '--ram-vm-tuning' || '' }} \
+            ${{ inputs.enable_ksu_susfs && '--enable-ksu-susfs' || '' }} \
+            ${{ inputs.enable_nomount && '--enable-nomount' || '' }} \
+            ${{ inputs.enable_fgetpriority && '--enable-fgetpriority' || '' }} \
+            ${{ inputs.strip_debug && '--enable-bbg' || '' }} \
+            ${{ inputs.strip_debug && '--strip-debug' || '' }}
+
+      - name: Configure & Verify out/.config
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
+          cd kernel
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            LLVM=1
+            LLVM_IAS=1
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          )
+          make "${MAKE_ARGS[@]}" taoyao_defconfig
+
+          echo "=== Key Config Verification ==="
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_KSU_MULTI_MANAGER_SUPPORT|CONFIG_KPROBES|CONFIG_KRETPROBES|CONFIG_KALLSYMS_ALL|CONFIG_NOMOUNT|CONFIG_FGETPRIORITY|CONFIG_BBG|CONFIG_REKERNEL|CONFIG_PSI|CONFIG_CGROUP_FREEZER|CONFIG_CGROUP_PIDS|CONFIG_TMPFS_XATTR|CONFIG_UCLAMP_BUCKETS_COUNT|CONFIG_ARCH_MMAP_RND_BITS|CONFIG_RCU_BOOST|CONFIG_BPF_UNPRIV_DEFAULT_OFF|CONFIG_SECURITY_DMESG_RESTRICT|CONFIG_STACKPROTECTOR|CONFIG_TIPC|CONFIG_IO_URING|CONFIG_MEDIA_CAMERA_SUPPORT|CONFIG_MEDIA_RADIO_SUPPORT|CONFIG_MEDIA_TUNER|CONFIG_IKCONFIG_PROC|CONFIG_LRU_GEN|CONFIG_MEMCG|CONFIG_EROFS_FS|CONFIG_F2FS_FS_COMPRESSION|CONFIG_ZRAM_WRITEBACK|CONFIG_NET_SCH_FQ|CONFIG_DEFAULT_FQ|CONFIG_DEFAULT_NET_SCH|CONFIG_MQ_IOSCHED_KYBER|CONFIG_DM_USER|CONFIG_BOOT_CONFIG|CONFIG_DEFAULT_TCP_CONG|CONFIG_DEBUG_KERNEL|CONFIG_DEBUG_FS|CONFIG_DEBUG_INFO|CONFIG_IKHEADERS|CONFIG_PAGE_OWNER|CONFIG_UPROBES)' out/.config || true
+
+          # Note: POSIX bash 'set -e' exempts '! cmd' from errexit; use assert_absent() for true fail-fast checks.
+          assert_absent() {
+            if grep -q -- "$1" "$2"; then
+              echo "[FAIL] Forbidden match '$1' found in $2"
+              exit 1
+            fi
+          }
+
+          grep -q '^CONFIG_EROFS_FS=y$' out/.config
+          grep -q '^CONFIG_ZRAM_WRITEBACK=y$' out/.config
+          grep -q '^CONFIG_F2FS_FS_COMPRESSION=y$' out/.config
+          grep -q '^CONFIG_F2FS_FS_LZ4=y$' out/.config
+          grep -q '^CONFIG_F2FS_FS_ZSTD=y$' out/.config
+          grep -q '^CONFIG_NET_SCH_FQ=y$' out/.config
+          grep -q '^CONFIG_NET_SCH_FQ_CODEL=y$' out/.config
+          grep -q '^CONFIG_NET_SCH_CAKE=y$' out/.config
+          grep -q '^CONFIG_IP_NF_TARGET_TTL=y$' out/.config
+          grep -q '^CONFIG_IP6_NF_TARGET_HL=y$' out/.config
+          grep -q '^CONFIG_NETFILTER_XT_TARGET_HL=y$' out/.config
+          grep -q '^CONFIG_UID_SYS_STATS=y$' out/.config
+          grep -q '^CONFIG_MQ_IOSCHED_KYBER=y$' out/.config
+          grep -q '^CONFIG_PSI=y$' out/.config
+          grep -q '^CONFIG_CGROUP_FREEZER=y$' out/.config
+          grep -q '^CONFIG_CGROUP_PIDS=y$' out/.config
+          grep -q '^CONFIG_TMPFS_XATTR=y$' out/.config
+          grep -q '^CONFIG_UCLAMP_BUCKETS_COUNT=20$' out/.config
+          grep -q '^CONFIG_ARCH_MMAP_RND_BITS=24$' out/.config
+          grep -q '^CONFIG_ARCH_MMAP_RND_COMPAT_BITS=16$' out/.config
+          grep -q '^CONFIG_TOUCHSCREEN_GOODIX_BRL_9916=y$' out/.config
+          grep -q '^CONFIG_TOUCHSCREEN_FOCALTECH_3680=y$' out/.config
+          grep -q '^CONFIG_RCU_BOOST=y$' out/.config
+          grep -q '^CONFIG_BPF_UNPRIV_DEFAULT_OFF=y$' out/.config
+          grep -q '^CONFIG_SECURITY_DMESG_RESTRICT=y$' out/.config
+          grep -q '^CONFIG_STACKPROTECTOR=y$' out/.config
+          grep -q '^CONFIG_STACKPROTECTOR_STRONG=y$' out/.config
+          grep -q '^CONFIG_SECCOMP=y$' out/.config
+          grep -q '^CONFIG_SECCOMP_FILTER=y$' out/.config
+          grep -q '^CONFIG_MEDIA_CAMERA_SUPPORT=y$' out/.config
+          grep -q '^CONFIG_VIDEO_DEV=y$' out/.config
+          grep -q '^CONFIG_TIPC=y$' out/.config
+          grep -q '^CONFIG_CRYPTO_CHACHA20_NEON=y$' out/.config
+          grep -q '^CONFIG_CRYPTO_POLY1305_NEON=y$' out/.config
+          grep -q '^CONFIG_CRYPTO_NHPOLY1305_NEON=y$' out/.config
+          grep -q '^CONFIG_CRYPTO_GHASH_ARM64_CE=y$' out/.config
+          grep -q '^CONFIG_CRYPTO_AES_ARM64_CE_CCM=y$' out/.config
+          grep -q '^CONFIG_CRYPTO_SHA512_ARM64=y$' out/.config
+          assert_absent '^CONFIG_REKERNEL=y$' out/.config
+          grep -q 'COS17_BINDER_FREEZE_ENABLED' drivers/android/binder.c
+          grep -q 'COS17_BINDER_FROZEN_RACE_FIX' drivers/android/binder.c
+          grep -q 'COS17_BINDER_FREEZE_ROLLBACK' drivers/android/binder.c
+          grep -q 'COS17_KERNFS_STACK_FIX' fs/kernfs/file.c
+          grep -q 'COS17_IOV_ITER_DOUBLE_ZERO_FIX' lib/iov_iter.c
+          grep -q 'sizeof(boost_buf)' drivers/thermal/thermal_core.c
+          grep -q 'sizeof(board_sensor_second_temp)' drivers/thermal/thermal_core.c
+          if [ -f drivers/input/touchscreen/goodix_9916/goodix_ts_core.c ]; then
+            grep -q 'pm_runtime_enabled(global_spi_parent_device)' drivers/input/touchscreen/goodix_9916/goodix_ts_core.c
+            grep -q 'COS17_GOODIX_SELFTEST_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_core.c
+            grep -q 'COS17_GOODIX_STACK_FIX' drivers/input/touchscreen/goodix_9916/goodix_brl_hw.c
+            grep -q 'COS17_GOODIX_VZALLOC_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
+            grep -q 'COS17_GOODIX_VZALLOC_ALL_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
+            assert_absent 'memset(data,0,sizeof(\*data))' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
+            grep -q 'COS17_GOODIX_INSPECT_STACK_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
+            grep -q 'COS17_GOODIX_TOOLS_ZERO_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_tools.c
+            grep -q 'COS17_GOODIX_FWUPDATE_FIX' drivers/input/touchscreen/goodix_9916/goodix_brl_fwupdate.c
+          fi
+          if [ -f drivers/soc/qcom/spss_utils.c ]; then
+            grep -q 'COS17_SPSS_CFU_FIX' drivers/soc/qcom/spss_utils.c
+          fi
+          if [ -f drivers/input/touchscreen/xiaomi/xiaomi_touch.c ]; then
+            grep -q 'COS17_XIAOMI_TOUCH_IOCTL_FIX' drivers/input/touchscreen/xiaomi/xiaomi_touch.c
+            grep -q 'COS17_XIAOMI_TOUCH_HARDEN_FIX' drivers/input/touchscreen/xiaomi/xiaomi_touch.c
+          fi
+          if [ -f drivers/media/rc/ir-spi-xiaomi.c ]; then
+            grep -q 'COS17_IR_SPI_XIAOMI_FIX' drivers/media/rc/ir-spi-xiaomi.c
+          fi
+          if [ -f techpack/display/msm/mi_disp/mi_disp_procfs.c ]; then
+            grep -q 'COS17_MIDISP_PROCFS_FIX' techpack/display/msm/mi_disp/mi_disp_procfs.c
+            grep -q 'COS17_MIDISP_LOG_FIX' techpack/display/msm/mi_disp/mi_disp_log.c
+            grep -q 'COS17_MIDISP_LOG_READ_FIX' techpack/display/msm/mi_disp/mi_disp_log.c
+            grep -q 'COS17_MIDISP_FILE_FIX' techpack/display/msm/mi_disp/mi_disp_file.c
+            grep -q 'COS17_MIDSI_PANEL_NULL_FIX' techpack/display/msm/mi_disp/mi_dsi_panel.c
+          fi
+          if [ -f techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c ]; then
+            grep -q 'COS17_TFA98XX_MISC_FIX' techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c
+          fi
+          if [ -f drivers/input/fingerprint/goodix_fod/netlink.c ]; then
+            grep -q 'COS17_GOODIX_FOD_NETLINK_FIX' drivers/input/fingerprint/goodix_fod/netlink.c
+          fi
+          if [ -f drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c ]; then
+            grep -q 'COS17_FOCALTECH_EX_FUN_FIX' drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c
+          fi
+          if [ -f drivers/input/misc/aw8622x_haptic/aw8624.c ]; then
+            grep -q 'COS17_AW8624_CHARDEV_FIX' drivers/input/misc/aw8622x_haptic/aw8624.c
+            grep -q 'COS17_AW8624_SEQ_FIX' drivers/input/misc/aw8622x_haptic/aw8624.c
+          fi
+          if [ -f drivers/input/misc/aw8622x_haptic/aw8622x.c ]; then
+            grep -q 'COS17_AW8622X_SEQ_FIX' drivers/input/misc/aw8622x_haptic/aw8622x.c
+          fi
+          if [ -f techpack/audio/dsp/elliptic/elliptic.c ]; then
+            grep -q 'COS17_ELLIPTIC_CORE_FIX' techpack/audio/dsp/elliptic/elliptic.c
+            grep -q 'COS17_ELLIPTIC_SYSFS_FIX' techpack/audio/dsp/elliptic/elliptic_sysfs.c
+            grep -q 'COS17_ELLIPTIC_MIXER_FIX' techpack/audio/dsp/elliptic/elliptic_mixer_controls.c
+            grep -q 'COS17_APR_ELLIPTIC_FIX' techpack/audio/dsp/apr_elliptic.c
+            grep -q 'COS17_ELLIPTIC_US_IO_FIX' techpack/audio/dsp/elliptic/io_modules/userspace/elliptic_data_userspace_io.c
+            grep -q 'COS17_ELLIPTIC_US_CTRL_FIX' techpack/audio/dsp/elliptic/io_modules/userspace/elliptic_data_userspace_ctrl.c
+          fi
+          if [ -f net/ipv4/tcp_bbr2.c ]; then
+            grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
+            grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config
+          fi
+          if grep -q '^config DM_USER' drivers/md/Kconfig; then
+            grep -q '^CONFIG_DM_USER=y$' out/.config
+          fi
+          if [ "${{ inputs.coloros17_mode }}" = "true" ]; then
+            grep -q 'COS17_ENFORCE_GATE' security/selinux/selinuxfs.c
+            grep -q 'COS17_ZYGOTE_SECCOMP_GATE' security/selinux/selinuxfs.c
+          fi
+          if [ "${{ inputs.enable_ksu_susfs }}" = "true" ]; then
+            grep -q '^CONFIG_KSU=y$' out/.config
+            grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+            grep -q '^CONFIG_KSU_MULTI_MANAGER_SUPPORT=y$' out/.config
+            assert_absent '^CONFIG_KSU_TRACEPOINT_HOOK=y$' out/.config
+            assert_absent '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
+            assert_absent '^CONFIG_KPROBES=y$' out/.config
+            grep -q 'susfs_sus_kstat_spoof_proc_fd_seq_show' fs/proc/fd.c
+            grep -q 'bypass_orig_flow:' fs/proc/fd.c
+            grep -q 'COS17_EXTRA_KALLSYMS_HIDE' scripts/kallsyms.c
+            grep -q 'strchr(sym_name' scripts/kallsyms.c
+            grep -q 'COS17_CLEAN_VERSION_NAME' KernelSU/kernel/Kbuild
+            assert_absent '-dirty' KernelSU/kernel/Kbuild
+            test -s drivers/misc/cos17_rkpvb.c
+            grep -q 'refcount_inc_not_zero' drivers/misc/cos17_rkpvb.c
+            grep -q 'cos17_rkpvb_reap_work' drivers/misc/cos17_rkpvb.c
+            grep -q 'timespec64_equal' drivers/misc/cos17_rkpvb.c
+            grep -q 'COS17_RKPVB_BUILTIN' drivers/misc/Makefile
+            grep -q 'cos17_rkpvb_' scripts/kallsyms.c
+            grep -q '"allow_has"' scripts/kallsyms.c
+            assert_absent '^CONFIG_MODULES=y$' out/.config
+            grep -q '^CONFIG_HAVE_HW_BREAKPOINT=y$' out/.config
+            grep -q '^CONFIG_TRACEPOINTS=y$' out/.config
+          fi
+          if [ "${{ inputs.enable_nomount }}" = "true" ]; then
+            grep -q '^CONFIG_NOMOUNT=y$' out/.config
+            grep -q 'COS17_NOMOUNT_NO_SYSFS_MODVER' fs/nomount/nomount.c
+            grep -q 'COS17_NOMOUNT_NO_KEY_ORACLE' fs/nomount/nomount.c
+            assert_absent '^MODULE_VERSION(' fs/nomount/nomount.c
+          fi
+          if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
+            grep -q '^CONFIG_FGETPRIORITY=y$' out/.config
+            grep -q 'COS17_FGETPRIORITY_KALLSYMS_SAFE' drivers/fgetpriority/routine_raw.c
+          fi
+          if [ "${{ inputs.ram_vm_tuning }}" = "true" ]; then
+            grep -q '^CONFIG_LRU_GEN=y$' out/.config
+            grep -q '^CONFIG_LRU_GEN_ENABLED=y$' out/.config
+            grep -q '^CONFIG_CRYPTO_LZ4=y$' out/.config
+            grep -q 'default_compressor = "lz4";' drivers/block/zram/zram_drv.c
+            grep -q 'strcmp(compressor, "lz4")' drivers/block/zram/zram_drv.c
+            grep -q 'int vm_swappiness = 100;' mm/vmscan.c
+            grep -q 'lru_gen_min_ttl __read_mostly = HZ;' mm/vmscan.c
+          fi
+          if [ "${{ inputs.strip_debug }}" = "true" ]; then
+            grep -q '^CONFIG_BBG=y$' out/.config
+            grep -q 'COS17_BBG_LOCK_FIX' security/baseband-guard/baseband_guard.c
+            grep -q 'COS17_BBG_KSUSID_FIX' security/baseband-guard/tracing/tracing.c
+            grep -q '^CONFIG_IKCONFIG_PROC=y$' out/.config
+            assert_absent '^CONFIG_DEBUG_KERNEL=y$' out/.config
+            assert_absent '^CONFIG_DEBUG_FS=y$' out/.config
+            assert_absent '^CONFIG_DEBUG_INFO=y$' out/.config
+            assert_absent '^CONFIG_IKHEADERS=y$' out/.config
+            assert_absent '^CONFIG_UPROBES=y$' out/.config
+            assert_absent '^CONFIG_MSM_DEBUGCC_LAHAINA=y$' out/.config
+            assert_absent '^CONFIG_SM_DEBUGCC_SHIMA=y$' out/.config
+            assert_absent '^CONFIG_SM_DEBUGCC_YUPIK=y$' out/.config
+            assert_absent '^CONFIG_IOMMU_TLBSYNC_DEBUG=y$' out/.config
+            assert_absent '^CONFIG_QTI_BATTERY_GLINK_DEBUG=y$' out/.config
+            assert_absent '^CONFIG_MSM_GPI_DMA_DEBUG=y$' out/.config
+            assert_absent '^CONFIG_SPMI_MSM_PMIC_ARB_DEBUG=y$' out/.config
+            assert_absent '^CONFIG_SPMI_QTI_GLINK_DEBUG=y$' out/.config
+            assert_absent '^CONFIG_PRINTK_CALLER=y$' out/.config
+            assert_absent '^CONFIG_QCOM_RTB=y$' out/.config
+            assert_absent '^CONFIG_QCOM_RTB_QGKI=y$' out/.config
+            assert_absent '^CONFIG_QCOM_RTB_SEPARATE_CPUS=y$' out/.config
+            assert_absent '^CONFIG_FUNCTION_ERROR_INJECTION=y$' out/.config
+            assert_absent '^CONFIG_MAGIC_SYSRQ=y$' out/.config
+            assert_absent '^CONFIG_CLEANCACHE=y$' out/.config
+            assert_absent '^CONFIG_DYNAMIC_DEBUG_CORE=y$' out/.config
+            assert_absent '^CONFIG_TOUCHSCREEN_SYNAPTICS_DSX=y$' out/.config
+            assert_absent '^CONFIG_TOUCHSCREEN_USB_COMPOSITE=y$' out/.config
+            assert_absent '^CONFIG_SCSI_UFS_HISI=y$' out/.config
+            assert_absent '^CONFIG_PCIE_KIRIN=y$' out/.config
+            assert_absent '^CONFIG_THERMAL_EMULATION=y$' out/.config
+            assert_absent '^CONFIG_NETFILTER_XT_TARGET_TRACE=y$' out/.config
+            assert_absent '^CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_TEST_REPORTING=y$' out/.config
+            assert_absent '^CONFIG_IO_URING=y$' out/.config
+            assert_absent '^CONFIG_ARCH_HISI=y$' out/.config
+            assert_absent '^CONFIG_ARCH_SUNXI=y$' out/.config
+            assert_absent '^CONFIG_MTK_TIMER=y$' out/.config
+            assert_absent '^CONFIG_SERIAL_SPRD=y$' out/.config
+            assert_absent '^CONFIG_PINCTRL_AMD=y$' out/.config
+            assert_absent '^CONFIG_ANDROID_VSOC=y$' out/.config
+            assert_absent '^CONFIG_USB_DUMMY_HCD=y$' out/.config
+            assert_absent '^CONFIG_USB_GSPCA=y$' out/.config
+            assert_absent '^CONFIG_XZ_DEC_X86=y$' out/.config
+            assert_absent '^CONFIG_MEDIA_RADIO_SUPPORT=y$' out/.config
+            assert_absent '^CONFIG_MEDIA_TUNER=y$' out/.config
+            assert_absent '^CONFIG_RC_MAP=y$' out/.config
+            assert_absent '^CONFIG_DRM_LONTIUM_LT9611UXC=y$' out/.config
+            grep -q '^CONFIG_IR_SPI=y$' out/.config
+            grep -q 'current_uid().val % 100000' kernel/configs.c
+            grep -q 'COS17_STEALTH_IKCONFIG_OPEN' kernel/configs.c
+            grep -q 'COS17_STEALTH_PROC_VERSION' fs/proc/version.c
+          fi
+
+      - name: Compile Kernel Image, DTBs & DTBO
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
+          export KBUILD_BUILD_USER=build-user
+          export KBUILD_BUILD_HOST=build-host
+          cd kernel
+          MAKE_ARGS=(
+            -j"$(nproc)"
+            O=out
+            ARCH=arm64
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            LLVM=1
+            LLVM_IAS=1
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          )
+          make "${MAKE_ARGS[@]}" Image dtbs dtbo.img
+
+      - name: Post-build Symbol & Banner Verification
+        run: |
+          set -euo pipefail
+          cd kernel
+          IMG="out/arch/arm64/boot/Image"
+          MAP="out/System.map"
+          test -s "$IMG"
+          ls -lh "$IMG"
+          IMG_STRINGS="$(mktemp)"
+          trap 'rm -f "$IMG_STRINGS"' EXIT
+          strings "$IMG" > "$IMG_STRINGS"
+
+          assert_img_absent() {
+            if grep -q -- "$1" "$IMG_STRINGS"; then
+              echo "[FAIL] Forbidden string '$1' found in $IMG"
+              exit 1
+            fi
+          }
+
+          echo "=== Kernel Banner ==="
+          grep -m1 '^Linux version ' "$IMG_STRINGS"
+
+          if [ "${{ inputs.coloros17_mode }}" = "true" ]; then
+            grep -q 'Linux version 5\.10\.' "$IMG_STRINGS"
+            grep -q '(build-user@build-host)' "$IMG_STRINGS"
+            echo "[OK] Verified Android 17 UTS 5.10.x in compiled Image"
+          fi
+          if [ "${{ inputs.enable_ksu_susfs }}" = "true" ]; then
+            grep -qw 'kernelsu_init' "$MAP"
+            grep -qw 'susfs_init' "$MAP"
+            grep -q 'cos17_rkpvb_init' "$MAP"
+            grep -q 'v2.4.0' "$IMG_STRINGS"
+            assert_img_absent 'rkpvb:'
+            echo "[OK] Verified BakaSU (UAPI 6) + SuSFS v2.4.0 + built-in stealth cos17_rkpvb symbols"
+          fi
+          if [ "${{ inputs.enable_nomount }}" = "true" ]; then
+            grep -qi 'nomount' "$MAP"
+            assert_img_absent '^nomount\.version='
+            echo "[OK] Verified NoMount symbols (no /sys/module/nomount/version leak)"
+          fi
+          if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
+            grep -qi 'fgetpriority' "$MAP"
+            echo "[OK] Verified fgetpriority symbols"
+          fi
+          assert_img_absent '/proc/rekernel'
+          echo "[OK] Verified Re:Kernel is completely absent"
+
+      - name: Pack AnyKernel3 Flashable ZIP & Checksums
+        run: |
+          set -euo pipefail
+          DATE_TAG="$(date -u +%Y%m%d-%H%M)"
+          MODE_TAG="${{ inputs.coloros17_mode == true && 'COS17_BootOnly' || 'AOSP_Full' }}"
+          ZIP_NAME="taoyao${{ inputs.localversion }}_${MODE_TAG}_BakaSU_SuSFS240_NoMount_fgetpriority_${DATE_TAG}.zip"
+          mkdir -p dist
+
+          DTB_OUT="kernel/out/arch/arm64/boot/dtb"
+          if [ ! -f "$DTB_OUT" ] && ls kernel/out/arch/arm64/boot/dts/vendor/qcom/*.dtb >/dev/null 2>&1; then
+            cat kernel/out/arch/arm64/boot/dts/vendor/qcom/*.dtb > "$DTB_OUT"
+          fi
+          DTBO_OUT="kernel/out/arch/arm64/boot/dtbo.img"
+          FULL_MODE="${{ inputs.coloros17_mode == true && 'false' || 'true' }}"
+
+          chmod +x scripts/pack_ak3.sh
+          scripts/pack_ak3.sh \
+            "kernel/out/arch/arm64/boot/Image" \
+            "$PWD/dist/$ZIP_NAME" \
+            "taoyao${{ inputs.localversion }}" \
+            "$FULL_MODE" \
+            "$DTB_OUT" \
+            "$DTBO_OUT"
+
+          cp kernel/out/arch/arm64/boot/Image dist/Image
+          cp kernel/out/.config dist/config.txt
+          (cd dist && sha256sum "$ZIP_NAME" Image config.txt > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+          echo "DATE_TAG=$DATE_TAG" >> "$GITHUB_ENV"
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: taoyao-kernel-${{ env.DATE_TAG }}
+          path: |
+            dist/${{ env.ZIP_NAME }}
+            dist/Image
+            dist/config.txt
+            dist/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release (optional)
+        if: ${{ inputs.publish_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "v-${{ env.DATE_TAG }}"
+          name: "taoyao${{ inputs.localversion }} (${{ env.DATE_TAG }})"
+          body: |
+            Automated build for **Xiaomi 12 Lite (`taoyao`, SM7325)**
+            - Base: `${{ inputs.kernel_repo }}@${{ inputs.kernel_branch }}`
+            - ColorOS 17 mode (5.10 UTS + SELinux Enforcing gate + Boot-Only AK3): `${{ inputs.coloros17_mode }}`
+            - BakaSU (main, UAPI 6, inline hook) + SuSFS v2.4.0: `${{ inputs.enable_ksu_susfs }}`
+            - NoMount: `${{ inputs.enable_nomount }}`
+            - fgetpriority: `${{ inputs.enable_fgetpriority }}`
+            - MGLRU + MEMCG + ZRAM lz4+writeback + F2FS compression + FQ/FQ-CoDel + Kyber + VM tuning: `${{ inputs.ram_vm_tuning }}`
+            - Zero-debug release strip & hardening: `${{ inputs.strip_debug }}`
+          files: |
+            dist/${{ env.ZIP_NAME }}
+            dist/SHA256SUMS.txt

@@ -1,0 +1,5655 @@
+#!/usr/bin/env python3
+"""
+Native source patcher for Xiaomi 12 Lite (taoyao, SM7325) Linux 5.4 kernel
+targeting ColorOS 17 / Android 17 (SDK 37):
+  1. Native UTS release spoof (5.4.xxx -> 5.10.xxx) in init/version.c (NetBpfLoad A17)
+     WITHOUT touching Makefile LINUX_VERSION_CODE (preserves 100% 5.4 driver/KSU/SuSFS ABI!)
+  2. Native ColorOS 17 SELinux Enforcing gate in security/selinux/{hooks.c,selinuxfs.c}
+  3. Native ZRAM lz4 default + page_cluster=0 + MGLRU ON (1000ms) + VM tuning (swappiness=100)
+  4. Release defconfig hygiene (MGLRU + MEMCG + BBR2 + EROFS HIPRI + BakaSU + SuSFS 2.4.0
+     + NoMount + fgetpriority + Zero Debug overhead)
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+
+def patch_file(path: str, desc: str, transform) -> None:
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Missing kernel source file: {path}")
+    orig = open(path, "r", encoding="utf-8").read()
+    new = transform(orig)
+    if new == orig:
+        print(f"[WARN] No change needed / already applied: {desc} ({path})")
+        return
+    open(path, "w", encoding="utf-8").write(new)
+    print(f"[OK] Patched {desc} ({path})")
+
+
+def patch_uts_510(kroot: str, localversion: str) -> None:
+    # Read SUBLEVEL from Makefile
+    mk = open(os.path.join(kroot, "Makefile"), "r", encoding="utf-8").read()
+    m_sub = re.search(r"^SUBLEVEL\s*=\s*(\d+)", mk, re.M)
+    sub = m_sub.group(1) if m_sub else "302"
+    spoof_rel = f"5.10.{sub}{localversion}"
+
+    def _xform(txt: str) -> str:
+        # Replace .release = UTS_RELEASE, and linux_banner UTS_RELEASE
+        out = re.sub(
+            r'(\.release\s*=\s*)UTS_RELEASE(,)',
+            rf'\1"{spoof_rel}"\2',
+            txt,
+            count=1,
+        )
+        out = re.sub(
+            r'("Linux version "\s*)UTS_RELEASE(\s*" \(")',
+            rf'\1"{spoof_rel}"\2',
+            out,
+            count=1,
+        )
+        assert spoof_rel in out, f"Failed to inject spoofed UTS release {spoof_rel} into init/version.c"
+        return out
+
+    patch_file(os.path.join(kroot, "init/version.c"), f"UTS release -> {spoof_rel}", _xform)
+
+
+def patch_coloros17_selinux_gate(kroot: str) -> None:
+    # 1. security/selinux/hooks.c: start permissive at selinux_init so A17 second_stage init won't hang
+    def _hooks(txt: str) -> str:
+        if "/* COS17_ENFORCE_GATE */" in txt:
+            return txt
+        target = "enforcing_set(&selinux_state, selinux_enforcing_boot);"
+        assert target in txt, "Anchor selinux_enforcing_boot not found in security/selinux/hooks.c"
+        return txt.replace(target, "enforcing_set(&selinux_state, false); /* COS17_ENFORCE_GATE */", 1)
+
+    patch_file(os.path.join(kroot, "security/selinux/hooks.c"), "selinux_init boot permissive", _hooks)
+
+    # 2. security/selinux/selinuxfs.c: block early PID1 'init' enforce flip; allow setenforce 1 from userspace
+    def _sfs(txt: str) -> str:
+        if "COS17_ENFORCE_GATE" in txt:
+            return txt
+        # Inject right after `if (sscanf(page, "%d", &new_value) != 1)` block
+        m = re.search(r'(if\s*\(sscanf\(page,\s*"%d",\s*&new_value\)\s*!=\s*1\)\s*\n\s*goto out;)', txt)
+        assert m, "Anchor sscanf new_value not found in security/selinux/selinuxfs.c"
+        inject = (
+            m.group(1)
+            + "\n\n\t/* COS17_ENFORCE_GATE: keep second_stage init permissive; userspace setenforce 1 enforces */\n"
+            + '\tif (new_value && current && !strcmp(current->comm, "init"))\n'
+            + "\t\tnew_value = 0;"
+        )
+        return txt[: m.start()] + inject + txt[m.end() :]
+
+    patch_file(os.path.join(kroot, "security/selinux/selinuxfs.c"), "sel_write_enforce ColorOS17 gate", _sfs)
+
+    # 3. security/selinux/selinuxfs.c: report enforcing=1 to Zygote at zygote-start so
+    #    gIsSecurityEnforced=true and apps get Android 17 Seccomp-BPF (Seccomp: 2) while
+    #    real early-boot SELinux stays permissive until boot_completed setenforce 1
+    def _sfs_zygote_seccomp(txt: str) -> str:
+        if "COS17_ZYGOTE_SECCOMP_GATE" in txt:
+            return txt
+        inc_anchor = "#include <linux/string.h>"
+        assert inc_anchor in txt, "Anchor string.h not found in security/selinux/selinuxfs.c"
+        if "#include <linux/cred.h>" not in txt:
+            txt = txt.replace(inc_anchor, inc_anchor + "\n#include <linux/cred.h>", 1)
+        target = (
+            "\tssize_t length;\n\n"
+            '\tlength = scnprintf(tmpbuf, TMPBUFLEN, "%d",\n'
+            "\t\t\t   enforcing_enabled(fsi->state));"
+        )
+        assert target in txt, "Anchor sel_read_enforce scnprintf not found in security/selinux/selinuxfs.c"
+        replacement = (
+            "\tssize_t length;\n"
+            "\tint enforced = enforcing_enabled(fsi->state);\n\n"
+            "\t/* COS17_ZYGOTE_SECCOMP_GATE: Zygote caches security_getenforce() once at\n"
+            "\t * zygote-start (before boot_completed setenforce 1) solely for Seccomp-BPF. */\n"
+            "\tif (!enforced && current &&\n"
+            "\t    ((current_uid().val == 0 &&\n"
+            '\t      (!strcmp(current->comm, "main") ||\n'
+            '\t       !strcmp(current->comm, "zygote64") ||\n'
+            '\t       !strcmp(current->comm, "zygote"))) ||\n'
+            '\t     !strcmp(current->comm, "webview_zygote")))\n'
+            "\t\tenforced = 1;\n\n"
+            '\tlength = scnprintf(tmpbuf, TMPBUFLEN, "%d", enforced);'
+        )
+        return txt.replace(target, replacement, 1)
+
+    patch_file(
+        os.path.join(kroot, "security/selinux/selinuxfs.c"),
+        "sel_read_enforce Zygote Seccomp gate",
+        _sfs_zygote_seccomp,
+    )
+
+
+def patch_ram_vm_zram(kroot: str) -> None:
+    # 1. ZRAM default compressor -> lz4 + 90s boot-guard
+    def _zram(txt: str) -> str:
+        out, n = re.subn(
+            r'static\s+const\s+char\s*\*default_compressor\s*=\s*"[^"]+";',
+            'static const char *default_compressor = "lz4";',
+            txt,
+            count=1,
+        )
+        assert n == 1, "Anchor default_compressor not found in drivers/block/zram/zram_drv.c"
+        if "COS17_ZRAM_GUARD" not in out:
+            target = "strcpy(zram->compressor, compressor);"
+            assert target in out, "Anchor strcpy(zram->compressor, compressor) not found"
+            guard = (
+                "/* COS17_ZRAM_GUARD: keep lz4 during early boot (90s); allow manual runtime change */\n"
+                '\tif (strcmp(compressor, "lz4") && time_before(jiffies, INITIAL_JIFFIES + 90 * HZ))\n'
+                '\t\tstrlcpy(compressor, "lz4", sizeof(compressor));\n'
+                "\tstrcpy(zram->compressor, compressor);"
+            )
+            out = out.replace(target, guard, 1)
+        return out
+
+    patch_file(os.path.join(kroot, "drivers/block/zram/zram_drv.c"), "ZRAM default lz4 + 90s boot-guard", _zram)
+
+    # 2. page_cluster = 0 in mm/swap.c (no wasteful sequential ZRAM readahead)
+    def _swap(txt: str) -> str:
+        out = re.sub(r'(\bpage_cluster\s*=\s*)[23];', r'\g<1>0;', txt)
+        assert "page_cluster = 0;" in out, "Anchor page_cluster not found in mm/swap.c"
+        return out
+
+    patch_file(os.path.join(kroot, "mm/swap.c"), "page_cluster -> 0", _swap)
+
+    # 3. vm_swappiness = 100 & MGLRU ON (min_ttl = 1000ms) in mm/vmscan.c
+    def _vmscan(txt: str) -> str:
+        out = re.sub(r'\bint\s+vm_swappiness\s*=\s*\d+;', 'int vm_swappiness = 100;', txt, count=1)
+        assert "CONFIG_LRU_GEN_ENABLED" in out, "Anchor CONFIG_LRU_GEN_ENABLED not found in mm/vmscan.c"
+        if "static unsigned long lru_gen_min_ttl __read_mostly;" in out:
+            out = out.replace(
+                "static unsigned long lru_gen_min_ttl __read_mostly;",
+                "static unsigned long lru_gen_min_ttl __read_mostly = HZ; /* 1000ms */",
+                1,
+            )
+        return out
+
+    patch_file(os.path.join(kroot, "mm/vmscan.c"), "vm_swappiness=100 & lru_gen_min_ttl=1000ms (MGLRU ON)", _vmscan)
+
+    # 4. vfs_cache_pressure = 80 in fs/dcache.c
+    def _dcache(txt: str) -> str:
+        return re.sub(
+            r'(\bint\s+sysctl_vfs_cache_pressure(?:\s+__read_mostly)?\s*=\s*)\d+;',
+            r'\g<1>80;',
+            txt,
+            count=1,
+        )
+
+    patch_file(os.path.join(kroot, "fs/dcache.c"), "vfs_cache_pressure -> 80", _dcache)
+
+    # 5. watermark_scale_factor = 125 in mm/page_alloc.c
+    def _page_alloc(txt: str) -> str:
+        return re.sub(r'\bint\s+watermark_scale_factor\s*=\s*\d+;', 'int watermark_scale_factor = 125;', txt, count=1)
+
+    patch_file(os.path.join(kroot, "mm/page_alloc.c"), "watermark_scale_factor -> 125", _page_alloc)
+
+
+def apply_defconfig_tweaks(kroot: str, args) -> None:
+    cfg_tool = os.path.join(kroot, "scripts/config")
+    defcfg = os.path.join(kroot, "arch/arm64/configs", args.defconfig)
+    assert os.path.exists(cfg_tool), f"Missing {cfg_tool}"
+    assert os.path.exists(defcfg), f"Missing {defcfg}"
+
+    def sc(*flags):
+        subprocess.check_call([cfg_tool, "--file", defcfg, *flags])
+
+    # Localversion
+    sc("--set-str", "LOCALVERSION", args.localversion)
+    sc("--disable", "LOCALVERSION_AUTO")
+
+    # Core Android 17 / ColorOS 17 requirements
+    for opt in (
+        "EROFS_FS", "EROFS_FS_ZIP", "EROFS_FS_XATTR", "EROFS_FS_POSIX_ACL",
+        "EROFS_FS_SECURITY", "EROFS_FS_PCPU_KTHREAD", "EROFS_FS_PCPU_KTHREAD_HIPRI",
+        "F2FS_FS", "F2FS_FS_XATTR", "F2FS_FS_POSIX_ACL", "F2FS_FS_SECURITY",
+        "F2FS_FS_COMPRESSION", "F2FS_FS_LZ4", "F2FS_FS_ZSTD",
+        "OVERLAY_FS", "OVERLAY_FS_REDIRECT_ALWAYS_FOLLOW",
+        "TMPFS_XATTR", "CGROUP_PIDS",
+        "COMPAT", "COMPAT_VDSO", "DM_USER", "BOOT_CONFIG", "LIBXBC",
+        "IKCONFIG", "IKCONFIG_PROC",
+        "BPF", "BPF_SYSCALL", "BPF_JIT", "BPF_JIT_ALWAYS_ON", "BPF_UNPRIV_DEFAULT_OFF",
+        "SECURITY_SELINUX", "SECURITY_SELINUX_DEVELOP", "SECURITY_DMESG_RESTRICT",
+        "STACKPROTECTOR", "STACKPROTECTOR_STRONG",
+        "ZRAM", "ZRAM_WRITEBACK", "CRYPTO_ZSTD", "CRYPTO_LZ4",
+        "ARM64_CRYPTO", "CRYPTO_CHACHA20_NEON", "CRYPTO_POLY1305_NEON",
+        "CRYPTO_NHPOLY1305_NEON", "CRYPTO_GHASH_ARM64_CE", "CRYPTO_AES_ARM64_CE_CCM",
+        "CRYPTO_SHA512_ARM64",
+        "NET_SCH_FQ", "NET_SCH_FQ_CODEL", "NET_SCH_CAKE", "NET_SCH_DEFAULT",
+        "IP_NF_TARGET_TTL", "IP6_NF_TARGET_HL", "NETFILTER_XT_TARGET_HL",
+        "PSI", "FREEZER", "CGROUP_FREEZER",
+        "LTO", "LTO_CLANG", "THINLTO", "LLVM_POLLY",
+        "SCHED_WALT", "HZ_250", "RCU_BOOST", "WQ_POWER_EFFICIENT_DEFAULT", "SUSPEND_SKIP_SYNC",
+        "BLK_CGROUP_IOCOST", "BLK_CGROUP_IOPRIO", "MQ_IOSCHED_KYBER",
+    ):
+        sc("--enable", opt)
+
+    # Finer 5% UCLAMP granularity & max mmap ASLR entropy (64-bit 24b + compat 16b) matching Android 12-17 GKI
+    sc("--set-val", "UCLAMP_BUCKETS_COUNT", "20")
+    sc("--set-val", "ARCH_MMAP_RND_BITS", "24")
+    sc("--set-val", "ARCH_MMAP_RND_COMPAT_BITS", "16")
+
+    # Enable BBR2 + FQ default qdisc if tcp_bbr2.c exists (otherwise fallback default qdisc to FQ-CoDel)
+    if os.path.exists(os.path.join(kroot, "net/ipv4/tcp_bbr2.c")):
+        for opt in ("TCP_CONG_ADVANCED", "TCP_CONG_BBR", "TCP_CONG_BBR2", "DEFAULT_BBR2", "DEFAULT_FQ"):
+            sc("--enable", opt)
+        for opt in ("DEFAULT_PFIFO_FAST", "DEFAULT_FQ_CODEL"):
+            sc("--disable", opt)
+        sc("--set-str", "DEFAULT_TCP_CONG", "bbr2")
+    else:
+        sc("--enable", "DEFAULT_FQ_CODEL")
+        for opt in ("DEFAULT_PFIFO_FAST", "DEFAULT_FQ"):
+            sc("--disable", opt)
+    sc("--set-str", "CMDLINE", "quiet")
+
+    # MGLRU + MEMCG (Re:Kernel intentionally excluded to eliminate /proc/rekernel & netlink leaks)
+    if args.ram_vm_tuning:
+        for opt in ("LRU_GEN", "LRU_GEN_ENABLED", "MEMCG", "MEMCG_SWAP", "MEMCG_SWAP_ENABLED"):
+            sc("--enable", opt)
+        sc("--disable", "LRU_GEN_STATS")
+        sc("--disable", "SLUB_MEMCG_SYSFS_ON")
+
+    # BakaSU (main, UAPI 6, inline hook) + SuSFS v2.4.0
+    if args.enable_ksu_susfs:
+        for opt in (
+            "KSU",
+            "KSU_MULTI_MANAGER_SUPPORT",
+            "KSU_SUSFS",
+            "KSU_SUSFS_SUS_PATH",
+            "KSU_SUSFS_SUS_MOUNT",
+            "KSU_SUSFS_SUS_KSTAT",
+            "KSU_SUSFS_SUS_MAP",
+            "KSU_SUSFS_SPOOF_UNAME",
+            "KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS",
+            "KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG",
+            "KSU_SUSFS_OPEN_REDIRECT",
+            "KSU_SUSFS_PRIORITY_UID_FILTER",
+            "KALLSYMS",
+        ):
+            sc("--enable", opt)
+        for opt in (
+            "KSU_DEBUG",
+            "KSU_TRACEPOINT_HOOK",
+            "KSU_MANUAL_HOOK",
+            "KSU_SUSFS_ENABLE_LOG",
+            "KPROBES",
+            "KRETPROBES",
+        ):
+            sc("--disable", opt)
+
+    # NoMount
+    if args.enable_nomount:
+        sc("--enable", "NOMOUNT")
+
+    # fgetpriority (built-in)
+    if args.enable_fgetpriority:
+        sc("--enable", "FGETPRIORITY")
+
+    # Strip debug / profiler / dead foreign driver & test / legacy attack-surface overhead
+    # (keep IKCONFIG_PROC=y for Android 17 system_server, STACKPROTECTOR_STRONG=y for kernel hardening,
+    #  and TIPC=y because Qualcomm SM7325 /vendor/bin/netmgrd requires AF_TIPC in netmgr_tipc_listener_init;
+    #  app-level stealth is enforced in kernel/configs.c via app_id >= 10000 open+read gate)
+    if args.strip_debug:
+        for opt in (
+            "DEBUG_KERNEL", "DEBUG_FS", "DEBUG_BUGVERBOSE", "DEBUG_STACK_USAGE",
+            "DEBUG_MISC", "DEBUG_INFO", "DEBUG_INFO_DWARF4", "DEBUG_INFO_REDUCED",
+            "DEBUG_INFO_SPLIT", "DEBUG_INFO_BTF",
+            "IKHEADERS", "PAGE_OWNER", "PAGE_EXTENSION", "STACKDEPOT",
+            "BLK_DEBUG_FS", "BT_DEBUGFS", "CMA_DEBUGFS", "REGMAP_ALLOW_WRITE_DEBUGFS",
+            "QCOM_KGSL_CONTEXT_DEBUG", "ARM_QCOM_CPUFREQ_HW_DEBUG", "COMMON_CLK_QCOM_DEBUG",
+            "REGMAP_QTI_DEBUG", "REGULATOR_QTI_DEBUG", "QMP_DEBUGFS_CLIENT",
+            "MSM_DEBUGCC_LAHAINA", "SM_DEBUGCC_SHIMA", "SM_DEBUGCC_YUPIK",
+            "IOMMU_TLBSYNC_DEBUG", "QTI_BATTERY_GLINK_DEBUG", "MSM_GPI_DMA_DEBUG",
+            "SPMI_MSM_PMIC_ARB_DEBUG", "SPMI_QTI_GLINK_DEBUG",
+            "QCOM_RTB", "QCOM_RTB_QGKI", "QCOM_RTB_SEPARATE_CPUS",
+            "QTI_TZ_LOG", "MSM_REMOTEQDSS", "MSM_IDLE_STATS",
+            "INTERCONNECT_TEST", "USB_EHSET_TEST_FIXTURE", "USB_LINK_LAYER_TEST",
+            "SCSI_UFS_HISI", "PCIE_KIRIN", "THERMAL_EMULATION",
+            "NETFILTER_XT_TARGET_TRACE",
+            "TOUCHSCREEN_SYNAPTICS_DSX_TEST_REPORTING",
+            "IO_URING",
+            "ARCH_HISI", "ARCH_SUNXI", "MTK_TIMER",
+            "SERIAL_SPRD", "SERIAL_SPRD_CONSOLE", "PINCTRL_AMD",
+            "ANDROID_VSOC", "USB_DUMMY_HCD", "USB_GSPCA", "XZ_DEC_X86",
+            "MEDIA_RADIO_SUPPORT",
+            "UPROBES", "SCHED_DEBUG", "DYNAMIC_DEBUG", "DYNAMIC_DEBUG_CORE",
+            "DEBUG_INFO_BTF_SYSFS", "PRINTK_CALLER",
+            "FUNCTION_ERROR_INJECTION", "MAGIC_SYSRQ",
+            "CLEANCACHE",
+            "TOUCHSCREEN_SYNAPTICS_DSX", "TOUCHSCREEN_USB_COMPOSITE",
+            "RC_MAP", "DRM_LONTIUM_LT9611UXC",
+            "EROFS_FS_DEBUG", "F2FS_CHECK_FS",
+        ):
+            sc("--disable", opt)
+
+    # Baseband Guard (protects critical baseband/persist partitions from illegal writes)
+    if args.enable_bbg:
+        sc("--enable", "BBG")
+        sc("--disable", "BBG_BLOCK_BOOT")
+        lsm_hdr = os.path.join(kroot, "include/linux/lsm_hooks.h")
+        if os.path.exists(lsm_hdr) and "DEFINE_LSM" in open(lsm_hdr, "r", encoding="utf-8", errors="ignore").read():
+            txt = open(defcfg, "r", encoding="utf-8").read()
+            m_lsm = re.search(r'^CONFIG_LSM="([^"]*)"', txt, re.M)
+            if m_lsm:
+                if "baseband_guard" not in m_lsm.group(1):
+                    sc("--set-str", "LSM", m_lsm.group(1) + ",baseband_guard")
+            else:
+                sec_kcfg = open(os.path.join(kroot, "security/Kconfig"), "r", encoding="utf-8", errors="ignore").read()
+                base_lsm = "lockdown,yama,loadpin,safesetid,integrity,selinux,smack,tomoyo,apparmor"
+                if "bpf" in sec_kcfg:
+                    base_lsm += ",bpf"
+                sc("--set-str", "LSM", base_lsm + ",baseband_guard")
+
+    print(f"[OK] Updated defconfig: {defcfg}")
+
+
+def patch_bakasu_54_compat(kroot: str) -> None:
+    """Apply Linux 5.4 path_umount backport + SELinux static exports for BakaSU (KALLSYMS_ALL=n)."""
+    # 1. fs/internal.h: declare path_umount
+    def _internal_h(txt: str) -> str:
+        if "path_umount(" in txt:
+            return txt
+        target = "extern void __init mnt_init(void);"
+        assert target in txt, "Anchor mnt_init not found in fs/internal.h"
+        return txt.replace(target, target + "\nextern int path_umount(struct path *path, int flags);", 1)
+
+    patch_file(os.path.join(kroot, "fs/internal.h"), "declare path_umount", _internal_h)
+
+    # 2. fs/namespace.c: backport can_umount + path_umount for Linux 5.4
+    def _namespace(txt: str) -> str:
+        if "int path_umount(" in txt:
+            return txt
+        target = "static bool is_mnt_ns_file(struct dentry *dentry)"
+        assert target in txt, "Anchor is_mnt_ns_file not found in fs/namespace.c"
+        backport = """static int can_umount(const struct path *path, int flags)
+{
+\tstruct mount *mnt = real_mount(path->mnt);
+
+\tif (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))
+\t\treturn -EINVAL;
+\tif (!may_mount())
+\t\treturn -EPERM;
+\tif (path->dentry != path->mnt->mnt_root)
+\t\treturn -EINVAL;
+\tif (!check_mnt(mnt))
+\t\treturn -EINVAL;
+\tif (mnt->mnt.mnt_flags & MNT_LOCKED)
+\t\treturn -EINVAL;
+\tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
+\t\treturn -EPERM;
+\treturn 0;
+}
+
+int path_umount(struct path *path, int flags)
+{
+\tstruct mount *mnt = real_mount(path->mnt);
+\tint ret;
+
+\tret = can_umount(path, flags);
+\tif (!ret)
+\t\tret = do_umount(mnt, flags);
+\tdput(path->dentry);
+\tmntput_no_expire(mnt);
+\treturn ret;
+}
+
+"""
+        return txt.replace(target, backport + target, 1)
+
+    patch_file(os.path.join(kroot, "fs/namespace.c"), "backport path_umount", _namespace)
+
+    # 3. security/selinux/selinuxfs.c: export sel_handle_status_ops & write_op for static_export_check.mk
+    def _selinuxfs(txt: str) -> str:
+        status_pat = "static const struct file_operations sel_handle_status_ops = {"
+        if status_pat in txt:
+            txt = txt.replace(status_pat, "struct file_operations sel_handle_status_ops = {", 1)
+        else:
+            assert "struct file_operations sel_handle_status_ops = {" in txt, (
+                "Anchor sel_handle_status_ops not found in security/selinux/selinuxfs.c"
+            )
+
+        write_pat = "static ssize_t (*const write_op[])(struct file *, char *, size_t) = {"
+        if write_pat in txt:
+            txt = txt.replace(write_pat, "ssize_t (*const write_op[])(struct file *, char *, size_t) = {", 1)
+        else:
+            assert "ssize_t (*const write_op[])(struct file *, char *, size_t) = {" in txt, (
+                "Anchor write_op not found in security/selinux/selinuxfs.c"
+            )
+        return txt
+
+    patch_file(
+        os.path.join(kroot, "security/selinux/selinuxfs.c"),
+        "export sel_handle_status_ops & write_op",
+        _selinuxfs,
+    )
+
+    # 4. security/selinux/ss/services.c: export context_struct_compute_av & security_dump_masked_av
+    def _services(txt: str) -> str:
+        compute_pat = "static void context_struct_compute_av("
+        if compute_pat in txt:
+            cnt = txt.count(compute_pat)
+            assert cnt >= 2, f"Expected >= 2 occurrences of '{compute_pat}' in services.c, got {cnt}"
+            txt = txt.replace(compute_pat, "void context_struct_compute_av(")
+        else:
+            assert "void context_struct_compute_av(" in txt, (
+                "Anchor context_struct_compute_av not found in security/selinux/ss/services.c"
+            )
+
+        dump_pat = "static void security_dump_masked_av("
+        if dump_pat in txt:
+            txt = txt.replace(dump_pat, "void security_dump_masked_av(", 1)
+        else:
+            assert "void security_dump_masked_av(" in txt, (
+                "Anchor security_dump_masked_av not found in security/selinux/ss/services.c"
+            )
+        return txt
+
+    patch_file(
+        os.path.join(kroot, "security/selinux/ss/services.c"),
+        "export context_struct_compute_av & security_dump_masked_av",
+        _services,
+    )
+
+    # 5. security/selinux/hooks.c: export inode_doinit_with_dentry (used by selinux_hide_auto.c when KALLSYMS_ALL=n)
+    def _selinux_hooks(txt: str) -> str:
+        pat = "static int inode_doinit_with_dentry("
+        if pat in txt:
+            cnt = txt.count(pat)
+            assert cnt >= 2, f"Expected >= 2 occurrences of '{pat}' in security/selinux/hooks.c, got {cnt}"
+            txt = txt.replace(pat, "int inode_doinit_with_dentry(")
+        else:
+            assert "int inode_doinit_with_dentry(" in txt, (
+                "Anchor inode_doinit_with_dentry not found in security/selinux/hooks.c"
+            )
+        return txt
+
+    patch_file(
+        os.path.join(kroot, "security/selinux/hooks.c"),
+        "export inode_doinit_with_dentry",
+        _selinux_hooks,
+    )
+
+    # 6. KernelSU/kernel/supercall/supercall.c: restrict KSU_INSTALL_MAGIC2 fd install to root/manager/allowed_for_su
+    #    (closes Duck Detector ksuReadonlySupercall leak, matching KernelSU-Next privilege gate)
+    def _bakasu_supercall(txt: str) -> str:
+        if "/* COS17_STEALTH_SUPERCALL */" in txt:
+            return txt
+        target = "    if (magic2 == KSU_INSTALL_MAGIC2) {\n        int fd = ksu_install_fd();"
+        assert target in txt, "Anchor KSU_INSTALL_MAGIC2 not found in KernelSU/kernel/supercall/supercall.c"
+        replacement = (
+            "    if (magic2 == KSU_INSTALL_MAGIC2) {\n"
+            "        /* COS17_STEALTH_SUPERCALL */\n"
+            "        if (ksu_get_uid_t(current_uid()) != 0 && !allowed_for_su())\n"
+            "            return 0;\n"
+            "        int fd = ksu_install_fd();"
+        )
+        return txt.replace(target, replacement, 1)
+
+    patch_file(
+        os.path.join(kroot, "KernelSU/kernel/supercall/supercall.c"),
+        "BakaSU supercall fd privilege gate",
+        _bakasu_supercall,
+    )
+
+    # 7. KernelSU/kernel/Kbuild: omit cosmetic dirty suffix caused by our intentional
+    #    supercall privilege-gate patch above while preserving exact upstream SHA & version code
+    def _bakasu_kbuild_no_dirty(txt: str) -> str:
+        marker = "# COS17_CLEAN_VERSION_NAME"
+        if marker in txt:
+            return txt
+        target = (
+            "ifneq ($(shell cd $(KSU_SRC); $(GIT_BIN) diff-index --quiet HEAD; echo $$?),0)\n"
+            "KSU_COMMIT_SHA  := $(KSU_COMMIT_SHA)-dirty\n"
+            "endif\n"
+        )
+        assert target in txt, "Anchor -dirty block not found in KernelSU/kernel/Kbuild"
+        replacement = (
+            f"{marker}: keep upstream SHA clean despite COS17 supercall patch\n"
+        )
+        return txt.replace(target, replacement, 1)
+
+    patch_file(
+        os.path.join(kroot, "KernelSU/kernel/Kbuild"),
+        "BakaSU Kbuild clean version name",
+        _bakasu_kbuild_no_dirty,
+    )
+
+
+def patch_susfs_proc_fd(kroot: str) -> None:
+    """Apply SuSFS v2.4.0 fdinfo spoofing cleanly onto Android 5.4 fs/proc/fd.c (which has extra ino line)."""
+    def _fd(txt: str) -> str:
+        if "bypass_orig_flow:" in txt and "susfs_sus_kstat_spoof_proc_fd_seq_show(" in txt:
+            return txt
+
+        # Defensive check for Hunk #1 declarations (normally applied by susfs_patch_to_5.4.patch)
+        if "#include <linux/susfs_def.h>" not in txt:
+            inc_anchor = "#include <linux/proc_fs.h>"
+            assert inc_anchor in txt, "Anchor proc_fs.h not found in fs/proc/fd.c"
+            txt = txt.replace(
+                inc_anchor,
+                inc_anchor + "\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif // #ifdef CONFIG_KSU_SUSFS",
+                1,
+            )
+        if "susfs_sus_kstat_spoof_proc_fd_seq_show" not in txt:
+            fn_anchor = "static int seq_show(struct seq_file *m, void *v)"
+            assert fn_anchor in txt, "Anchor seq_show not found in fs/proc/fd.c"
+            decls = (
+                "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+                "extern int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt);\n"
+                "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n\n"
+                "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+                "extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);\n"
+                "extern void susfs_sus_kstat_spoof_proc_fd_seq_show(int *out_target_mnt_id, unsigned long *out_target_ino, dev_t target_dev);\n"
+                "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+            )
+            txt = txt.replace(fn_anchor, decls + fn_anchor, 1)
+
+        assert "#include <linux/susfs_def.h>" in txt, "Missing susfs_def.h include in fs/proc/fd.c"
+        assert "susfs_sus_kstat_spoof_proc_fd_seq_show" in txt, "Missing susfs fd externs in fs/proc/fd.c"
+
+        target = (
+            '\tseq_printf(m, "pos:\\t%lli\\nflags:\\t0%o\\nmnt_id:\\t%i\\nino:\\t%lu\\n",\n'
+            "\t\t   (long long)file->f_pos, f_flags,\n"
+            "\t\t   real_mount(file->f_path.mnt)->mnt_id,\n"
+            "\t\t   file_inode(file)->i_ino);"
+        )
+        assert target in txt, "Anchor seq_printf(pos/flags/mnt_id/ino) not found in fs/proc/fd.c"
+
+        replacement = (
+            "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+            "\tif (susfs_is_current_app_uid()) {\n"
+            "\t\tstruct inode *inode = file_inode(file);\n"
+            "\t\tbool is_fuse = false;\n"
+            "\t\tif (susfs_is_inode_sus_kstat(inode, &is_fuse)) {\n"
+            "\t\t\tint mnt_id = real_mount(file->f_path.mnt)->mnt_id;\n"
+            "\t\t\tunsigned long ino = inode->i_ino;\n"
+            "\t\t\tsusfs_sus_kstat_spoof_proc_fd_seq_show(&mnt_id, &ino, inode->i_sb->s_dev);\n"
+            '\t\t\tseq_printf(m, "pos:\\t%lli\\nflags:\\t0%o\\nmnt_id:\\t%i\\nino:\\t%lu\\n",\n'
+            "\t\t\t\t\t(long long)file->f_pos, f_flags,\n"
+            "\t\t\t\t\tmnt_id, ino);\n"
+            "\t\t\tgoto bypass_orig_flow;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n\n"
+            "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+            "\tif (likely(susfs_is_current_proc_umounted())) {\n"
+            "\t\tstruct mount *mnt = real_mount(file->f_path.mnt);\n"
+            "\t\tif (mnt->mnt_id >= DEFAULT_KSU_MNT_ID) {\n"
+            '\t\t\tseq_printf(m, "pos:\\t%lli\\nflags:\\t0%o\\nmnt_id:\\t%i\\nino:\\t%lu\\n",\n'
+            "\t\t\t\t\t(long long)file->f_pos, f_flags,\n"
+            "\t\t\t\t\tsusfs_get_non_sus_mnt_id_from_mnt(mnt),\n"
+            "\t\t\t\t\tfile_inode(file)->i_ino);\n"
+            "\t\t\tgoto bypass_orig_flow;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n\n"
+            + target
+            + "\n\n#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)\n"
+            "bypass_orig_flow:\n"
+            "#endif // #if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)"
+        )
+        return txt.replace(target, replacement, 1)
+
+    patch_file(os.path.join(kroot, "fs/proc/fd.c"), "SuSFS v2.4.0 proc fdinfo spoofing", _fd)
+
+
+def patch_ikconfig_app_stealth(kroot: str) -> None:
+    """Keep /proc/config.gz working for Android system services (app_id < 10000) while blocking user/banking apps (app_id >= 10000) at both open() and read()."""
+    def _configs(txt: str) -> str:
+        inc_anchor = "#include <linux/uaccess.h>"
+        fn_anchor = "return simple_read_from_buffer(buf, len, offset,"
+        fops_anchor = "static const struct file_operations ikconfig_file_ops = {\n\t.owner = THIS_MODULE,\n\t.read = ikconfig_read_current,"
+        assert inc_anchor in txt and fn_anchor in txt, "Anchors missing in kernel/configs.c"
+        assert fops_anchor in txt or "COS17_STEALTH_IKCONFIG_OPEN" in txt, "Anchor ikconfig_file_ops missing in kernel/configs.c"
+        if "#include <linux/cred.h>" not in txt:
+            txt = txt.replace(inc_anchor, inc_anchor + "\n#include <linux/cred.h>", 1)
+        if "/* COS17_STEALTH_IKCONFIG */" not in txt:
+            gate = (
+                "/* COS17_STEALTH_IKCONFIG */\n"
+                "\tif ((current_uid().val % 100000) >= 10000)\n"
+                "\t\treturn -EACCES;\n\n\t"
+            )
+            txt = txt.replace(fn_anchor, gate + fn_anchor, 1)
+        if "/* COS17_STEALTH_IKCONFIG_OPEN */" not in txt:
+            open_fn = (
+                "static int ikconfig_open_current(struct inode *inode, struct file *file)\n"
+                "{\n"
+                "\t/* COS17_STEALTH_IKCONFIG_OPEN */\n"
+                "\tif ((current_uid().val % 100000) >= 10000)\n"
+                "\t\treturn -EACCES;\n"
+                "\treturn 0;\n"
+                "}\n\n"
+                "static const struct file_operations ikconfig_file_ops = {\n"
+                "\t.owner = THIS_MODULE,\n"
+                "\t.open = ikconfig_open_current,\n"
+                "\t.read = ikconfig_read_current,"
+            )
+            txt = txt.replace(fops_anchor, open_fn, 1)
+        return txt
+
+    patch_file(os.path.join(kroot, "kernel/configs.c"), "ikconfig app-UID stealth gate (open+read)", _configs)
+
+
+def patch_nomount_stealth(kroot: str) -> None:
+    """Prevent built-in NoMount from creating /sys/module/nomount/version and close add_key('nomount') -EPERM/-ENODEV oracle."""
+    def _nomount(txt: str) -> str:
+        marker_ver = "COS17_NOMOUNT_NO_SYSFS_MODVER"
+        marker_key = "COS17_NOMOUNT_NO_KEY_ORACLE"
+        if marker_ver not in txt:
+            target = "MODULE_VERSION(NOMOUNT_VERSION);"
+            assert target in txt, "Anchor MODULE_VERSION(NOMOUNT_VERSION); not found in fs/nomount/nomount.c"
+            txt = txt.replace(
+                target,
+                f"/* {marker_ver}: omit built-in /sys/module/nomount/version */",
+                1,
+            )
+        if marker_key not in txt:
+            key_old = "    if (!capable(CAP_SYS_ADMIN)) return -EPERM;"
+            assert key_old in txt, "Anchor nm_key_preparse CAP_SYS_ADMIN check not found in fs/nomount/nomount.c"
+            txt = txt.replace(
+                key_old,
+                f"    if (!capable(CAP_SYS_ADMIN)) return -ENODEV; /* {marker_key} */",
+                1,
+            )
+        return txt
+
+    patch_file(os.path.join(kroot, "fs/nomount/nomount.c"), "NoMount sysfs modver strip & add_key oracle stealth fix", _nomount)
+
+
+def patch_bbg_safety(kroot: str) -> None:
+    """Serialize Baseband-guard allowed_devs hashtable, zero-init deny cmdbuf, and avoid sticky -EINVAL ksu_sid cache."""
+    bbg_c = os.path.join(kroot, "security/baseband-guard/baseband_guard.c")
+    if os.path.exists(bbg_c):
+        def _bbg_main(txt: str) -> str:
+            marker = "/* COS17_BBG_LOCK_FIX */"
+            if marker not in txt:
+                inc_anchor = "#include <linux/hashtable.h>"
+                assert inc_anchor in txt, "Anchor hashtable.h not found in baseband_guard.c"
+                if "#include <linux/spinlock.h>" not in txt:
+                    txt = txt.replace(inc_anchor, inc_anchor + "\n#include <linux/spinlock.h>", 1)
+
+                ht_old = (
+                    "struct device_hash_node { dev_t dev; struct hlist_node h; };\n"
+                    "DEFINE_HASHTABLE(allowed_devs, 7);\n\n"
+                    "static bool allow_has(dev_t dev)\n"
+                    "{\n"
+                    "\tstruct device_hash_node *p;\n\n"
+                    "\thash_for_each_possible(allowed_devs, p, h, (u64)dev)\n"
+                    "\t\tif (p->dev == dev) return true;\n"
+                    "\treturn false;\n"
+                    "}\n\n"
+                    "static void allow_add(dev_t dev)\n"
+                    "{\n"
+                    "\tstruct device_hash_node *n;\n"
+                    "\tif (!dev || allow_has(dev)) return;\n"
+                    "\tn = kmalloc(sizeof(*n), GFP_ATOMIC);\n"
+                    "\tif (!n) return;\n"
+                    "\tn->dev = dev;\n"
+                    "\thash_add(allowed_devs, &n->h, (u64)dev);\n"
+                    '\tbb_pr("allow-cache dev %u:%u\\n", MAJOR(dev), MINOR(dev));\n'
+                    "}"
+                )
+                assert ht_old in txt, "Anchor allowed_devs hashtable not found in baseband_guard.c"
+                ht_new = (
+                    "struct device_hash_node { dev_t dev; struct hlist_node h; };\n"
+                    f"static DEFINE_HASHTABLE(bbg_allowed_devs, 7); {marker}\n"
+                    "static DEFINE_SPINLOCK(bbg_allowed_devs_lock);\n\n"
+                    "static bool bbg_allow_has_locked(dev_t dev)\n"
+                    "{\n"
+                    "\tstruct device_hash_node *p;\n\n"
+                    "\thash_for_each_possible(bbg_allowed_devs, p, h, (u64)dev)\n"
+                    "\t\tif (p->dev == dev) return true;\n"
+                    "\treturn false;\n"
+                    "}\n\n"
+                    "static bool allow_has(dev_t dev)\n"
+                    "{\n"
+                    "\tunsigned long flags;\n"
+                    "\tbool found;\n\n"
+                    "\tspin_lock_irqsave(&bbg_allowed_devs_lock, flags);\n"
+                    "\tfound = bbg_allow_has_locked(dev);\n"
+                    "\tspin_unlock_irqrestore(&bbg_allowed_devs_lock, flags);\n"
+                    "\treturn found;\n"
+                    "}\n\n"
+                    "static void allow_add(dev_t dev)\n"
+                    "{\n"
+                    "\tstruct device_hash_node *n;\n"
+                    "\tunsigned long flags;\n"
+                    "\tbool added = false;\n\n"
+                    "\tif (!dev || allow_has(dev)) return;\n"
+                    "\tn = kmalloc(sizeof(*n), GFP_ATOMIC);\n"
+                    "\tif (!n) return;\n"
+                    "\tn->dev = dev;\n"
+                    "\tspin_lock_irqsave(&bbg_allowed_devs_lock, flags);\n"
+                    "\tif (!bbg_allow_has_locked(dev)) {\n"
+                    "\t\thash_add(bbg_allowed_devs, &n->h, (u64)dev);\n"
+                    "\t\tadded = true;\n"
+                    "\t}\n"
+                    "\tspin_unlock_irqrestore(&bbg_allowed_devs_lock, flags);\n"
+                    "\tif (!added) {\n"
+                    "\t\tkfree(n);\n"
+                    "\t\treturn;\n"
+                    "\t}\n"
+                    '\tbb_pr("allow-cache dev %u:%u\\n", MAJOR(dev), MINOR(dev));\n'
+                    "}"
+                )
+                txt = txt.replace(ht_old, ht_new, 1)
+
+            cmd_old = "\tchar *cmdbuf  = kmalloc(CMD_BUFLEN,  GFP_ATOMIC);"
+            if cmd_old in txt:
+                txt = txt.replace(cmd_old, "\tchar *cmdbuf  = kzalloc(CMD_BUFLEN,  GFP_ATOMIC);", 1)
+            return txt
+
+        patch_file(bbg_c, "Baseband-guard spinlock & kzalloc cmdbuf fix", _bbg_main)
+
+    bbg_tr = os.path.join(kroot, "security/baseband-guard/tracing/tracing.c")
+    if os.path.exists(bbg_tr):
+        def _bbg_tr(txt: str) -> str:
+            marker = "/* COS17_BBG_KSUSID_FIX */"
+            if marker in txt:
+                return txt
+            ks_pat = re.compile(
+                r'\tif \(ksu_sid == -1\) \{\n'
+                r'[ \t]+if \(security_secctx_to_secid\("u:r:ksu:s0", strlen\("u:r:ksu:s0"\), &ksu_sid\) != 0\) \{\n'
+                r'[ \t]+ksu_sid = -EINVAL;\n'
+                r'[ \t]+\}\n'
+                r'[ \t]+\}'
+            )
+            ks_new = (
+                f"\tif (READ_ONCE(ksu_sid) < 0) {{ {marker}\n"
+                "\t\tu32 tmp_sid = 0;\n\n"
+                '\t\tif (!security_secctx_to_secid("u:r:ksu:s0", strlen("u:r:ksu:s0"), &tmp_sid))\n'
+                "\t\t\tWRITE_ONCE(ksu_sid, (int)tmp_sid);\n"
+                "\t}"
+            )
+            txt, cnt = ks_pat.subn(ks_new, txt, count=1)
+            assert cnt == 1, "Anchor ksu_sid lookup block not found in baseband-guard/tracing/tracing.c"
+            return txt
+
+        patch_file(bbg_tr, "Baseband-guard non-sticky ksu_sid lookup fix", _bbg_tr)
+
+
+def patch_fgetpriority_stealth(kroot: str) -> None:
+    """Keep fgetpriority self-patch independent of kallsyms lookup on gphook_find_user so it can be safely hidden."""
+    def _raw(txt: str) -> str:
+        marker = "COS17_FGETPRIORITY_KALLSYMS_SAFE"
+        if marker in txt:
+            return txt
+        target = "int ret = arm64_b_or_bl_patch(hook_p, get_ksym_size(hook_p, estimate_sz), hook_p, tgt);"
+        assert target in txt, "Anchor self_patch_hook not found in drivers/fgetpriority/routine_raw.c"
+        replacement = (
+            f"/* {marker} */ "
+            "int ret = arm64_b_or_bl_patch(hook_p, estimate_sz, hook_p, tgt);"
+        )
+        return txt.replace(target, replacement, 1)
+
+    patch_file(
+        os.path.join(kroot, "drivers/fgetpriority/routine_raw.c"),
+        "fgetpriority kallsyms-independent self-patch",
+        _raw,
+    )
+
+
+def patch_kallsyms_extra_hide(kroot: str) -> None:
+    """Extend SuSFS build-time scripts/kallsyms.c filter to handle ThinLTO .llvm.* suffixes and hide all BakaSU, SuSFS, fgetpriority, NoMount, and Baseband Guard symbols."""
+    def _ksym(txt: str) -> str:
+        marker = "COS17_EXTRA_KALLSYMS_HIDE"
+        if marker in txt:
+            return txt
+        target = (
+            "\tif (ksu_susfs_symbol_hide) {\n"
+            "\t\tconst char * const *p;\n\n"
+            "\t\tfor (p = ksu_susfs_prefixes; *p; p++)\n"
+            "\t\t\tif (!strcmp(sym_name, *p))\n"
+            "\t\t\t\treturn 0;\n"
+            "\t}"
+        )
+        assert target in txt, "Anchor ksu_susfs_symbol_hide loop not found in scripts/kallsyms.c"
+        replacement = (
+            "\tif (ksu_susfs_symbol_hide) {\n"
+            f"\t\t/* {marker}: strip ThinLTO/clone suffixes (.llvm./.isra./.constprop.) for SuSFS exact\n"
+            "\t\t * list and prefix-hide BakaSU, SuSFS, fgetpriority, NoMount, and Baseband Guard symbols */\n"
+            "\t\tstatic const char * const cos17_extra_hide_prefixes[] = {\n"
+            '\t\t\t"ksu_",\n'
+            '\t\t\t"susfs_",\n'
+            '\t\t\t"fgetpriority",\n'
+            '\t\t\t"gphook_",\n'
+            '\t\t\t"getpriority_hook_",\n'
+            '\t\t\t"getpriority_kp_",\n'
+            '\t\t\t"kp_find_user",\n'
+            '\t\t\t"get_ksym_size",\n'
+            '\t\t\t"init_kprobe",\n'
+            '\t\t\t"nomount",\n'
+            '\t\t\t"nm_",\n'
+            '\t\t\t"dummy_key_",\n'
+            '\t\t\t"baseband_guard",\n'
+            '\t\t\t"bbg_",\n'
+            '\t\t\t"bb_file_permission",\n'
+            '\t\t\t"bb_file_ioctl",\n'
+            '\t\t\t"bb_inode_setattr",\n'
+            '\t\t\t"bb_bprm_set_creds",\n'
+            '\t\t\t"bb_cred_",\n'
+            '\t\t\t"allow_has",\n'
+            '\t\t\t"allow_add",\n'
+            '\t\t\t"is_zram_device",\n'
+            '\t\t\t"slot_suffix_from_cmdline",\n'
+            '\t\t\t"partition_name_in_allowlist",\n'
+            '\t\t\t"is_allowed_partition_dev_resolve",\n'
+            '\t\t\t"reverse_allow_match_and_cache",\n'
+            '\t\t\t"do_ksu_",\n'
+            '\t\t\t"do_track_throne",\n'
+            '\t\t\t"is_ksud_",\n'
+            '\t\t\t"setup_ksu_cred",\n'
+            '\t\t\t"crown_manager",\n'
+            '\t\t\t"detect_conflict_thread",\n'
+            '\t\t\t"do_dynamic_manager",\n'
+            '\t\t\t"do_get_kernel_patch_implement",\n'
+            '\t\t\t"do_get_managers",\n'
+            '\t\t\t"do_get_hook_type",\n'
+            '\t\t\t"do_get_full_version",\n'
+            '\t\t\t"has_v1_signature_file",\n'
+            '\t\t\t"manage_try_umount",\n'
+            '\t\t\t"my_sel_open_handle_status",\n'
+            '\t\t\t"my_write_access",\n'
+            '\t\t\t"my_write_context",\n'
+            '\t\t\t"stop_init_rc_hook",\n'
+            '\t\t\t"get_pkg_from_apk_path",\n'
+            '\t\t\t"is_manager",\n'
+            '\t\t\t"is_zygote_next",\n'
+            '\t\t\t"try_umount",\n'
+            '\t\t\t"security_context_to_sid_live",\n'
+            '\t\t\t"cos17_rkpvb_",\n'
+            '\t\t\t"__initcall_cos17_rkpvb",\n'
+            "\t\t\tNULL\n"
+            "\t\t};\n"
+            "\t\tconst char * const *p;\n"
+            "\t\tconst char *dot = strchr(sym_name, '.');\n"
+            "\t\tsize_t base_len = dot ? (size_t)(dot - sym_name) : strlen(sym_name);\n\n"
+            "\t\tfor (p = ksu_susfs_prefixes; *p; p++)\n"
+            "\t\t\tif (!strcmp(sym_name, *p) ||\n"
+            "\t\t\t    (dot && strlen(*p) == base_len && !strncmp(sym_name, *p, base_len)))\n"
+            "\t\t\t\treturn 0;\n"
+            "\t\tfor (p = cos17_extra_hide_prefixes; *p; p++)\n"
+            "\t\t\tif (!strncmp(sym_name, *p, strlen(*p)))\n"
+            "\t\t\t\treturn 0;\n"
+            "\t}"
+        )
+        return txt.replace(target, replacement, 1)
+
+    patch_file(os.path.join(kroot, "scripts/kallsyms.c"), "kallsyms ThinLTO + extra add-on symbol hiding", _ksym)
+
+
+def patch_driver_safety_fixes(kroot: str) -> None:
+    """Fix verified memory-safety, stack-overflow, and crash bugs in thermal_core.c, goodix_ts_core.c, and fs/kernfs/file.c."""
+    # 1. drivers/thermal/thermal_core.c: fix 4096-into-128 BSS overflow + format-string bugs
+    def _thermal(txt: str) -> str:
+        replacements = [
+            (
+                "\treturn snprintf(buf, PAGE_SIZE, boost_buf);",
+                '\treturn scnprintf(buf, PAGE_SIZE, "%s", boost_buf);',
+            ),
+            (
+                "\tint ret;\n\tret = snprintf(boost_buf, PAGE_SIZE, buf);",
+                '\tscnprintf(boost_buf, sizeof(boost_buf), "%s", buf);',
+            ),
+            (
+                "\treturn snprintf(buf, PAGE_SIZE, board_sensor_temp);",
+                '\treturn scnprintf(buf, PAGE_SIZE, "%s", board_sensor_temp);',
+            ),
+            (
+                "\tsnprintf(board_sensor_temp, PAGE_SIZE, buf);",
+                '\tscnprintf(board_sensor_temp, sizeof(board_sensor_temp), "%s", buf);',
+            ),
+            (
+                "\treturn snprintf(buf, PAGE_SIZE, board_sensor_second_temp);",
+                '\treturn scnprintf(buf, PAGE_SIZE, "%s", board_sensor_second_temp);',
+            ),
+            (
+                "\tsnprintf(board_sensor_second_temp, PAGE_SIZE, buf);",
+                '\tscnprintf(board_sensor_second_temp, sizeof(board_sensor_second_temp), "%s", buf);',
+            ),
+        ]
+        if 'sizeof(boost_buf)' in txt and 'sizeof(board_sensor_second_temp)' in txt:
+            return txt
+        for old, new in replacements:
+            assert old in txt, f"Anchor not found in drivers/thermal/thermal_core.c: {old!r}"
+            txt = txt.replace(old, new, 1)
+        return txt
+
+    patch_file(
+        os.path.join(kroot, "drivers/thermal/thermal_core.c"),
+        "thermal_core.c BSS overflow & format-string fix",
+        _thermal,
+    )
+
+    # 2. drivers/input/touchscreen/goodix_9916/goodix_ts_core.c: fix missing braces + unbalanced pm_runtime_enable
+    def _goodix(txt: str) -> str:
+        if "pm_runtime_enabled(global_spi_parent_device)" in txt:
+            return txt
+        pairs = [
+            (
+                "\t\tif (global_spi_parent_device != NULL)\n"
+                "\t\t\tpm_runtime_set_autosuspend_delay(global_spi_parent_device, 250);\n"
+                "\t\t\tpm_runtime_use_autosuspend(global_spi_parent_device);\n"
+                "\t\t\tpm_runtime_enable(global_spi_parent_device);",
+                "\t\tif (global_spi_parent_device != NULL) {\n"
+                "\t\t\tpm_runtime_set_autosuspend_delay(global_spi_parent_device, 250);\n"
+                "\t\t\tpm_runtime_use_autosuspend(global_spi_parent_device);\n"
+                "\t\t\tif (!pm_runtime_enabled(global_spi_parent_device))\n"
+                "\t\t\t\tpm_runtime_enable(global_spi_parent_device);\n"
+                "\t\t}",
+            ),
+            (
+                "\t\tif (global_spi_parent_device != NULL)\n"
+                "\t\t\tpm_runtime_set_autosuspend_delay(global_spi_parent_device, 50);\n"
+                "\t\t\tpm_runtime_use_autosuspend(global_spi_parent_device);\n"
+                "\t\t\tpm_runtime_enable(global_spi_parent_device);",
+                "\t\tif (global_spi_parent_device != NULL) {\n"
+                "\t\t\tpm_runtime_set_autosuspend_delay(global_spi_parent_device, 50);\n"
+                "\t\t\tpm_runtime_use_autosuspend(global_spi_parent_device);\n"
+                "\t\t\tif (!pm_runtime_enabled(global_spi_parent_device))\n"
+                "\t\t\t\tpm_runtime_enable(global_spi_parent_device);\n"
+                "\t\t}",
+            ),
+        ]
+        for old, new in pairs:
+            assert old in txt, "Anchor global_spi_parent_device block not found in goodix_ts_core.c"
+            txt = txt.replace(old, new, 1)
+        return txt
+
+    goodix_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_ts_core.c")
+    if os.path.exists(goodix_path):
+        patch_file(goodix_path, "goodix_ts_core.c missing braces & pm_runtime_enable guard", _goodix)
+
+    # 3. fs/kernfs/file.c: shrink buf_onstack from 4097B (4176B stack frame warning) to 128B (kmalloc fallback already present)
+    def _kernfs(txt: str) -> str:
+        marker = "/* COS17_KERNFS_STACK_FIX */"
+        if marker in txt:
+            return txt
+        target = "\tchar buf_onstack[SZ_4K + 1] __aligned(sizeof(long));"
+        assert target in txt, "Anchor buf_onstack[SZ_4K + 1] not found in fs/kernfs/file.c"
+        return txt.replace(
+            target,
+            f"\tchar buf_onstack[128] __aligned(sizeof(long)); {marker}",
+            1,
+        )
+
+    patch_file(
+        os.path.join(kroot, "fs/kernfs/file.c"),
+        "kernfs_fop_write 4KB->128B stack frame fix",
+        _kernfs,
+    )
+
+    # 4. lib/iov_iter.c: remove duplicate kmap_local_page/memset/kunmap_local after memzero_page() in pipe_zero()
+    #    (fixes real double-zeroing merge artifact + -Wdeclaration-after-statement warning)
+    def _iov_iter(txt: str) -> str:
+        marker = "/* COS17_IOV_ITER_DOUBLE_ZERO_FIX */"
+        if marker in txt:
+            return txt
+        target = (
+            "\t\tmemzero_page(pipe->bufs[idx].page, off, chunk);\n"
+            "\t\tchar *p = kmap_local_page(pipe->bufs[idx].page);\n"
+            "\t\tmemset(p + off, 0, chunk);\n"
+            "\t\tkunmap_local(p);"
+        )
+        assert target in txt, "Anchor duplicate pipe_zero memset not found in lib/iov_iter.c"
+        return txt.replace(
+            target,
+            f"\t\tmemzero_page(pipe->bufs[idx].page, off, chunk); {marker}",
+            1,
+        )
+
+    patch_file(
+        os.path.join(kroot, "lib/iov_iter.c"),
+        "lib/iov_iter.c pipe_zero double-zeroing fix",
+        _iov_iter,
+    )
+
+    # 5. goodix_9916/goodix_brl_hw.c: heap-allocate 2000B frame_buf in brld_get_framedata (eliminates 2080B stack frame)
+    def _goodix_brl(txt: str) -> str:
+        marker = "/* COS17_GOODIX_STACK_FIX */"
+        if marker in txt:
+            return txt
+        decl_old = (
+            "\tunsigned char frame_buf[FRAME_DATA_MAX_LEN];\n"
+            "\tunsigned char *cur_ptr;\n"
+            "\tu32 flag_addr = cd->ic_info.misc.frame_data_addr;\n"
+        )
+        decl_new = (
+            "\tunsigned char *frame_buf;\n"
+            "\tunsigned char *cur_ptr;\n"
+            "\tu32 flag_addr = cd->ic_info.misc.frame_data_addr;\n\n"
+            f"\tframe_buf = kzalloc(FRAME_DATA_MAX_LEN, GFP_KERNEL); {marker}\n"
+            "\tif (!frame_buf)\n"
+            "\t\treturn -ENOMEM;\n"
+        )
+        exit_old = (
+            "\tmemcpy((u8 *)(info->buff + info->used_size), cur_ptr + 8,\n"
+            "\t\t\tcd->ic_info.misc.mutual_struct_len - 8);\n\n"
+            "exit:\n"
+            "\treturn ret;"
+        )
+        exit_new = (
+            "\tmemcpy((u8 *)(info->buff + info->used_size), cur_ptr + 8,\n"
+            "\t\t\tcd->ic_info.misc.mutual_struct_len - 8);\n\n"
+            "exit:\n"
+            "\tkfree(frame_buf);\n"
+            "\treturn ret;"
+        )
+        assert decl_old in txt, "Anchor brld_get_framedata frame_buf not found in goodix_brl_hw.c"
+        assert exit_old in txt, "Anchor brld_get_framedata exit not found in goodix_brl_hw.c"
+        txt = txt.replace(decl_old, decl_new, 1)
+        txt = txt.replace(exit_old, exit_new, 1)
+        return txt
+
+    goodix_brl_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_brl_hw.c")
+    if os.path.exists(goodix_brl_path):
+        patch_file(goodix_brl_path, "goodix_brl_hw.c brld_get_framedata heap frame_buf fix", _goodix_brl)
+
+    # 6. goodix_9916/goodix_ts_inspect.c: fix all 18x NULL deref & 1-byte memset bugs
+    #    (vmalloc + memset(ptr,0,sizeof(*ptr)) before NULL check -> vzalloc)
+    #    and move 4x 2000B stack frame_buf arrays into heap-allocated struct goodix_ts_test
+    #    (eliminates 2176B stack frame warning in goodix_capacitance_test)
+    def _goodix_inspect(txt: str) -> str:
+        marker_vz = "/* COS17_GOODIX_VZALLOC_FIX */"
+        marker_vz_all = "/* COS17_GOODIX_VZALLOC_ALL_FIX */"
+        marker_st = "/* COS17_GOODIX_INSPECT_STACK_FIX */"
+        if marker_vz in txt and marker_vz_all in txt and marker_st in txt:
+            return txt
+        if marker_vz_all not in txt:
+            pat = re.compile(
+                r"^(\t)(\w+)\s*=\s*(?:\(char\*\))?vmalloc\(([^;\n]+)\);\n\tmemset\(\2,0,sizeof\(\*\2\)\);",
+                re.M,
+            )
+            txt, cnt_vm = pat.subn(
+                rf"\1\2 = vzalloc(\3); {marker_vz} {marker_vz_all}",
+                txt,
+            )
+            assert cnt_vm == 18, f"Expected 18 vmalloc+memset blocks in goodix_ts_inspect.c, got {cnt_vm}"
+        if marker_st not in txt:
+            fb_decl = "\tunsigned char frame_buf[FRAME_DATA_MAX_LEN];"
+            cnt_fb = txt.count(fb_decl)
+            assert cnt_fb == 4, f"Expected 4 frame_buf stack arrays in goodix_ts_inspect.c, got {cnt_fb}"
+            txt = txt.replace(fb_decl, "\tunsigned char *frame_buf = ts_test->frame_buf;")
+
+            fb_sz = "ts_test_read(ts_test, flag_addr, frame_buf, sizeof(frame_buf));"
+            cnt_sz = txt.count(fb_sz)
+            assert cnt_sz == 4, f"Expected 4 sizeof(frame_buf) calls in goodix_ts_inspect.c, got {cnt_sz}"
+            txt = txt.replace(fb_sz, "ts_test_read(ts_test, flag_addr, frame_buf, FRAME_DATA_MAX_LEN);")
+
+            st_anchor = "\tchar test_info[TS_RAWDATA_RESULT_MAX];\n};"
+            assert st_anchor in txt, "Anchor struct goodix_ts_test end not found in goodix_ts_inspect.c"
+            txt = txt.replace(
+                st_anchor,
+                f"\tchar test_info[TS_RAWDATA_RESULT_MAX];\n\tunsigned char frame_buf[FRAME_DATA_MAX_LEN]; {marker_st}\n}};",
+                1,
+            )
+        return txt
+
+    goodix_inspect_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c")
+    if os.path.exists(goodix_inspect_path):
+        patch_file(
+            goodix_inspect_path,
+            "goodix_ts_inspect.c vzalloc NULL-deref & 2KB stack frame fix",
+            _goodix_inspect,
+        )
+
+    # 7. techpack/display/msm/mi_disp/{mi_disp_procfs.c,mi_disp_log.c}:
+    #    fix strim() shifting kmalloc pointer before kfree() (SLUB corruption),
+    #    count == 0 ZERO_SIZE_PTR underflow, unbounded kmalloc(count), and missing NUL-termination
+    def _midisp_procfs(txt: str) -> str:
+        marker = "/* COS17_MIDISP_PROCFS_FIX */"
+        if marker in txt:
+            return txt
+        tx_old = (
+            "\tstruct disp_display *dd_ptr = PDE_DATA(file_inode(filp));\n"
+            "\tchar *input = NULL;\n"
+            "\tint type;\n"
+            "\tint ret = 0;\n\n"
+            "\tif (dd_ptr->intf_type != MI_INTF_DSI) {\n"
+            '\t\tDISP_ERROR("unsupported display(%s intf)\\n",\n'
+            "\t\t\tget_disp_intf_type_name(dd_ptr->intf_type));\n"
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tinput = kmalloc(count, GFP_KERNEL);\n"
+            "\tif (!input) {\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\tif (copy_from_user(input, buf, count)) {\n"
+            '\t\tDISP_ERROR("copy from user failed\\n");\n'
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto exit;\n"
+            "\t}\n"
+            "\tinput[count-1] = '\\0';\n"
+            '\tDISP_DEBUG("copy_from_user input: %s\\n", input);\n\n'
+            "\t/* removes leading and trailing whitespace from input_copy */\n"
+            "\tinput = strim(input);\n"
+            "\tret = kstrtoint(input, 10, &type);"
+        )
+        tx_new = (
+            "\tstruct disp_display *dd_ptr = PDE_DATA(file_inode(filp));\n"
+            f"\tchar *input = NULL, *trimmed; {marker}\n"
+            "\tint type;\n"
+            "\tint ret = 0;\n\n"
+            "\tif (dd_ptr->intf_type != MI_INTF_DSI) {\n"
+            '\t\tDISP_ERROR("unsupported display(%s intf)\\n",\n'
+            "\t\t\tget_disp_intf_type_name(dd_ptr->intf_type));\n"
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (!count || count > PAGE_SIZE)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tinput = kmalloc(count + 1, GFP_KERNEL);\n"
+            "\tif (!input) {\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\tif (copy_from_user(input, buf, count)) {\n"
+            '\t\tDISP_ERROR("copy from user failed\\n");\n'
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto exit;\n"
+            "\t}\n"
+            "\tinput[count] = '\\0';\n"
+            '\tDISP_DEBUG("copy_from_user input: %s\\n", input);\n\n'
+            "\t/* removes leading and trailing whitespace without shifting kmalloc pointer */\n"
+            "\ttrimmed = strim(input);\n"
+            "\tret = kstrtoint(trimmed, 10, &type);"
+        )
+        assert tx_old in txt, "Anchor mi_disp_procfs_tx_cmd_set_write not found in mi_disp_procfs.c"
+        txt = txt.replace(tx_old, tx_new, 1)
+
+        rw_old = (
+            "\tinput = kmalloc(count, GFP_KERNEL);\n"
+            "\tif (!input) {\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\tif (copy_from_user(input, buf, count)) {\n"
+            '\t\tDISP_ERROR("copy from user failed\\n");\n'
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto exit;\n"
+            "\t}\n"
+            "\tinput[count-1] = '\\0';\n"
+            '\tDISP_DEBUG("copy_from_user input: %s\\n", input);\n\n'
+            "\tret = mi_dsi_display_write_mipi_reg(dd_ptr->display, input);"
+        )
+        rw_new = (
+            "\tif (!count || count > PAGE_SIZE)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tinput = kmalloc(count + 1, GFP_KERNEL);\n"
+            "\tif (!input) {\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\tif (copy_from_user(input, buf, count)) {\n"
+            '\t\tDISP_ERROR("copy from user failed\\n");\n'
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto exit;\n"
+            "\t}\n"
+            "\tinput[count] = '\\0';\n"
+            '\tDISP_DEBUG("copy_from_user input: %s\\n", input);\n\n'
+            "\tret = mi_dsi_display_write_mipi_reg(dd_ptr->display, input);"
+        )
+        assert rw_old in txt, "Anchor mi_disp_procfs_mipi_rw_write not found in mi_disp_procfs.c"
+        return txt.replace(rw_old, rw_new, 1)
+
+    midisp_procfs_path = os.path.join(kroot, "techpack/display/msm/mi_disp/mi_disp_procfs.c")
+    if os.path.exists(midisp_procfs_path):
+        patch_file(midisp_procfs_path, "mi_disp_procfs.c strim/kfree & count bounds fix", _midisp_procfs)
+
+    def _midisp_log(txt: str) -> str:
+        marker = "/* COS17_MIDISP_LOG_FIX */"
+        if marker in txt:
+            return txt
+        log_old = (
+            "\tinput = kmalloc(count, GFP_KERNEL);\n"
+            "\tif (!input) {\n"
+            "\t\tret = -ENOMEM;\n"
+            "\t\tgoto err_exit;\n"
+            "\t}\n"
+            "\tif (copy_from_user(input, buf, count)) {\n"
+            '\t\tDISP_ERROR("copy from user failed\\n");\n'
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto err_free_mem;\n"
+            "\t}\n\n"
+            "\tlog_buf = &disp_log->log[LOG_TYPE_USER];"
+        )
+        log_new = (
+            f"\tif (!count || count > PAGE_SIZE) {{ {marker}\n"
+            "\t\tret = -EINVAL;\n"
+            "\t\tgoto err_exit;\n"
+            "\t}\n\n"
+            "\tinput = kmalloc(count + 1, GFP_KERNEL);\n"
+            "\tif (!input) {\n"
+            "\t\tret = -ENOMEM;\n"
+            "\t\tgoto err_exit;\n"
+            "\t}\n"
+            "\tif (copy_from_user(input, buf, count)) {\n"
+            '\t\tDISP_ERROR("copy from user failed\\n");\n'
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto err_free_mem;\n"
+            "\t}\n"
+            "\tinput[count] = '\\0';\n\n"
+            "\tlog_buf = &disp_log->log[LOG_TYPE_USER];"
+        )
+        assert log_old in txt, "Anchor mi_disp_log_write not found in mi_disp_log.c"
+        return txt.replace(log_old, log_new, 1)
+
+    def _midisp_log_read(txt: str) -> str:
+        marker = "/* COS17_MIDISP_LOG_READ_FIX */"
+        if marker in txt:
+            return txt
+        wrap_old = (
+            "\tif (log_buf->pos.wrap) {\n"
+            "\t\tif (log_buf->pos.offset + read_len < log_buf->size) {\n"
+            "\t\t\tif (copy_to_user(buf, &log_buf->buf[log_buf->pos.offset],\n"
+            "\t\t\t\t\tread_len)) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto out;\n"
+            "\t\t\t}\n"
+            "\t\t} else {\n"
+            "\t\t\tif (copy_to_user(buf, &log_buf->buf[log_buf->pos.offset],\n"
+            "\t\t\t\t\tlog_buf->size - log_buf->pos.offset)) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto out;\n"
+            "\t\t\t}\n"
+            "\t\t\tif (copy_to_user(buf + log_buf->size - log_buf->pos.offset,\n"
+            "\t\t\t\t\t&log_buf->buf[log_buf->pos.offset],\n"
+            "\t\t\t\t\tread_len - (log_buf->size - log_buf->pos.offset))) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto out;\n"
+            "\t\t\t}\n"
+            "\t\t}"
+        )
+        wrap_new = (
+            f"\tif (log_buf->pos.wrap) {{ {marker}\n"
+            "\t\tif (log_buf->pos.offset >= log_buf->size) {\n"
+            "\t\t\tret = -EIO;\n"
+            "\t\t\tgoto out;\n"
+            "\t\t}\n"
+            "\t\tif (log_buf->pos.offset + read_len <= log_buf->size) {\n"
+            "\t\t\tif (copy_to_user(buf, &log_buf->buf[log_buf->pos.offset],\n"
+            "\t\t\t\t\tread_len)) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto out;\n"
+            "\t\t\t}\n"
+            "\t\t} else {\n"
+            "\t\t\tif (copy_to_user(buf, &log_buf->buf[log_buf->pos.offset],\n"
+            "\t\t\t\t\tlog_buf->size - log_buf->pos.offset)) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto out;\n"
+            "\t\t\t}\n"
+            "\t\t\tif (copy_to_user(buf + log_buf->size - log_buf->pos.offset,\n"
+            "\t\t\t\t\t&log_buf->buf[0],\n"
+            "\t\t\t\t\tread_len - (log_buf->size - log_buf->pos.offset))) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto out;\n"
+            "\t\t\t}\n"
+            "\t\t}"
+        )
+        assert wrap_old in txt, "Anchor mi_disp_log_read wrap not found in mi_disp_log.c"
+        return txt.replace(wrap_old, wrap_new, 1)
+
+    midisp_log_path = os.path.join(kroot, "techpack/display/msm/mi_disp/mi_disp_log.c")
+    if os.path.exists(midisp_log_path):
+        patch_file(midisp_log_path, "mi_disp_log.c count bounds & NUL-termination fix", _midisp_log)
+        patch_file(midisp_log_path, "mi_disp_log.c wrap-around read OOB fix", _midisp_log_read)
+
+    # 8. techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c:
+    #    fix profile_write unbounded stack overflow on char name[100] and
+    #    list_for_each_entry OOB cursor deref in reg_write / rw_read / rw_write
+    def _tfa98xx_misc(txt: str) -> str:
+        marker = "/* COS17_TFA98XX_MISC_FIX */"
+        if marker in txt:
+            return txt
+
+        prof_old = (
+            "\tstruct tfa98xx *tfa98xx = NULL;\n"
+            "\tchar name[100] = { 0 };\n"
+            "\tint ret = 0;\n"
+            "\tint profileID = 0;\n\n"
+            '\tpr_info("entry count=%d\\n", (int)count);\n\n'
+            "\tmemset(name, 0x00, sizeof(name));\n"
+            "\tret = copy_from_user(name, user_buf, count);\n"
+            '\tpr_info("profile name=%s\\n", name);'
+        )
+        prof_new = (
+            "\tstruct tfa98xx *tfa98xx = NULL;\n"
+            f"\tchar name[100] = {{ 0 }}; {marker}\n"
+            "\tint profileID = 0;\n\n"
+            '\tpr_info("entry count=%d\\n", (int)count);\n\n'
+            "\tif (!count || count >= sizeof(name))\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (copy_from_user(name, user_buf, count))\n"
+            "\t\treturn -EFAULT;\n"
+            "\tname[count] = '\\0';\n"
+            '\tpr_info("profile name=%s\\n", name);'
+        )
+        assert prof_old in txt, "Anchor tfa98xx_misc_device_profile_write not found in tfa98xx.c"
+        txt = txt.replace(prof_old, prof_new, 1)
+
+        reg_old = (
+            "\tstruct tfa98xx *tfa98xx = NULL;\n"
+            "\tu8 address[2] = {0, 0};\n"
+            "\tint ret = 0;\n\n"
+            '\tpr_info("entry    count=%d\\n", (int)count);\n'
+            "\tif (count != 2) {\n"
+            '\t\tpr_err("invalid register address\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tret = copy_from_user(address, user_buf, count);\n"
+            "\tif (ret) {\n"
+            '\t\tpr_err("copy data from user space failed.\\n");\n'
+            "\t}\n\n"
+            "    gCurrentAddress = (uint16_t)address[0];  /* device address */\n"
+            "    list_for_each_entry(tfa98xx, &tfa98xx_device_list, list) {\n"
+            "        if (gCurrentAddress == tfa98xx->i2c->addr) {\n"
+            "            break;                \n"
+            "        }\n"
+            "    }\n"
+            "    tfa98xx->reg = address[1]; /* sub address */"
+        )
+        reg_new = (
+            "\tstruct tfa98xx *pos, *tfa98xx = NULL;\n"
+            "\tu8 address[2] = {0, 0};\n"
+            "\tint ret = 0;\n\n"
+            '\tpr_info("entry    count=%d\\n", (int)count);\n'
+            "\tif (count != 2) {\n"
+            '\t\tpr_err("invalid register address\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tret = copy_from_user(address, user_buf, count);\n"
+            "\tif (ret) {\n"
+            '\t\tpr_err("copy data from user space failed.\\n");\n'
+            "\t\treturn -EFAULT;\n"
+            "\t}\n\n"
+            "\tgCurrentAddress = (uint16_t)address[0];  /* device address */\n"
+            "\tlist_for_each_entry(pos, &tfa98xx_device_list, list) {\n"
+            "\t\tif (gCurrentAddress == pos->i2c->addr) {\n"
+            "\t\t\ttfa98xx = pos;\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\tif (!tfa98xx)\n"
+            "\t\treturn -ENODEV;\n"
+            "\ttfa98xx->reg = address[1]; /* sub address */"
+        )
+        assert reg_old in txt, "Anchor tfa98xx_misc_device_reg_write not found in tfa98xx.c"
+        txt = txt.replace(reg_old, reg_new, 1)
+
+        rdr_old = (
+            "\tstruct tfa98xx *tfa98xx = NULL;\n"
+            "\tstruct i2c_msg msgs[] = {\n"
+            "\t\t{\n"
+            "\t\t\t.addr = 0,\n"
+            "\t\t\t.flags = 0,\n"
+            "\t\t\t.len = 1,\n"
+            "\t\t\t.buf = NULL,\n"
+            "\t\t},\n"
+            "\t\t{\n"
+            "\t\t\t.addr = 0,\n"
+            "\t\t\t.flags = I2C_M_RD,\n"
+            "\t\t\t.len = count,\n"
+            "\t\t\t.buf = NULL,\n"
+            "\t\t},\n"
+            "\t};\n\n"
+            "\tu8 *data;\n"
+            "\tint ret;\n"
+            "\tint retries = I2C_RETRIES;\n\n"
+            '\tpr_info("entry    count=%d\\n", (int)count);\n'
+            "    list_for_each_entry(tfa98xx, &tfa98xx_device_list, list) {\n"
+            "        if (gCurrentAddress == tfa98xx->i2c->addr) {\n"
+            "            msgs[0].addr = tfa98xx->i2c->addr;\n"
+            "            msgs[0].buf = &tfa98xx->reg;\n"
+            "            msgs[1].addr = tfa98xx->i2c->addr;\n"
+            "            break;\n"
+            "        }\n"
+            "    }\n\n"
+            "\tdata = kmalloc(count+1, GFP_KERNEL);"
+        )
+        rdr_new = (
+            "\tstruct tfa98xx *pos, *tfa98xx = NULL;\n"
+            "\tstruct i2c_msg msgs[] = {\n"
+            "\t\t{\n"
+            "\t\t\t.addr = 0,\n"
+            "\t\t\t.flags = 0,\n"
+            "\t\t\t.len = 1,\n"
+            "\t\t\t.buf = NULL,\n"
+            "\t\t},\n"
+            "\t\t{\n"
+            "\t\t\t.addr = 0,\n"
+            "\t\t\t.flags = I2C_M_RD,\n"
+            "\t\t\t.len = count,\n"
+            "\t\t\t.buf = NULL,\n"
+            "\t\t},\n"
+            "\t};\n\n"
+            "\tu8 *data;\n"
+            "\tint ret;\n"
+            "\tint retries = I2C_RETRIES;\n\n"
+            '\tpr_info("entry    count=%d\\n", (int)count);\n'
+            "\tif (!count || count > PAGE_SIZE)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tlist_for_each_entry(pos, &tfa98xx_device_list, list) {\n"
+            "\t\tif (gCurrentAddress == pos->i2c->addr) {\n"
+            "\t\t\ttfa98xx = pos;\n"
+            "\t\t\tmsgs[0].addr = tfa98xx->i2c->addr;\n"
+            "\t\t\tmsgs[0].buf = &tfa98xx->reg;\n"
+            "\t\t\tmsgs[1].addr = tfa98xx->i2c->addr;\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\tif (!tfa98xx)\n"
+            "\t\treturn -ENODEV;\n\n"
+            "\tdata = kmalloc(count + 1, GFP_KERNEL);"
+        )
+        assert rdr_old in txt, "Anchor tfa98xx_misc_device_rw_read not found in tfa98xx.c"
+        txt = txt.replace(rdr_old, rdr_new, 1)
+
+        rww_old = (
+            "\tstruct tfa98xx *tfa98xx = NULL;\n"
+            "\tu8 *data;\n"
+            "\tint ret;\n"
+            "\tint retries = I2C_RETRIES;\n"
+            '\tpr_info("entry    count=%d\\n", (int)count);\n\n'
+            "    data = kmalloc(count+1, GFP_KERNEL);\n"
+            "\tif (data == NULL) {\n"
+            '\t\tpr_debug("can not allocate memory\\n");\n'
+            "\t\treturn  -ENOMEM;\n"
+            "\t}\n"
+            "    list_for_each_entry(tfa98xx, &tfa98xx_device_list, list) {\n"
+            "        if (gCurrentAddress == tfa98xx->i2c->addr) {\n"
+            "            break;\n"
+            "        }\n"
+            "    }\n\n"
+            '\tpr_info("tfa98xx->reg=0x%x\\n", tfa98xx->reg);\n\n'
+            "\tdata[0] = tfa98xx->reg;\n"
+            "\tif (copy_from_user(&data[1], user_buf, count)) {\n"
+            '\t\tpr_err("copy to user space failed.\\n");\n'
+            "\t}"
+        )
+        rww_new = (
+            "\tstruct tfa98xx *pos, *tfa98xx = NULL;\n"
+            "\tu8 *data;\n"
+            "\tint ret;\n"
+            "\tint retries = I2C_RETRIES;\n"
+            '\tpr_info("entry    count=%d\\n", (int)count);\n\n'
+            "\tif (!count || count > PAGE_SIZE)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tlist_for_each_entry(pos, &tfa98xx_device_list, list) {\n"
+            "\t\tif (gCurrentAddress == pos->i2c->addr) {\n"
+            "\t\t\ttfa98xx = pos;\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\tif (!tfa98xx)\n"
+            "\t\treturn -ENODEV;\n\n"
+            "\tdata = kmalloc(count + 1, GFP_KERNEL);\n"
+            "\tif (data == NULL) {\n"
+            '\t\tpr_debug("can not allocate memory\\n");\n'
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n\n"
+            '\tpr_info("tfa98xx->reg=0x%x\\n", tfa98xx->reg);\n\n'
+            "\tdata[0] = tfa98xx->reg;\n"
+            "\tif (copy_from_user(&data[1], user_buf, count)) {\n"
+            '\t\tpr_err("copy to user space failed.\\n");\n'
+            "\t\tkfree(data);\n"
+            "\t\treturn -EFAULT;\n"
+            "\t}"
+        )
+        assert rww_old in txt, "Anchor tfa98xx_misc_device_rw_write not found in tfa98xx.c"
+        return txt.replace(rww_old, rww_new, 1)
+
+    tfa98xx_path = os.path.join(kroot, "techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c")
+    if os.path.exists(tfa98xx_path):
+        patch_file(tfa98xx_path, "tfa98xx.c misc device stack overflow & OOB cursor fix", _tfa98xx_misc)
+
+    # 9. goodix_9916/goodix_ts_core.c (goodix_selftest_write stack overflow) &
+    #    xiaomi/xiaomi_touch.c (xiaomi_touch_dev_ioctl copy_from_user, getModeAll check, SET_LONG_VALUE OOB)
+    def _goodix_selftest(txt: str) -> str:
+        marker = "/* COS17_GOODIX_SELFTEST_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tint retval = 0;\n"
+            "\tchar tmp[6];\n\n"
+            "\tif (copy_from_user(tmp, buf, count)) {\n"
+            "\t\tretval = -EFAULT;\n"
+            "\t\tgoto out;\n"
+            "\t}"
+        )
+        new = (
+            "\tint retval = 0;\n"
+            f"\tchar tmp[16] = {{ 0 }}; {marker}\n\n"
+            "\tif (!count || count >= sizeof(tmp))\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (copy_from_user(tmp, buf, count)) {\n"
+            "\t\tretval = -EFAULT;\n"
+            "\t\tgoto out;\n"
+            "\t}\n"
+            "\ttmp[count] = '\\0';"
+        )
+        assert old in txt, "Anchor goodix_selftest_write not found in goodix_ts_core.c"
+        return txt.replace(old, new, 1)
+
+    if os.path.exists(goodix_path):
+        patch_file(goodix_path, "goodix_ts_core.c goodix_selftest_write stack overflow fix", _goodix_selftest)
+
+    def _xiaomi_touch(txt: str) -> str:
+        marker = "/* COS17_XIAOMI_TOUCH_IOCTL_FIX */"
+        if marker in txt:
+            return txt
+        cfu_old = (
+            "\tmutex_lock(&dev->mutex);\n"
+            "\tret = copy_from_user(&buf, (int __user *)argp, sizeof(buf));"
+        )
+        cfu_new = (
+            "\tmutex_lock(&dev->mutex);\n"
+            f"\tif (copy_from_user(&buf, (int __user *)argp, sizeof(buf))) {{ {marker}\n"
+            "\t\tmutex_unlock(&dev->mutex);\n"
+            "\t\treturn -EFAULT;\n"
+            "\t}\n"
+            "\tret = 0;"
+        )
+        assert cfu_old in txt, "Anchor copy_from_user not found in xiaomi_touch.c"
+        txt = txt.replace(cfu_old, cfu_new, 1)
+
+        sw_old = (
+            "\tcase GET_MODE_VALUE:\n"
+            "\t\tif (touch_data->getModeValue)\n"
+            "\t\t\tret = touch_data->getModeAll(buf[1], buf);\n"
+            "\t\tbreak;\n"
+            "\tcase SET_LONG_VALUE:\n"
+            "\t\tif (touch_data->setModeLongValue && buf[2] <= MAX_BUF_SIZE)\n"
+            "\t\t\tret = touch_data->setModeLongValue(buf[1], buf[2], &buf[3]);\n"
+            "\t\tbreak;"
+        )
+        sw_new = (
+            "\tcase GET_MODE_VALUE:\n"
+            "\t\tif (touch_data->getModeAll)\n"
+            "\t\t\tret = touch_data->getModeAll(buf[1], buf);\n"
+            "\t\tbreak;\n"
+            "\tcase SET_LONG_VALUE:\n"
+            "\t\tif (buf[2] < 0 || buf[2] > MAX_BUF_SIZE - 4) {\n"
+            "\t\t\tret = -EINVAL;\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t\tif (touch_data->setModeLongValue)\n"
+            "\t\t\tret = touch_data->setModeLongValue(buf[1], buf[2], &buf[3]);\n"
+            "\t\tbreak;"
+        )
+        assert sw_old in txt, "Anchor GET_MODE_VALUE/SET_LONG_VALUE not found in xiaomi_touch.c"
+        txt = txt.replace(sw_old, sw_new, 1)
+
+        thp_old = (
+            "\t} else if (user_cmd == SET_LONG_VALUE) {\n"
+            "\t\ttouch_data->thp_cmd_buf[0] = user_cmd;"
+        )
+        thp_new = (
+            "\t} else if (user_cmd == SET_LONG_VALUE && ret >= 0 &&\n"
+            "\t\t   buf[2] >= 0 && buf[2] <= MAX_BUF_SIZE - 4) {\n"
+            "\t\ttouch_data->thp_cmd_buf[0] = user_cmd;"
+        )
+        assert thp_old in txt, "Anchor SET_LONG_VALUE thp_cmd_buf copy not found in xiaomi_touch.c"
+        return txt.replace(thp_old, thp_new, 1)
+
+    def _xiaomi_touch_harden(txt: str) -> str:
+        marker = "/* COS17_XIAOMI_TOUCH_HARDEN_FIX */"
+        if marker in txt:
+            return txt
+
+        mmap_old = (
+            "\tif (!pdata) {\n"
+            '\t\tpr_err("%s invalid memory\\n", __func__);\n'
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n\n"
+            "\t/*\n"
+            "\ttx_num = pdata->touch_data->get_touch_tx_num();\n"
+            "\trx_num = pdata->touch_data->get_touch_rx_num();\n"
+            "\t*/\n\n"
+            "\tpos = (unsigned long)pdata->phy_base + offset;"
+        )
+        mmap_new = (
+            f"\tif (!pdata || !pdata->raw_data) {{ {marker}\n"
+            '\t\tpr_err("%s invalid memory\\n", __func__);\n'
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n\n"
+            "\tif (!size || size > RAW_SIZE ||\n"
+            "\t    vma->vm_pgoff > (RAW_SIZE >> PAGE_SHIFT) ||\n"
+            "\t    offset > RAW_SIZE - size) {\n"
+            '\t\tpr_err("%s invalid mmap range: off=%lu size=%lu\\n",\n'
+            "\t\t       __func__, offset, size);\n"
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tpos = (unsigned long)pdata->phy_base + offset;"
+        )
+        assert mmap_old in txt, "Anchor xiaomi_touch_dev_mmap not found in xiaomi_touch.c"
+        txt = txt.replace(mmap_old, mmap_new, 1)
+
+        reg_old = (
+            "\tif (!touch_pdata)\n"
+            "\t\tret = -ENOMEM;\n\n"
+            "\ttouch_data = touch_pdata->touch_data[touchId];"
+        )
+        reg_new = (
+            "\tif (!touch_pdata || !data || touchId < 0 || touchId > 1)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\ttouch_data = touch_pdata->touch_data[touchId];\n"
+            "\tif (!touch_data)\n"
+            "\t\treturn -ENOMEM;"
+        )
+        assert reg_old in txt, "Anchor xiaomitouch_register_modedata not found in xiaomi_touch.c"
+        txt = txt.replace(reg_old, reg_new, 1)
+
+        prox_old = '\treturn snprintf(buf, PAGE_SIZE, "%d\\n", pdata->prox_changed);'
+        prox_new = '\treturn snprintf(buf, PAGE_SIZE, "%d\\n", pdata->prox_value);'
+        assert prox_old in txt, "Anchor prox_sensor_show not found in xiaomi_touch.c"
+        txt = txt.replace(prox_old, prox_new, 1)
+
+        copy_old = (
+            "int copy_touch_rawdata(char *raw_base,  int len)\n"
+            "{\n"
+            "\tstruct xiaomi_touch *dev = NULL;\n\n"
+            "\tif (!touch_pdata) {"
+        )
+        copy_new = (
+            "int copy_touch_rawdata(char *raw_base,  int len)\n"
+            "{\n"
+            "\tstruct xiaomi_touch *dev = NULL;\n\n"
+            "\tif (!raw_base || len <= 0 || len > RAW_SIZE)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tif (!touch_pdata) {"
+        )
+        assert copy_old in txt, "Anchor copy_touch_rawdata not found in xiaomi_touch.c"
+        txt = txt.replace(copy_old, copy_new, 1)
+
+        thp_show_old = (
+            "static ssize_t thp_cmd_status_show(struct device *dev,\n"
+            "struct device_attribute *attr, char *buf)\n"
+            "{\n"
+            "\tstruct xiaomi_touch_interface *touch_data = NULL;\n"
+            "\tmutex_lock(&dev->mutex);\n\n"
+            "\tif (!touch_pdata) {\n"
+            "\t\tmutex_unlock(&dev->mutex);\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\ttouch_data = touch_pdata->touch_data[0];\n"
+            "\tmemcpy(buf, touch_data->thp_cmd_buf, touch_data->thp_cmd_size * sizeof(int));\n"
+            "\tmutex_unlock(&dev->mutex);\n"
+            "\treturn touch_data->thp_cmd_size * sizeof(int);\n"
+            "}"
+        )
+        thp_show_new = (
+            "static ssize_t thp_cmd_status_show(struct device *dev,\n"
+            "struct device_attribute *attr, char *buf)\n"
+            "{\n"
+            "\tstruct xiaomi_touch_interface *touch_data = NULL;\n"
+            "\tint sz;\n"
+            "\tsize_t bytes;\n\n"
+            "\tmutex_lock(&dev->mutex);\n\n"
+            "\tif (!touch_pdata || !touch_pdata->touch_data[0]) {\n"
+            "\t\tmutex_unlock(&dev->mutex);\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\ttouch_data = touch_pdata->touch_data[0];\n"
+            "\tsz = clamp(touch_data->thp_cmd_size, 0, MAX_BUF_SIZE);\n"
+            "\tbytes = min_t(size_t, (size_t)sz * sizeof(int), PAGE_SIZE);\n"
+            "\tmemcpy(buf, touch_data->thp_cmd_buf, bytes);\n"
+            "\tmutex_unlock(&dev->mutex);\n"
+            "\treturn bytes;\n"
+            "}"
+        )
+        assert thp_show_old in txt, "Anchor thp_cmd_status_show not found in xiaomi_touch.c"
+        txt = txt.replace(thp_show_old, thp_show_new, 1)
+
+        thp_store_old = (
+            "static ssize_t thp_cmd_status_store(struct device *dev,\n"
+            "struct device_attribute *attr, const char *buf, size_t count)\n"
+            "{\n"
+            "\tstruct xiaomi_touch_interface *touch_data = NULL;\n"
+            "\tunsigned int input[MAX_BUF_SIZE];\n"
+            "\tconst char *p = buf;\n"
+            "\tbool new_data = false;\n"
+            "\tint para_cnt = 0;\n"
+            "\tint i = 0;\n\n"
+            "\tif (!touch_pdata) {\n"
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\ttouch_data = touch_pdata->touch_data[0];\n\n"
+            "\tmemset(input, 0x00, sizeof(int) * MAX_BUF_SIZE);\n\n"
+            "\tfor (p = buf; *p != '\\0'; p++) {\n"
+            "\t\tif (*p >= '0' && *p <= '9') {\n"
+            "\t\t\tinput[i] = input[i] * 10 + (*p - '0');\n"
+            "\t\t\tif (!new_data) {\n"
+            "\t\t\t\tnew_data = true;\n"
+            "\t\t\t\tpara_cnt++;\n"
+            "\t\t\t}\n"
+            "\t\t} else if (*p == ' ') {\n"
+            "\t\t\tif (new_data) {\n"
+            "\t\t\t\ti++;\n"
+            "\t\t\t\tnew_data = false;\n"
+            "\t\t\t}\n"
+            "\t\t} else {\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t}\n\n"
+            '\tpr_info("%s size:%d, cmd:%d, %d, %d, %d\\n", __func__, para_cnt, input[0], input[1], input[2], input[3]);\n'
+            "\tmemcpy(touch_data->thp_cmd_buf, input, sizeof(int) * para_cnt);\n"
+            "\ttouch_data->thp_cmd_size = para_cnt;\n"
+            '\tsysfs_notify(&xiaomi_touch_device->dev->kobj, NULL, "touch_thp_cmd");\n\n'
+            "\treturn count;\n"
+            "}"
+        )
+        thp_store_new = (
+            "static ssize_t thp_cmd_status_store(struct device *dev,\n"
+            "struct device_attribute *attr, const char *buf, size_t count)\n"
+            "{\n"
+            "\tstruct xiaomi_touch_interface *touch_data = NULL;\n"
+            "\tunsigned int input[MAX_BUF_SIZE];\n"
+            "\tconst char *p = buf;\n"
+            "\tbool new_data = false;\n"
+            "\tint para_cnt = 0;\n"
+            "\tint i = 0;\n\n"
+            "\tif (!touch_pdata || !touch_pdata->touch_data[0] ||\n"
+            "\t    !xiaomi_touch_device || !xiaomi_touch_device->dev) {\n"
+            "\t\treturn -ENODEV;\n"
+            "\t}\n"
+            "\ttouch_data = touch_pdata->touch_data[0];\n\n"
+            "\tmemset(input, 0x00, sizeof(input));\n\n"
+            "\tfor (p = buf; (size_t)(p - buf) < count && *p != '\\0'; p++) {\n"
+            "\t\tif (*p >= '0' && *p <= '9') {\n"
+            "\t\t\tif (i >= MAX_BUF_SIZE)\n"
+            "\t\t\t\tbreak;\n"
+            "\t\t\tinput[i] = input[i] * 10 + (*p - '0');\n"
+            "\t\t\tif (!new_data) {\n"
+            "\t\t\t\tnew_data = true;\n"
+            "\t\t\t\tpara_cnt++;\n"
+            "\t\t\t}\n"
+            "\t\t} else if (*p == ' ') {\n"
+            "\t\t\tif (new_data) {\n"
+            "\t\t\t\ti++;\n"
+            "\t\t\t\tnew_data = false;\n"
+            "\t\t\t}\n"
+            "\t\t} else {\n"
+            "\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t}\n\n"
+            "\tif (para_cnt > MAX_BUF_SIZE)\n"
+            "\t\tpara_cnt = MAX_BUF_SIZE;\n"
+            '\tpr_info("%s size:%d, cmd:%d, %d, %d, %d\\n", __func__, para_cnt, input[0], input[1], input[2], input[3]);\n'
+            "\tmutex_lock(&dev->mutex);\n"
+            "\tmemcpy(touch_data->thp_cmd_buf, input, sizeof(int) * para_cnt);\n"
+            "\ttouch_data->thp_cmd_size = para_cnt;\n"
+            "\tmutex_unlock(&dev->mutex);\n"
+            '\tsysfs_notify(&xiaomi_touch_device->dev->kobj, NULL, "touch_thp_cmd");\n\n'
+            "\treturn count;\n"
+            "}"
+        )
+        assert thp_store_old in txt, "Anchor thp_cmd_status_store not found in xiaomi_touch.c"
+        txt = txt.replace(thp_store_old, thp_store_new, 1)
+
+        sscanf_old = 'if (sscanf(buf, "%d", &input) < 0)'
+        assert txt.count(sscanf_old) == 12, f"Expected 12 sscanf(<0) in xiaomi_touch.c, got {txt.count(sscanf_old)}"
+        txt = txt.replace(sscanf_old, 'if (sscanf(buf, "%d", &input) != 1)')
+
+        collect_old = "if (!touch_pdata || !touch_pdata->last_touch_events || slot >= MAX_TOUCH_ID || event_state[slot] == state)"
+        collect_new = "if (!touch_pdata || !touch_pdata->last_touch_events || slot < 0 || slot >= MAX_TOUCH_ID || event_state[slot] == state)"
+        assert collect_old in txt, "Anchor last_touch_events_collect not found in xiaomi_touch.c"
+        txt = txt.replace(collect_old, collect_new, 1)
+
+        probe_old = (
+            "\tif (!xiaomi_touch_dev.class) {\n"
+            '\t\tpr_err("%s create device class err\\n", __func__);\n'
+            "\t\tgoto class_create_err;\n"
+            "\t}\n\n"
+            "\txiaomi_touch_dev.dev = device_create(xiaomi_touch_dev.class, NULL, 'T', NULL, \"touch_dev\");\n"
+            "\tif (!xiaomi_touch_dev.dev) {\n"
+            '\t\tpr_err("%s create device dev err\\n", __func__);\n'
+            "\t\tgoto device_create_err;\n"
+            "\t}"
+        )
+        probe_new = (
+            "\tif (IS_ERR_OR_NULL(xiaomi_touch_dev.class)) {\n"
+            '\t\tpr_err("%s create device class err\\n", __func__);\n'
+            "\t\tret = xiaomi_touch_dev.class ? PTR_ERR(xiaomi_touch_dev.class) : -ENOMEM;\n"
+            "\t\txiaomi_touch_dev.class = NULL;\n"
+            "\t\tgoto class_create_err;\n"
+            "\t}\n\n"
+            "\txiaomi_touch_dev.dev = device_create(xiaomi_touch_dev.class, NULL, 'T', NULL, \"touch_dev\");\n"
+            "\tif (IS_ERR_OR_NULL(xiaomi_touch_dev.dev)) {\n"
+            '\t\tpr_err("%s create device dev err\\n", __func__);\n'
+            "\t\tret = xiaomi_touch_dev.dev ? PTR_ERR(xiaomi_touch_dev.dev) : -ENOMEM;\n"
+            "\t\txiaomi_touch_dev.dev = NULL;\n"
+            "\t\tgoto device_create_err;\n"
+            "\t}"
+        )
+        assert probe_old in txt, "Anchor class_create/device_create error check not found in xiaomi_touch.c"
+        return txt.replace(probe_old, probe_new, 1)
+
+    xiaomi_touch_path = os.path.join(kroot, "drivers/input/touchscreen/xiaomi/xiaomi_touch.c")
+    if os.path.exists(xiaomi_touch_path):
+        patch_file(xiaomi_touch_path, "xiaomi_touch.c ioctl bounds & NULL-check fix", _xiaomi_touch)
+        patch_file(xiaomi_touch_path, "xiaomi_touch.c mmap, thp_cmd, sysfs & probe harden fix", _xiaomi_touch_harden)
+
+    # 10. drivers/media/rc/ir-spi-xiaomi.c: fix krealloc UAF, ioctl/write mutex races, and 150KB DMA leak
+    def _ir_spi_xiaomi(txt: str) -> str:
+        marker = "/* COS17_IR_SPI_XIAOMI_FIX */"
+        if marker in txt:
+            return txt
+
+        def_old = "#define IR_SPI_DATA_BUFFER\t\t    150000"
+        def_new = (
+            "#define IR_SPI_DATA_BUFFER\t\t    150000\n"
+            f"#define IR_SPI_MAX_ALLOC\t\t    (256 * 1024) {marker}"
+        )
+        assert def_old in txt, "Anchor IR_SPI_DATA_BUFFER not found in ir-spi-xiaomi.c"
+        txt = txt.replace(def_old, def_new, 1)
+
+        rw_old = (
+            "static ssize_t ir_spi_chardev_write(struct file *file,\n"
+            "\t\t\t\t\tconst char __user *buffer,\n"
+            "\t\t\t\t\tsize_t length, loff_t *offset)\n"
+            "{\n"
+            "\tstruct ir_spi_data *idata = file->private_data;\n"
+            "\tbool please_free = false;\n"
+            "\tint ret = 0;\n\n"
+            "\tif (idata->xfer.len && (idata->xfer.len != length))\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tmutex_lock(&idata->mutex);\n\n"
+            "\tif (!idata->xfer.len) {\n"
+            "\t\tidata->buffer = kmalloc(length, GFP_DMA);\n\n"
+            "\t\tif (!idata->buffer) {\n"
+            "\t\t\tret = -ENOMEM;\n"
+            "\t\t\tgoto out_unlock;\n"
+            "\t\t}\n\n"
+            "\t\tidata->xfer.len = length;\n"
+            "\t\tplease_free = true;\n"
+            "\t}\n\n"
+            "\tif (copy_from_user(idata->buffer, buffer, length)) {\n"
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto out_free;\n"
+            "\t}\n"
+            "\tidata->xfer.tx_buf = idata->buffer;\n"
+            '\tdev_warn(&idata->spi->dev, "xfer.len%d buffer_size %d\\n",(int)idata->xfer.len,idata->buffer_size);\n'
+            "\tret = spi_sync_transfer(idata->spi, &idata->xfer, 1);\n"
+            "\tif (ret)\n"
+            '\t\tdev_err(&idata->spi->dev, "unable to deliver the signal\\n");\n'
+            "out_free:\n"
+            "\tif (please_free) {\n"
+            "\t\tkfree(idata->buffer);\n"
+            "\t\tidata->xfer.len = 0;\n"
+            "\t\tidata->buffer = NULL;\n"
+            "\t}\n\n"
+            "out_unlock:\n"
+            "\tmutex_unlock(&idata->mutex);\n\n"
+            "\treturn ret ? ret : length;\n"
+            "}\n\n"
+            "static int ir_spi_chardev_open(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "\tstruct ir_spi_data *idata;\n"
+            "\tidata = ir_spi_data_g;\n\n"
+            "\tif (unlikely(idata->nusers >= SHRT_MAX)) {\n"
+            '\t\tdev_err(&idata->spi->dev, "device busy\\n");\n'
+            "\t\treturn -EBUSY;\n"
+            "\t}\n\n"
+            "\tfile->private_data = idata;\n\n"
+            "\tmutex_lock(&idata->mutex);\n"
+            "\tidata->nusers++;\n"
+            "\tmutex_unlock(&idata->mutex);\n\n"
+            "\treturn 0;\n"
+            "}\n\n"
+            "static int ir_spi_chardev_close(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "\tstruct ir_spi_data *idata;\n"
+            "\tidata = ir_spi_data_g;\n\n"
+            "\tmutex_lock(&idata->mutex);\n"
+            "\tidata->nusers--;\n"
+        )
+        rw_new = (
+            "static ssize_t ir_spi_chardev_write(struct file *file,\n"
+            "\t\t\t\t\tconst char __user *buffer,\n"
+            "\t\t\t\t\tsize_t length, loff_t *offset)\n"
+            "{\n"
+            "\tstruct ir_spi_data *idata = file->private_data;\n"
+            "\tu8 *tmp_buf = NULL, *tx_buf;\n"
+            "\tint ret = 0;\n\n"
+            "\tif (!idata)\n"
+            "\t\treturn -ENODEV;\n"
+            "\tif (!length || length > IR_SPI_MAX_ALLOC)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tmutex_lock(&idata->mutex);\n\n"
+            "\tif (idata->xfer.len) {\n"
+            "\t\tif (idata->xfer.len != length || !idata->buffer ||\n"
+            "\t\t    length > (size_t)idata->buffer_size) {\n"
+            "\t\t\tret = -EINVAL;\n"
+            "\t\t\tgoto out_unlock;\n"
+            "\t\t}\n"
+            "\t\ttx_buf = idata->buffer;\n"
+            "\t} else {\n"
+            "\t\ttmp_buf = kmalloc(length, GFP_KERNEL | GFP_DMA);\n"
+            "\t\tif (!tmp_buf) {\n"
+            "\t\t\tret = -ENOMEM;\n"
+            "\t\t\tgoto out_unlock;\n"
+            "\t\t}\n"
+            "\t\tidata->xfer.len = length;\n"
+            "\t\ttx_buf = tmp_buf;\n"
+            "\t}\n\n"
+            "\tif (copy_from_user(tx_buf, buffer, length)) {\n"
+            "\t\tret = -EFAULT;\n"
+            "\t\tgoto out_free;\n"
+            "\t}\n"
+            "\tidata->xfer.tx_buf = tx_buf;\n"
+            '\tdev_warn(&idata->spi->dev, "xfer.len%d buffer_size %d\\n",(int)idata->xfer.len,idata->buffer_size);\n'
+            "\tret = spi_sync_transfer(idata->spi, &idata->xfer, 1);\n"
+            "\tif (ret)\n"
+            '\t\tdev_err(&idata->spi->dev, "unable to deliver the signal\\n");\n'
+            "out_free:\n"
+            "\tif (tmp_buf) {\n"
+            "\t\tkfree(tmp_buf);\n"
+            "\t\tidata->xfer.len = 0;\n"
+            "\t\tidata->xfer.tx_buf = NULL;\n"
+            "\t}\n\n"
+            "out_unlock:\n"
+            "\tmutex_unlock(&idata->mutex);\n\n"
+            "\treturn ret ? (ssize_t)ret : (ssize_t)length;\n"
+            "}\n\n"
+            "static int ir_spi_chardev_open(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "\tstruct ir_spi_data *idata = ir_spi_data_g;\n\n"
+            "\tif (!idata)\n"
+            "\t\treturn -ENODEV;\n\n"
+            "\tmutex_lock(&idata->mutex);\n"
+            "\tif (unlikely(idata->nusers >= SHRT_MAX)) {\n"
+            '\t\tdev_err(&idata->spi->dev, "device busy\\n");\n'
+            "\t\tmutex_unlock(&idata->mutex);\n"
+            "\t\treturn -EBUSY;\n"
+            "\t}\n\n"
+            "\tfile->private_data = idata;\n"
+            "\tidata->nusers++;\n"
+            "\tmutex_unlock(&idata->mutex);\n\n"
+            "\treturn 0;\n"
+            "}\n\n"
+            "static int ir_spi_chardev_close(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "\tstruct ir_spi_data *idata = ir_spi_data_g;\n\n"
+            "\tif (!idata)\n"
+            "\t\treturn 0;\n\n"
+            "\tmutex_lock(&idata->mutex);\n"
+            "\tif (idata->nusers > 0)\n"
+            "\t\tidata->nusers--;\n"
+        )
+        assert rw_old in txt, "Anchor ir_spi_chardev_write/open/close not found in ir-spi-xiaomi.c"
+        txt = txt.replace(rw_old, rw_new, 1)
+
+        ioctl_old = (
+            "\t\tcase LIRC_SET_SEND_MODE: {\n"
+            "\t\t\tvoid *new;\n\n"
+            "\t\t\tret = get_user(p, (__u32 __user *) arg);\n"
+            "\t\t\tif (ret)\n"
+            "\t\t\t\treturn ret;\n\n"
+            "\t\t\t/*\n"
+            "\t\t\t * the user is trying to set the same\n"
+            "\t\t\t * length of the current value\n"
+            "\t\t\t */\n"
+            "\t\t\tif (idata->xfer.len == p)\n"
+            "\t\t\t\treturn 0;\n\n"
+            "\t\t\t/*\n"
+            "\t\t\t * multiple users should use the driver with the\n"
+            "\t\t\t * length, otherwise return EPERM same data\n"
+            "\t\t\t */\n"
+            "\t\t\tif (idata->nusers > 1)\n"
+            "\t\t\t\treturn -EPERM;\n\n"
+            "\t\t\t/*\n"
+            "\t\t\t * if the buffer is already allocated, reallocate it with the\n"
+            "\t\t\t * desired value. If the desired value is 0, then the buffer is\n"
+            "\t\t\t * freed from krealloc()\n"
+            "\t\t\t */\n"
+            "\t\t\tif (idata->xfer.len){\n"
+            "\t\t\t\tnew = krealloc(idata->buffer, p, GFP_DMA);\n"
+            "\t\t\t\t}\n"
+            "\t\t\telse{\n"
+            "\t\t\t\tif ((p>idata->buffer_size) || (idata->buffer == NULL)){\n"
+            '\t\t\t\t\tprintk ("IR new malloc %d",(int)idata->xfer.len);\n'
+            "\t\t\t\t\tif (idata->buffer != NULL)\n"
+            "\t\t\t\t\t{\n"
+            "\t\t\t\t\t\tkfree (idata->buffer);\n"
+            "\t\t\t\t\t\tidata->buffer = NULL;\n"
+            "\t\t\t\t\t}\n"
+            "\t\t\t\t\tnew = kmalloc(p, GFP_DMA);\n"
+            "\t\t\t\t\tif (!new)\n"
+            "\t\t\t\t\t\treturn -ENOMEM;\n"
+            "\t\t\t\t\tidata->buffer = new;\n"
+            "\t\t\t\t\tidata->buffer_size = p;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n\n"
+            "\t\t\tmutex_lock(&idata->mutex);\n"
+            "\t\t\tidata->xfer.len = p;\n"
+            "\t\t\tmutex_unlock(&idata->mutex);\n\n"
+            "\t\t\treturn 0;\n"
+            "\t\t}"
+        )
+        ioctl_new = (
+            "\t\tcase LIRC_SET_SEND_MODE: {\n"
+            "\t\t\tvoid *new;\n\n"
+            "\t\t\tif (!idata)\n"
+            "\t\t\t\treturn -ENODEV;\n\n"
+            "\t\t\tret = get_user(p, (__u32 __user *) arg);\n"
+            "\t\t\tif (ret)\n"
+            "\t\t\t\treturn ret;\n\n"
+            "\t\t\tif (p > IR_SPI_MAX_ALLOC)\n"
+            "\t\t\t\treturn -EINVAL;\n\n"
+            "\t\t\tmutex_lock(&idata->mutex);\n"
+            "\t\t\tif (idata->xfer.len == p) {\n"
+            "\t\t\t\tmutex_unlock(&idata->mutex);\n"
+            "\t\t\t\treturn 0;\n"
+            "\t\t\t}\n\n"
+            "\t\t\tif (idata->nusers > 1) {\n"
+            "\t\t\t\tmutex_unlock(&idata->mutex);\n"
+            "\t\t\t\treturn -EPERM;\n"
+            "\t\t\t}\n\n"
+            "\t\t\tif (p == 0) {\n"
+            "\t\t\t\tidata->xfer.len = 0;\n"
+            "\t\t\t\tmutex_unlock(&idata->mutex);\n"
+            "\t\t\t\treturn 0;\n"
+            "\t\t\t}\n\n"
+            "\t\t\tif ((int)p > idata->buffer_size || idata->buffer == NULL) {\n"
+            "\t\t\t\tnew = kmalloc(p, GFP_KERNEL | GFP_DMA);\n"
+            "\t\t\t\tif (!new) {\n"
+            "\t\t\t\t\tmutex_unlock(&idata->mutex);\n"
+            "\t\t\t\t\treturn -ENOMEM;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tkfree(idata->buffer);\n"
+            "\t\t\t\tidata->buffer = new;\n"
+            "\t\t\t\tidata->buffer_size = (int)p;\n"
+            "\t\t\t}\n\n"
+            "\t\t\tidata->xfer.len = p;\n"
+            "\t\t\tmutex_unlock(&idata->mutex);\n\n"
+            "\t\t\treturn 0;\n"
+            "\t\t}"
+        )
+        assert ioctl_old in txt, "Anchor LIRC_SET_SEND_MODE not found in ir-spi-xiaomi.c"
+        txt = txt.replace(ioctl_old, ioctl_new, 1)
+
+        probe_old = "\tbuffer = kmalloc(IR_SPI_DATA_BUFFER, GFP_DMA);"
+        probe_new = "\tbuffer = kmalloc(IR_SPI_DATA_BUFFER, GFP_KERNEL | GFP_DMA);"
+        assert probe_old in txt, "Anchor xm_ir_spi_probe kmalloc not found in ir-spi-xiaomi.c"
+        return txt.replace(probe_old, probe_new, 1)
+
+    ir_spi_path = os.path.join(kroot, "drivers/media/rc/ir-spi-xiaomi.c")
+    if os.path.exists(ir_spi_path):
+        patch_file(ir_spi_path, "ir-spi-xiaomi.c krealloc UAF, mutex & DMA leak fix", _ir_spi_xiaomi)
+
+    # 11. techpack/display/msm/mi_disp/mi_disp_file.c & mi_dsi_panel.c:
+    #     fix NONBLOCK set_feature UAF, rx/tx length bounds / overflow,
+    #     get_panel_info/get_wp_info negative return comparison, and panel NULL lock
+    def _midisp_file(txt: str) -> str:
+        marker = "/* COS17_MIDISP_FILE_FIX */"
+        if marker in txt:
+            return txt
+
+        sf_old = (
+            "\tmi_dsi_display_set_disp_param(dd_ptr->display, ctl);\n\n"
+            "\tkfree(cur_work);\n"
+            "}"
+        )
+        sf_new = (
+            f"\tmi_dsi_display_set_disp_param(dd_ptr->display, ctl); {marker}\n\n"
+            "\tkfree(ctl->rx_ptr);\n"
+            "\tkfree(ctl->tx_ptr);\n"
+            "\tkfree(cur_work);\n"
+            "}"
+        )
+        assert sf_old in txt, "Anchor mi_disp_set_feature_work_handler not found in mi_disp_file.c"
+        txt = txt.replace(sf_old, sf_new, 1)
+
+        nb_old = (
+            "\t\t\tctl.feature_id = req->feature_id;\n"
+            "\t\t\tctl.feature_val = req->feature_val;\n"
+            "\t\t\tif (req->tx_len) {\n"
+            "\t\t\t\tctl.tx_len = req->tx_len;\n"
+            "\t\t\t\tctl.tx_ptr = kzalloc(ctl.tx_len, GFP_KERNEL);\n"
+            "\t\t\t\tif (!ctl.tx_ptr) {\n"
+            "\t\t\t\t\tret = -ENOMEM;\n"
+            "\t\t\t\t\tgoto exit;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tif (copy_from_user(ctl.tx_ptr, (void __user *)req->tx_ptr, ctl.tx_len) != 0) {\n"
+            "\t\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\t\tgoto err_free_tx;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n"
+            "\t\t\tif (req->rx_len) {\n"
+            "\t\t\t\tctl.rx_len = req->rx_len;\n"
+            "\t\t\t\tctl.rx_ptr = kzalloc(ctl.rx_len, GFP_KERNEL);\n"
+            "\t\t\t\tif (!ctl.rx_ptr) {\n"
+            "\t\t\t\t\tret = -ENOMEM;\n"
+            "\t\t\t\t\tgoto err_free_tx;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n\n"
+            "\t\t\tif (req->base.flag == MI_DISP_FLAG_NONBLOCK) {\n"
+            "\t\t\t\tret = mi_disp_set_feature_queue_work(dd_ptr, &ctl, sizeof(ctl));\n"
+            "\t\t\t} else {\n"
+            "\t\t\t\tret = mi_dsi_display_set_disp_param(dd_ptr->display, &ctl);\n"
+            "\t\t\t}\n\n"
+            "\t\t\tif (req->rx_len && !ret) {"
+        )
+        nb_new = (
+            "\t\t\tctl.feature_id = req->feature_id;\n"
+            "\t\t\tctl.feature_val = req->feature_val;\n"
+            "\t\t\tif (req->tx_len > (64 * 1024) || req->rx_len > (64 * 1024)) {\n"
+            "\t\t\t\tret = -EINVAL;\n"
+            "\t\t\t\tgoto exit;\n"
+            "\t\t\t}\n"
+            "\t\t\tif (req->tx_len) {\n"
+            "\t\t\t\tctl.tx_len = req->tx_len;\n"
+            "\t\t\t\tctl.tx_ptr = kzalloc(ctl.tx_len, GFP_KERNEL);\n"
+            "\t\t\t\tif (!ctl.tx_ptr) {\n"
+            "\t\t\t\t\tret = -ENOMEM;\n"
+            "\t\t\t\t\tgoto exit;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tif (copy_from_user(ctl.tx_ptr, (void __user *)req->tx_ptr, ctl.tx_len) != 0) {\n"
+            "\t\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\t\tgoto err_free_tx;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n"
+            "\t\t\tif (req->rx_len) {\n"
+            "\t\t\t\tctl.rx_len = req->rx_len;\n"
+            "\t\t\t\tctl.rx_ptr = kzalloc(ctl.rx_len, GFP_KERNEL);\n"
+            "\t\t\t\tif (!ctl.rx_ptr) {\n"
+            "\t\t\t\t\tret = -ENOMEM;\n"
+            "\t\t\t\t\tgoto err_free_tx;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n\n"
+            "\t\t\tif (req->base.flag == MI_DISP_FLAG_NONBLOCK) {\n"
+            "\t\t\t\tret = mi_disp_set_feature_queue_work(dd_ptr, &ctl, sizeof(ctl));\n"
+            "\t\t\t\tif (!ret) {\n"
+            "\t\t\t\t\tctl.tx_ptr = NULL;\n"
+            "\t\t\t\t\tctl.rx_ptr = NULL;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t} else {\n"
+            "\t\t\t\tret = mi_dsi_display_set_disp_param(dd_ptr->display, &ctl);\n"
+            "\t\t\t}\n\n"
+            "\t\t\tif (req->rx_len && !ret && ctl.rx_ptr) {"
+        )
+        assert nb_old in txt, "Anchor mi_disp_ioctl_set_feature not found in mi_disp_file.c"
+        txt = txt.replace(nb_old, nb_new, 1)
+
+        panel_old = (
+            "\t\t\tlen = mi_dsi_display_read_panel_info(dd_ptr->display,\n"
+            "\t\t\t\t\tpanel_name, sizeof(panel_name));\n"
+            "\t\t\tif (len > req->info_len)\n"
+            "\t\t\t\tlen = req->info_len;\n"
+            "\t\t\treq->info_len = strlen(panel_name);\n"
+            "\t\t\tif (len && buf) {\n"
+            "\t\t\t\tif (copy_to_user(buf, panel_name, len)) {\n"
+            "\t\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}"
+        )
+        panel_new = (
+            "\t\t\tlen = mi_dsi_display_read_panel_info(dd_ptr->display,\n"
+            "\t\t\t\t\tpanel_name, sizeof(panel_name));\n"
+            "\t\t\tif (len < 0) {\n"
+            "\t\t\t\tret = len;\n"
+            "\t\t\t} else {\n"
+            "\t\t\t\tif ((u32)len > req->info_len)\n"
+            "\t\t\t\t\tlen = req->info_len;\n"
+            "\t\t\t\treq->info_len = strlen(panel_name);\n"
+            "\t\t\t\tif (len && buf) {\n"
+            "\t\t\t\t\tif (copy_to_user(buf, panel_name, len))\n"
+            "\t\t\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}"
+        )
+        assert panel_old in txt, "Anchor mi_disp_ioctl_get_panel_info not found in mi_disp_file.c"
+        txt = txt.replace(panel_old, panel_new, 1)
+
+        wp_old = (
+            "\t\t\tlen = mi_dsi_display_read_wp_info(dd_ptr->display,\n"
+            "\t\t\t\t\twp_info, sizeof(wp_info));\n"
+            "\t\t\tif (len > req->info_len)\n"
+            "\t\t\t\tlen = req->info_len;\n"
+            "\t\t\treq->info_len = strlen(wp_info);\n"
+            "\t\t\tif (len && buf) {\n"
+            "\t\t\t\tif (copy_to_user(buf, wp_info, len)) {\n"
+            "\t\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}"
+        )
+        wp_new = (
+            "\t\t\tlen = mi_dsi_display_read_wp_info(dd_ptr->display,\n"
+            "\t\t\t\t\twp_info, sizeof(wp_info));\n"
+            "\t\t\tif (len < 0) {\n"
+            "\t\t\t\tret = len;\n"
+            "\t\t\t} else {\n"
+            "\t\t\t\tif ((u32)len > req->info_len)\n"
+            "\t\t\t\t\tlen = req->info_len;\n"
+            "\t\t\t\treq->info_len = strlen(wp_info);\n"
+            "\t\t\t\tif (len && buf) {\n"
+            "\t\t\t\t\tif (copy_to_user(buf, wp_info, len))\n"
+            "\t\t\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}"
+        )
+        assert wp_old in txt, "Anchor mi_disp_ioctl_get_wp_info not found in mi_disp_file.c"
+        txt = txt.replace(wp_old, wp_new, 1)
+
+        wdsi_old = "\t\t\tif (!req->tx_len) {"
+        wdsi_new = "\t\t\tif (!req->tx_len || req->tx_len > (64 * 1024)) {"
+        assert wdsi_old in txt, "Anchor mi_disp_ioctl_write_dsi_cmd not found in mi_disp_file.c"
+        txt = txt.replace(wdsi_old, wdsi_new, 1)
+
+        rdsi_old = "\t\t\tif (!req->tx_len || !req->rx_len) {"
+        rdsi_new = "\t\t\tif (!req->tx_len || !req->rx_len || req->tx_len > (64 * 1024) || req->rx_len > (64 * 1024)) {"
+        assert rdsi_old in txt, "Anchor mi_disp_ioctl_read_dsi_cmd not found in mi_disp_file.c"
+        return txt.replace(rdsi_old, rdsi_new, 1)
+
+    midisp_file_path = os.path.join(kroot, "techpack/display/msm/mi_disp/mi_disp_file.c")
+    if os.path.exists(midisp_file_path):
+        patch_file(midisp_file_path, "mi_disp_file.c nonblock UAF & bounds fix", _midisp_file)
+
+    def _midsi_panel(txt: str) -> str:
+        marker = "/* COS17_MIDSI_PANEL_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tmutex_lock(&panel->panel_lock);\n\n"
+            "\tif (!panel || !panel->panel_initialized) {"
+        )
+        assert txt.count(old) == 2, f"Expected 2 panel NULL-before-lock anchors in mi_dsi_panel.c, got {txt.count(old)}"
+        new = (
+            f"\tif (!panel) {{ {marker}\n"
+            '\t\tDISP_ERROR("invalid panel\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tmutex_lock(&panel->panel_lock);\n\n"
+            "\tif (!panel->panel_initialized) {"
+        )
+        return txt.replace(old, new)
+
+    midsi_panel_path = os.path.join(kroot, "techpack/display/msm/mi_disp/mi_dsi_panel.c")
+    if os.path.exists(midsi_panel_path):
+        patch_file(midsi_panel_path, "mi_dsi_panel.c NULL check before mutex_lock fix", _midsi_panel)
+
+    # 12. drivers/input/fingerprint/goodix_fod/netlink.c:
+    #     fix 100B OOB read & skb leak in nl_data_ready(), pid <= 0 check, and slen bounds
+    def _goodix_fod_netlink(txt: str) -> str:
+        marker = "/* COS17_GOODIX_FOD_NETLINK_FIX */"
+        if marker in txt:
+            return txt
+
+        send_old = (
+            "\tif (!message || !nl_sk || !pid) {\n"
+            "\t\treturn;\n"
+            "\t}\n\n"
+            "\tskb_1 = alloc_skb(len, GFP_KERNEL);\n\n"
+            "\tif (!skb_1) {\n"
+            '\t\tpr_err("alloc_skb error\\n");\n'
+            "\t\treturn;\n"
+            "\t}\n\n"
+            "\tslen = strlen(message);\n"
+            "\tnlh = nlmsg_put(skb_1, 0, 0, 0, MAX_MSGSIZE, 0);\n"
+            "\tNETLINK_CB(skb_1).portid = 0;\n"
+            "\tNETLINK_CB(skb_1).dst_group = 0;\n"
+            "\tmessage[slen] = '\\0';\n"
+            "\tmemcpy(NLMSG_DATA(nlh), message, slen + 1);"
+        )
+        send_new = (
+            f"\tif (!message || !nl_sk || pid <= 0) {{ {marker}\n"
+            "\t\treturn;\n"
+            "\t}\n\n"
+            "\tskb_1 = alloc_skb(len, GFP_KERNEL);\n\n"
+            "\tif (!skb_1) {\n"
+            '\t\tpr_err("alloc_skb error\\n");\n'
+            "\t\treturn;\n"
+            "\t}\n\n"
+            "\tslen = strnlen(message, MAX_MSGSIZE - 1);\n"
+            "\tnlh = nlmsg_put(skb_1, 0, 0, 0, MAX_MSGSIZE, 0);\n"
+            "\tif (!nlh) {\n"
+            "\t\tkfree_skb(skb_1);\n"
+            "\t\treturn;\n"
+            "\t}\n"
+            "\tNETLINK_CB(skb_1).portid = 0;\n"
+            "\tNETLINK_CB(skb_1).dst_group = 0;\n"
+            "\tmemcpy(NLMSG_DATA(nlh), message, slen);\n"
+            "\t((char *)NLMSG_DATA(nlh))[slen] = '\\0';"
+        )
+        assert send_old in txt, "Anchor sendnlmsg not found in goodix_fod/netlink.c"
+        txt = txt.replace(send_old, send_new, 1)
+
+        recv_old = (
+            "void nl_data_ready(struct sk_buff *__skb)\n"
+            "{\n"
+            "\tstruct sk_buff *skb;\n"
+            "\tstruct nlmsghdr *nlh;\n"
+            "\tchar str[100];\n"
+            "\tskb = skb_get(__skb);\n\n"
+            "\tif (skb->len >= NLMSG_SPACE(0)) {\n"
+            "\t\tnlh = nlmsg_hdr(skb);\n"
+            "\t\tmemcpy(str, NLMSG_DATA(nlh), sizeof(str));\n"
+            "\t\tpid = nlh->nlmsg_pid;\n"
+            "\t\tkfree_skb(skb);\n"
+            "\t}\n"
+            "}"
+        )
+        recv_new = (
+            "void nl_data_ready(struct sk_buff *__skb)\n"
+            "{\n"
+            "\tstruct sk_buff *skb;\n"
+            "\tstruct nlmsghdr *nlh;\n\n"
+            "\tskb = skb_get(__skb);\n\n"
+            "\tif (skb->len >= NLMSG_SPACE(0)) {\n"
+            "\t\tnlh = nlmsg_hdr(skb);\n"
+            "\t\tpid = nlh->nlmsg_pid;\n"
+            "\t}\n"
+            "\tkfree_skb(skb);\n"
+            "}"
+        )
+        assert recv_old in txt, "Anchor nl_data_ready not found in goodix_fod/netlink.c"
+        return txt.replace(recv_old, recv_new, 1)
+
+    gf_nl_path = os.path.join(kroot, "drivers/input/fingerprint/goodix_fod/netlink.c")
+    if os.path.exists(gf_nl_path):
+        patch_file(gf_nl_path, "goodix_fod/netlink.c OOB read, skb leak & pid guard fix", _goodix_fod_netlink)
+
+    # 13. drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c:
+    #     fix fts_ta_buf UAF/leak, 0777 procfs perms, debug read/write bounds, and fw/lockdown read length clamp
+    def _focaltech_ex_fun(txt: str) -> str:
+        marker = "/* COS17_FOCALTECH_EX_FUN_FIX */"
+        if marker in txt:
+            return txt
+
+        dw_old = (
+            "static ssize_t fts_debug_write(\n"
+            "    struct file *filp, const char __user *buff, size_t count, loff_t *ppos)\n"
+            "{\n"
+            "    u8 *writebuf = NULL;\n"
+            "    u8 tmpbuf[PROC_BUF_SIZE] = { 0 };\n"
+            "    int buflen = count;\n"
+            "    int writelen = 0;\n"
+            "    int ret = 0;\n"
+            "    char tmp[PROC_BUF_SIZE];\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(file_inode(filp));\n"
+            "    struct ftxxxx_proc *proc = &ts_data->proc;\n\n"
+            "    if (buflen < 1) {\n"
+            '        FTS_ERROR("apk proc count(%d) fail", buflen);\n'
+            "        return -EINVAL;\n"
+            "    }"
+        )
+        dw_new = (
+            f"static ssize_t fts_debug_write( {marker}\n"
+            "    struct file *filp, const char __user *buff, size_t count, loff_t *ppos)\n"
+            "{\n"
+            "    u8 *writebuf = NULL;\n"
+            "    u8 tmpbuf[PROC_BUF_SIZE] = { 0 };\n"
+            "    int buflen = 0;\n"
+            "    int writelen = 0;\n"
+            "    int ret = 0;\n"
+            "    char tmp[PROC_BUF_SIZE];\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(file_inode(filp));\n"
+            "    struct ftxxxx_proc *proc = &ts_data->proc;\n\n"
+            "    if (!count || count > (64 * 1024)) {\n"
+            '        FTS_ERROR("apk proc count(%zu) fail", count);\n'
+            "        return -EINVAL;\n"
+            "    }\n"
+            "    buflen = (int)count;"
+        )
+        assert dw_old in txt, "Anchor fts_debug_write not found in focaltech_ex_fun.c"
+        txt = txt.replace(dw_old, dw_new, 1)
+
+        wreg_old = (
+            "    case PROC_WRITE_REGISTER:\n"
+            "        ret = fts_write_reg(writebuf[1], writebuf[2]);"
+        )
+        wreg_new = (
+            "    case PROC_WRITE_REGISTER:\n"
+            "        if (buflen < 3) {\n"
+            "            ret = -EINVAL;\n"
+            "            goto proc_write_err;\n"
+            "        }\n"
+            "        ret = fts_write_reg(writebuf[1], writebuf[2]);"
+        )
+        assert wreg_old in txt, "Anchor PROC_WRITE_REGISTER not found in focaltech_ex_fun.c"
+        txt = txt.replace(wreg_old, wreg_new, 1)
+
+        cfg_old = (
+            "    case PROC_CONFIGURE:\n"
+            "        ts_data->spi->mode = writebuf[1];\n"
+            "        ts_data->spi->bits_per_word = writebuf[2];\n"
+            "        ts_data->spi->max_speed_hz = *(u32 *)(writebuf + 4);"
+        )
+        cfg_new = (
+            "    case PROC_CONFIGURE:\n"
+            "        if (buflen < 8) {\n"
+            "            ret = -EINVAL;\n"
+            "            goto proc_write_err;\n"
+            "        }\n"
+            "        ts_data->spi->mode = writebuf[1];\n"
+            "        ts_data->spi->bits_per_word = writebuf[2];\n"
+            "        ts_data->spi->max_speed_hz = *(u32 *)(writebuf + 4);"
+        )
+        assert cfg_old in txt, "Anchor PROC_CONFIGURE not found in focaltech_ex_fun.c"
+        txt = txt.replace(cfg_old, cfg_new, 1)
+
+        dr_old = (
+            "static ssize_t fts_debug_read(\n"
+            "    struct file *filp, char __user *buff, size_t count, loff_t *ppos)\n"
+            "{\n"
+            "    int ret = 0;\n"
+            "    int num_read_chars = 0;\n"
+            "    int buflen = count;\n"
+            "    u8 *readbuf = NULL;\n"
+            "    u8 tmpbuf[PROC_BUF_SIZE] = { 0 };\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(file_inode(filp));\n"
+            "    struct ftxxxx_proc *proc = &ts_data->proc;\n\n"
+            "    if (buflen <= 0) {\n"
+            '        FTS_ERROR("apk proc read count(%d) fail", buflen);\n'
+            "        return -EINVAL;\n"
+            "    }"
+        )
+        dr_new = (
+            "static ssize_t fts_debug_read(\n"
+            "    struct file *filp, char __user *buff, size_t count, loff_t *ppos)\n"
+            "{\n"
+            "    int ret = 0;\n"
+            "    int num_read_chars = 0;\n"
+            "    int buflen = 0;\n"
+            "    u8 *readbuf = NULL;\n"
+            "    u8 tmpbuf[PROC_BUF_SIZE] = { 0 };\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(file_inode(filp));\n"
+            "    struct ftxxxx_proc *proc = &ts_data->proc;\n\n"
+            "    if (!count || count > (64 * 1024)) {\n"
+            '        FTS_ERROR("apk proc read count(%zu) fail", count);\n'
+            "        return -EINVAL;\n"
+            "    }\n"
+            "    buflen = (int)count;"
+        )
+        assert dr_old in txt, "Anchor fts_debug_read not found in focaltech_ex_fun.c"
+        txt = txt.replace(dr_old, dr_new, 1)
+
+        dr_err_old = (
+            "    ret = num_read_chars;\n"
+            "proc_read_err:\n"
+            "    if ((num_read_chars > 0) && copy_to_user(buff, readbuf, num_read_chars)) {"
+        )
+        dr_err_new = (
+            "    ret = num_read_chars;\n"
+            "proc_read_err:\n"
+            "    if (ret > 0 && num_read_chars > 0 && copy_to_user(buff, readbuf, num_read_chars)) {"
+        )
+        assert dr_err_old in txt, "Anchor fts_debug_read proc_read_err not found in focaltech_ex_fun.c"
+        txt = txt.replace(dr_err_old, dr_err_new, 1)
+
+        ta_old = (
+            "static int fts_ta_open(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(inode);\n\n"
+            "    if (ts_data->touch_analysis_support) {\n"
+            '        FTS_INFO("fts_ta open");\n'
+            "        ts_data->ta_buf = kzalloc(FTS_MAX_TOUCH_BUF, GFP_KERNEL);\n"
+            "        if (!ts_data->ta_buf) {\n"
+            '            FTS_ERROR("kzalloc for ta_buf fails");\n'
+            "            return -ENOMEM;\n"
+            "        }\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n\n"
+            "static int fts_ta_release(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(inode);\n\n"
+            "    if (ts_data->touch_analysis_support) {\n"
+            '        FTS_INFO("fts_ta close");\n'
+            "        ts_data->ta_flag = 0;\n"
+            "        if (ts_data->ta_buf) {\n"
+            "            kfree(ts_data->ta_buf);\n"
+            "            ts_data->ta_buf = NULL;\n"
+            "        }\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n\n"
+            "static ssize_t fts_ta_read(\n"
+            "    struct file *filp, char __user *buff, size_t count, loff_t *ppos)\n"
+            "{\n"
+            "    int read_num = (int)count;\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(file_inode(filp));\n\n"
+            "    if (!ts_data->touch_analysis_support || !ts_data->ta_buf) {\n"
+            '        FTS_ERROR("touch_analysis is disabled, or ta_buf is NULL");\n'
+            "        return -EINVAL;\n"
+            "    }\n\n"
+            "    if (!(filp->f_flags & O_NONBLOCK)) {\n"
+            "        ts_data->ta_flag = 1;\n"
+            "        wait_event_interruptible(ts_data->ts_waitqueue, !ts_data->ta_flag);\n"
+            "    }\n\n"
+            "    read_num = (ts_data->ta_size < read_num) ? ts_data->ta_size : read_num;\n"
+            "    if ((read_num > 0) && (copy_to_user(buff, ts_data->ta_buf, read_num))) {\n"
+            '        FTS_ERROR("copy to user error");\n'
+            "        return -EFAULT;\n"
+            "    }\n\n"
+            "    return read_num;\n"
+            "}"
+        )
+        ta_new = (
+            "static DEFINE_MUTEX(fts_ta_lock);\n"
+            "static unsigned int fts_ta_users;\n\n"
+            "static int fts_ta_open(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(inode);\n\n"
+            "    mutex_lock(&fts_ta_lock);\n"
+            "    if (ts_data->touch_analysis_support) {\n"
+            "        if (fts_ta_users) {\n"
+            "            mutex_unlock(&fts_ta_lock);\n"
+            "            return -EBUSY;\n"
+            "        }\n"
+            '        FTS_INFO("fts_ta open");\n'
+            "        if (!ts_data->ta_buf) {\n"
+            "            ts_data->ta_buf = kzalloc(FTS_MAX_TOUCH_BUF, GFP_KERNEL);\n"
+            "            if (!ts_data->ta_buf) {\n"
+            '                FTS_ERROR("kzalloc for ta_buf fails");\n'
+            "                mutex_unlock(&fts_ta_lock);\n"
+            "                return -ENOMEM;\n"
+            "            }\n"
+            "        }\n"
+            "        fts_ta_users = 1;\n"
+            "    }\n"
+            "    mutex_unlock(&fts_ta_lock);\n"
+            "    return 0;\n"
+            "}\n\n"
+            "static int fts_ta_release(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(inode);\n\n"
+            "    mutex_lock(&fts_ta_lock);\n"
+            "    if (ts_data->touch_analysis_support && fts_ta_users > 0) {\n"
+            '        FTS_INFO("fts_ta close");\n'
+            "        fts_ta_users--;\n"
+            "        if (!fts_ta_users) {\n"
+            "            ts_data->ta_flag = 0;\n"
+            "            wake_up_interruptible(&ts_data->ts_waitqueue);\n"
+            "            if (ts_data->irq > 0)\n"
+            "                synchronize_irq(ts_data->irq);\n"
+            "            if (ts_data->ta_buf) {\n"
+            "                kfree(ts_data->ta_buf);\n"
+            "                ts_data->ta_buf = NULL;\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "    mutex_unlock(&fts_ta_lock);\n"
+            "    return 0;\n"
+            "}\n\n"
+            "static ssize_t fts_ta_read(\n"
+            "    struct file *filp, char __user *buff, size_t count, loff_t *ppos)\n"
+            "{\n"
+            "    struct fts_ts_data *ts_data = PDE_DATA(file_inode(filp));\n"
+            "    size_t avail, rlen;\n\n"
+            "    mutex_lock(&fts_ta_lock);\n"
+            "    if (!ts_data->touch_analysis_support || !ts_data->ta_buf) {\n"
+            '        FTS_ERROR("touch_analysis is disabled, or ta_buf is NULL");\n'
+            "        mutex_unlock(&fts_ta_lock);\n"
+            "        return -EINVAL;\n"
+            "    }\n"
+            "    if (!(filp->f_flags & O_NONBLOCK)) {\n"
+            "        ts_data->ta_flag = 1;\n"
+            "        mutex_unlock(&fts_ta_lock);\n"
+            "        if (wait_event_interruptible(ts_data->ts_waitqueue, !ts_data->ta_flag)) {\n"
+            "            ts_data->ta_flag = 0;\n"
+            "            return -ERESTARTSYS;\n"
+            "        }\n"
+            "        mutex_lock(&fts_ta_lock);\n"
+            "        if (!ts_data->touch_analysis_support || !ts_data->ta_buf) {\n"
+            "            mutex_unlock(&fts_ta_lock);\n"
+            "            return -EINVAL;\n"
+            "        }\n"
+            "    }\n\n"
+            "    avail = min_t(size_t, ts_data->ta_size, FTS_MAX_TOUCH_BUF);\n"
+            "    rlen = min(count, avail);\n"
+            "    if (rlen > 0 && copy_to_user(buff, ts_data->ta_buf, rlen)) {\n"
+            '        FTS_ERROR("copy to user error");\n'
+            "        mutex_unlock(&fts_ta_lock);\n"
+            "        return -EFAULT;\n"
+            "    }\n"
+            "    mutex_unlock(&fts_ta_lock);\n\n"
+            "    return (ssize_t)rlen;\n"
+            "}"
+        )
+        assert ta_old in txt, "Anchor fts_ta_open/release/read not found in focaltech_ex_fun.c"
+        txt = txt.replace(ta_old, ta_new, 1)
+
+        perm_old1 = "proc->proc_entry = proc_create_data(PROC_NAME, 0777, NULL, &fts_proc_fops, ts_data);"
+        perm_new1 = "proc->proc_entry = proc_create_data(PROC_NAME, 0600, NULL, &fts_proc_fops, ts_data);"
+        perm_old2 = 'ts_data->proc_ta.proc_entry = proc_create_data("fts_ta", 0777, NULL,'
+        perm_new2 = 'ts_data->proc_ta.proc_entry = proc_create_data("fts_ta", 0600, NULL,'
+        assert perm_old1 in txt and perm_old2 in txt, "Anchor proc_create_data 0777 not found in focaltech_ex_fun.c"
+        txt = txt.replace(perm_old1, perm_new1, 1).replace(perm_old2, perm_new2, 1)
+
+        fw_old = (
+            "    ret = copy_to_user(buf, tmp, cnt);\n"
+            "    *pos += cnt;\n"
+            "    if (ret != 0)\n"
+            "        return 0;\n"
+            "    else\n"
+            "        return cnt;"
+        )
+        fw_new = "    return simple_read_from_buffer(buf, count, pos, tmp, cnt);"
+        assert fw_old in txt, "Anchor fts_fw_version_read copy_to_user not found in focaltech_ex_fun.c"
+        txt = txt.replace(fw_old, fw_new, 1)
+
+        ld_old = (
+            "static ssize_t fts_lockdown_info_read(struct file *filp,\n"
+            "            char __user *buf, size_t count, loff_t *pos)\n"
+            "{\n"
+            "    int cnt = 0, ret = 0;\n"
+            "    char tmp[PROC_BUF_SIZE];\n"
+            "    struct fts_ts_data *ts_data = fts_data;\n\n"
+            "    if (*pos != 0)\n"
+            "        return 0;\n\n"
+            "    cnt = snprintf(tmp, PROC_BUF_SIZE,\n"
+            '            "0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x\\n",\n'
+            "            ts_data->lockdown_info[0], ts_data->lockdown_info[1],\n"
+            "            ts_data->lockdown_info[2], ts_data->lockdown_info[3],\n"
+            "            ts_data->lockdown_info[4], ts_data->lockdown_info[5],\n"
+            "            ts_data->lockdown_info[6], ts_data->lockdown_info[7]);\n"
+            "    ret = copy_to_user(buf, tmp, cnt);\n"
+            "    *pos += cnt;\n"
+            "    if (ret != 0)\n"
+            "        return 0;\n"
+            "    else\n"
+            "        return cnt;\n"
+            "}"
+        )
+        ld_new = (
+            "static ssize_t fts_lockdown_info_read(struct file *filp,\n"
+            "            char __user *buf, size_t count, loff_t *pos)\n"
+            "{\n"
+            "    int cnt = 0;\n"
+            "    char tmp[PROC_BUF_SIZE];\n"
+            "    struct fts_ts_data *ts_data = fts_data;\n\n"
+            "    cnt = snprintf(tmp, PROC_BUF_SIZE,\n"
+            '            "0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x\\n",\n'
+            "            ts_data->lockdown_info[0], ts_data->lockdown_info[1],\n"
+            "            ts_data->lockdown_info[2], ts_data->lockdown_info[3],\n"
+            "            ts_data->lockdown_info[4], ts_data->lockdown_info[5],\n"
+            "            ts_data->lockdown_info[6], ts_data->lockdown_info[7]);\n"
+            "    return simple_read_from_buffer(buf, count, pos, tmp, cnt);\n"
+            "}"
+        )
+        assert ld_old in txt, "Anchor fts_lockdown_info_read not found in focaltech_ex_fun.c"
+        return txt.replace(ld_old, ld_new, 1)
+
+    ft_ex_path = os.path.join(kroot, "drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c")
+    if os.path.exists(ft_ex_path):
+        patch_file(ft_ex_path, "focaltech_ex_fun.c ta_buf UAF, procfs 0600 & bounds fix", _focaltech_ex_fun)
+
+    # 14. drivers/input/misc/aw8622x_haptic/aw8624.c:
+    #     fix ZERO_SIZE_PTR crash on len == 0, unbounded kzalloc, and copy_from_user leak
+    def _aw8624_chardev(txt: str) -> str:
+        marker = "/* COS17_AW8624_CHARDEV_FIX */"
+        if marker in txt:
+            return txt
+
+        rd_old = (
+            "static ssize_t aw8624_file_read(struct file *filp, char *buff, size_t len,\n"
+            "\t\t\t\tloff_t *offset)\n"
+            "{\n"
+            "\tstruct aw8624 *aw8624 = (struct aw8624 *)filp->private_data;\n"
+            "\tint ret = 0;\n"
+            "\tint i = 0;\n"
+            "\tunsigned char reg_val = 0;\n"
+            "\tunsigned char *pbuff = NULL;\n"
+            '\tpr_info("%s: enter\\n", __func__);\n'
+            "\tmutex_lock(&aw8624->lock);\n\n"
+            '\tdev_info(aw8624->dev, "%s: len=%zu\\n", __func__, len);\n\n'
+            "\tswitch (aw8624->fileops.cmd) {\n"
+            "\tcase AW8624_HAPTIC_CMD_READ_REG:\n"
+            "\t\tpbuff = (unsigned char *)kzalloc(len, GFP_KERNEL);\n"
+            "\t\tif (pbuff != NULL) {\n"
+            "\t\t\tfor (i = 0; i < len; i++) {\n"
+            "\t\t\t\taw8624_i2c_read(aw8624, aw8624->fileops.reg + i,\n"
+            "\t\t\t\t\t\t&reg_val);\n"
+            "\t\t\t\tpbuff[i] = reg_val;\n"
+            "\t\t\t}\n"
+            "\t\t\tfor (i = 0; i < len; i++) {\n"
+            '\t\t\t\tdev_info(aw8624->dev, "%s: pbuff[%d]=0x%02x\\n",\n'
+            "\t\t\t\t\t __func__, i, pbuff[i]);\n"
+            "\t\t\t}\n"
+            "\t\t\tret = copy_to_user(buff, pbuff, len);\n"
+            "\t\t\tif (ret) {\n"
+            '\t\t\t\tdev_err(aw8624->dev, "%s: copy to user fail\\n",\n'
+            "\t\t\t\t\t__func__);\n"
+            "\t\t\t}\n"
+            "\t\t\tkfree(pbuff);\n"
+            "\t\t} else {\n"
+            '\t\t\tdev_err(aw8624->dev, "%s: alloc memory fail\\n",\n'
+            "\t\t\t\t__func__);\n"
+            "\t\t}\n"
+            "\t\tbreak;\n"
+            "\tdefault:\n"
+            '\t\tdev_err(aw8624->dev, "%s, unknown cmd %d \\n", __func__,\n'
+            "\t\t\taw8624->fileops.cmd);\n"
+            "\t\tbreak;\n"
+            "\t}\n\n"
+            "\tmutex_unlock(&aw8624->lock);\n\n"
+            "\treturn len;\n"
+            "}"
+        )
+        rd_new = (
+            f"static ssize_t aw8624_file_read(struct file *filp, char *buff, size_t len, {marker}\n"
+            "\t\t\t\tloff_t *offset)\n"
+            "{\n"
+            "\tstruct aw8624 *aw8624 = (struct aw8624 *)filp->private_data;\n"
+            "\tint ret = 0;\n"
+            "\tint i = 0;\n"
+            "\tunsigned char reg_val = 0;\n"
+            "\tunsigned char *pbuff = NULL;\n\n"
+            '\tpr_info("%s: enter\\n", __func__);\n'
+            "\tif (!aw8624)\n"
+            "\t\treturn -ENODEV;\n"
+            "\tif (!len || len > PAGE_SIZE)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tmutex_lock(&aw8624->lock);\n\n"
+            '\tdev_info(aw8624->dev, "%s: len=%zu\\n", __func__, len);\n\n'
+            "\tswitch (aw8624->fileops.cmd) {\n"
+            "\tcase AW8624_HAPTIC_CMD_READ_REG:\n"
+            "\t\tpbuff = (unsigned char *)kzalloc(len, GFP_KERNEL);\n"
+            "\t\tif (pbuff != NULL) {\n"
+            "\t\t\tfor (i = 0; i < len; i++) {\n"
+            "\t\t\t\taw8624_i2c_read(aw8624, aw8624->fileops.reg + i,\n"
+            "\t\t\t\t\t\t&reg_val);\n"
+            "\t\t\t\tpbuff[i] = reg_val;\n"
+            "\t\t\t}\n"
+            "\t\t\tfor (i = 0; i < len; i++) {\n"
+            '\t\t\t\tdev_info(aw8624->dev, "%s: pbuff[%d]=0x%02x\\n",\n'
+            "\t\t\t\t\t __func__, i, pbuff[i]);\n"
+            "\t\t\t}\n"
+            "\t\t\tret = copy_to_user(buff, pbuff, len);\n"
+            "\t\t\tif (ret) {\n"
+            '\t\t\t\tdev_err(aw8624->dev, "%s: copy to user fail\\n",\n'
+            "\t\t\t\t\t__func__);\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t}\n"
+            "\t\t\tkfree(pbuff);\n"
+            "\t\t} else {\n"
+            '\t\t\tdev_err(aw8624->dev, "%s: alloc memory fail\\n",\n'
+            "\t\t\t\t__func__);\n"
+            "\t\t\tret = -ENOMEM;\n"
+            "\t\t}\n"
+            "\t\tbreak;\n"
+            "\tdefault:\n"
+            '\t\tdev_err(aw8624->dev, "%s, unknown cmd %d \\n", __func__,\n'
+            "\t\t\taw8624->fileops.cmd);\n"
+            "\t\tbreak;\n"
+            "\t}\n\n"
+            "\tmutex_unlock(&aw8624->lock);\n\n"
+            "\treturn ret ? (ssize_t)ret : (ssize_t)len;\n"
+            "}"
+        )
+        assert rd_old in txt, "Anchor aw8624_file_read not found in aw8624.c"
+        txt = txt.replace(rd_old, rd_new, 1)
+
+        wr_old = (
+            "static ssize_t aw8624_file_write(struct file *filp, const char *buff,\n"
+            "\t\t\t\t size_t len, loff_t *off)\n"
+            "{\n"
+            "\tstruct aw8624 *aw8624 = (struct aw8624 *)filp->private_data;\n"
+            "\tint i = 0;\n"
+            "\tint ret = 0;\n"
+            "\tunsigned char *pbuff = NULL;\n"
+            '\tpr_info("%s: enter\\n", __func__);\n'
+            "\tpbuff = (unsigned char *)kzalloc(len, GFP_KERNEL);\n"
+            "\tif (pbuff == NULL) {\n"
+            '\t\tdev_err(aw8624->dev, "%s: alloc memory fail\\n", __func__);\n'
+            "\t\treturn len;\n"
+            "\t}\n"
+            "\tret = copy_from_user(pbuff, buff, len);\n"
+            "\tif (ret) {\n"
+            '\t\tdev_err(aw8624->dev, "%s: copy from user fail\\n", __func__);\n'
+            "\t\treturn len;\n"
+            "\t}"
+        )
+        wr_new = (
+            "static ssize_t aw8624_file_write(struct file *filp, const char *buff,\n"
+            "\t\t\t\t size_t len, loff_t *off)\n"
+            "{\n"
+            "\tstruct aw8624 *aw8624 = (struct aw8624 *)filp->private_data;\n"
+            "\tint i = 0;\n"
+            "\tint ret = 0;\n"
+            "\tunsigned char *pbuff = NULL;\n\n"
+            '\tpr_info("%s: enter\\n", __func__);\n'
+            "\tif (!aw8624)\n"
+            "\t\treturn -ENODEV;\n"
+            "\tif (!len || len > PAGE_SIZE)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tpbuff = (unsigned char *)kzalloc(len, GFP_KERNEL);\n"
+            "\tif (pbuff == NULL) {\n"
+            '\t\tdev_err(aw8624->dev, "%s: alloc memory fail\\n", __func__);\n'
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\tret = copy_from_user(pbuff, buff, len);\n"
+            "\tif (ret) {\n"
+            '\t\tdev_err(aw8624->dev, "%s: copy from user fail\\n", __func__);\n'
+            "\t\tkfree(pbuff);\n"
+            "\t\treturn -EFAULT;\n"
+            "\t}"
+        )
+        assert wr_old in txt, "Anchor aw8624_file_write not found in aw8624.c"
+        return txt.replace(wr_old, wr_new, 1)
+
+    aw8624_path = os.path.join(kroot, "drivers/input/misc/aw8622x_haptic/aw8624.c")
+    if os.path.exists(aw8624_path):
+        patch_file(aw8624_path, "aw8624.c ZERO_SIZE_PTR crash & copy_from_user leak fix", _aw8624_chardev)
+
+    # 15. drivers/soc/qcom/spss_utils.c, goodix_ts_tools.c & goodix_brl_fwupdate.c:
+    #     fix copy_from_user(<0), kzalloc(0) ZERO_SIZE_PTR, sscanf(<0), fw size/offset bounds & leak
+    def _spss_utils(txt: str) -> str:
+        marker = "/* COS17_SPSS_CFU_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t/* copy the saved cmacs from user buffer to loacl variable */\n"
+            "\tret = copy_from_user(fw_and_apps_cmacs, cmac_buf_ptr, cmac_buf_size);\n"
+            "\tif (ret < 0) {\n"
+            '\t\tpr_err("copy_from_user() from cmac_buf_ptr failed.\\n");\n'
+            "\t\treturn -EFAULT;\n"
+            "\t}"
+        )
+        new = (
+            "\t/* copy the saved cmacs from user buffer to loacl variable */\n"
+            "\tret = copy_from_user(fw_and_apps_cmacs, cmac_buf_ptr, cmac_buf_size);\n"
+            f"\tif (ret) {{ {marker}\n"
+            '\t\tpr_err("copy_from_user() from cmac_buf_ptr failed.\\n");\n'
+            "\t\treturn -EFAULT;\n"
+            "\t}"
+        )
+        assert old in txt, "Anchor copy_from_user < 0 not found in spss_utils.c"
+        return txt.replace(old, new, 1)
+
+    spss_path = os.path.join(kroot, "drivers/soc/qcom/spss_utils.c")
+    if os.path.exists(spss_path):
+        patch_file(spss_path, "spss_utils.c copy_from_user return check fix", _spss_utils)
+
+    def _goodix_tools(txt: str) -> str:
+        marker = "/* COS17_GOODIX_TOOLS_ZERO_FIX */"
+        if marker in txt:
+            return txt
+        max_old = "\tif (length > MAX_BUF_LENGTH) {"
+        max_new = f"\tif (!length || length > MAX_BUF_LENGTH) {{ {marker}"
+        cfg_old = "\tif (length > GOODIX_CFG_MAX_SIZE) {"
+        cfg_new = f"\tif (!length || length > GOODIX_CFG_MAX_SIZE) {{ {marker}"
+        assert txt.count(max_old) == 3, f"Expected 3 MAX_BUF_LENGTH checks in goodix_ts_tools.c, got {txt.count(max_old)}"
+        assert txt.count(cfg_old) == 1, f"Expected 1 GOODIX_CFG_MAX_SIZE check in goodix_ts_tools.c, got {txt.count(cfg_old)}"
+        return txt.replace(max_old, max_new).replace(cfg_old, cfg_new, 1)
+
+    goodix_tools_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_ts_tools.c")
+    if os.path.exists(goodix_tools_path):
+        patch_file(goodix_tools_path, "goodix_ts_tools.c ZERO_SIZE_PTR length==0 fix", _goodix_tools)
+
+    def _goodix_fwupdate(txt: str) -> str:
+        marker = "/* COS17_GOODIX_FWUPDATE_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "static ssize_t goodix_sysfs_fwsize_store(\n"
+            "\t\tstruct device *dev, struct device_attribute *attr,\n"
+            "\t\tconst char *buf, size_t count)\n"
+            "{\n"
+            "\tstruct fw_update_ctrl *fw_ctrl = &goodix_fw_update_ctrl;\n"
+            "\tstruct firmware *fw;\n"
+            "\tu8 **data;\n"
+            "\tsize_t size = 0;\n\n"
+            "\tif (!fw_ctrl)\n"
+            "\t\treturn -EINVAL;\n\n"
+            '\tif (sscanf(buf, "%zu", &size) < 0 || !size) {\n'
+            '\t\tts_err("Failed to get fwsize");\n'
+            "\t\treturn -EFAULT;\n"
+            "\t}\n\n"
+            "\t/* use vmalloc to alloc huge memory */\n"
+            "\tfw = vmalloc(sizeof(*fw) + size);\n"
+            "\tif (!fw)\n"
+            "\t\treturn -ENOMEM;\n"
+            "\tmutex_lock(&fw_ctrl->mutex);\n"
+            "\tmemset(fw, 0x00, sizeof(*fw) + size);\n"
+            "\tdata = (u8 **)&fw->data;\n"
+            "\t*data = (u8 *)fw + sizeof(struct firmware);\n"
+            "\tfw->size = size;\n"
+            "\tfw_ctrl->fw_data.firmware = fw;\n"
+            "\tfw_ctrl->mode = UPDATE_MODE_SRC_SYSFS;\n"
+            "\tmutex_unlock(&fw_ctrl->mutex);\n"
+            "\treturn count;\n"
+            "}\n\n"
+            "static ssize_t goodix_sysfs_fwimage_store(struct file *file,\n"
+            "\t\tstruct kobject *kobj, struct bin_attribute *attr,\n"
+            "\t\tchar *buf, loff_t pos, size_t count)\n"
+            "{\n"
+            "\tstruct fw_update_ctrl *fw_ctrl = &goodix_fw_update_ctrl;\n"
+            "\tstruct firmware_data *fw_data;\n\n"
+            "\tfw_data = &fw_ctrl->fw_data;\n\n"
+            "\tif (!fw_data->firmware) {\n"
+            '\t\tts_err("Need set fw image size first");\n'
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n\n"
+            "\tif (fw_data->firmware->size == 0) {\n"
+            '\t\tts_err("Invalid firmware size");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (pos + count > fw_data->firmware->size)\n"
+            "\t\treturn -EFAULT;\n"
+            "\tmutex_lock(&fw_ctrl->mutex);\n"
+            "\tmemcpy((u8 *)&fw_data->firmware->data[pos], buf, count);\n"
+            "\tmutex_unlock(&fw_ctrl->mutex);\n"
+            "\treturn count;\n"
+            "}"
+        )
+        new = (
+            f"static struct firmware *goodix_sysfs_fw; {marker}\n\n"
+            "static ssize_t goodix_sysfs_fwsize_store(\n"
+            "\t\tstruct device *dev, struct device_attribute *attr,\n"
+            "\t\tconst char *buf, size_t count)\n"
+            "{\n"
+            "\tstruct fw_update_ctrl *fw_ctrl = &goodix_fw_update_ctrl;\n"
+            "\tstruct firmware *fw;\n"
+            "\tu8 **data;\n"
+            "\tsize_t size = 0;\n\n"
+            "\tif (!fw_ctrl)\n"
+            "\t\treturn -EINVAL;\n\n"
+            '\tif (sscanf(buf, "%zu", &size) != 1 || !size || size > (16 * 1024 * 1024)) {\n'
+            '\t\tts_err("Failed to get fwsize");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\t/* use vzalloc to alloc huge memory */\n"
+            "\tfw = vzalloc(sizeof(*fw) + size);\n"
+            "\tif (!fw)\n"
+            "\t\treturn -ENOMEM;\n"
+            "\tmutex_lock(&fw_ctrl->mutex);\n"
+            "\tif (goodix_sysfs_fw) {\n"
+            "\t\tif (fw_ctrl->fw_data.firmware == goodix_sysfs_fw)\n"
+            "\t\t\tfw_ctrl->fw_data.firmware = NULL;\n"
+            "\t\tvfree(goodix_sysfs_fw);\n"
+            "\t\tgoodix_sysfs_fw = NULL;\n"
+            "\t}\n"
+            "\tdata = (u8 **)&fw->data;\n"
+            "\t*data = (u8 *)fw + sizeof(struct firmware);\n"
+            "\tfw->size = size;\n"
+            "\tfw_ctrl->fw_data.firmware = fw;\n"
+            "\tgoodix_sysfs_fw = fw;\n"
+            "\tfw_ctrl->mode = UPDATE_MODE_SRC_SYSFS;\n"
+            "\tmutex_unlock(&fw_ctrl->mutex);\n"
+            "\treturn count;\n"
+            "}\n\n"
+            "static ssize_t goodix_sysfs_fwimage_store(struct file *file,\n"
+            "\t\tstruct kobject *kobj, struct bin_attribute *attr,\n"
+            "\t\tchar *buf, loff_t pos, size_t count)\n"
+            "{\n"
+            "\tstruct fw_update_ctrl *fw_ctrl = &goodix_fw_update_ctrl;\n"
+            "\tstruct firmware_data *fw_data;\n\n"
+            "\tmutex_lock(&fw_ctrl->mutex);\n"
+            "\tfw_data = &fw_ctrl->fw_data;\n\n"
+            "\tif (!fw_data->firmware) {\n"
+            "\t\tmutex_unlock(&fw_ctrl->mutex);\n"
+            '\t\tts_err("Need set fw image size first");\n'
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n\n"
+            "\tif (fw_data->firmware->size == 0) {\n"
+            "\t\tmutex_unlock(&fw_ctrl->mutex);\n"
+            '\t\tts_err("Invalid firmware size");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (pos < 0 || (u64)pos > fw_data->firmware->size ||\n"
+            "\t    count > fw_data->firmware->size - (size_t)pos) {\n"
+            "\t\tmutex_unlock(&fw_ctrl->mutex);\n"
+            "\t\treturn -EFAULT;\n"
+            "\t}\n"
+            "\tmemcpy((u8 *)&fw_data->firmware->data[pos], buf, count);\n"
+            "\tmutex_unlock(&fw_ctrl->mutex);\n"
+            "\treturn count;\n"
+            "}"
+        )
+        assert old in txt, "Anchor goodix_sysfs_fwsize_store/fwimage_store not found in goodix_brl_fwupdate.c"
+        return txt.replace(old, new, 1)
+
+    goodix_fw_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_brl_fwupdate.c")
+    if os.path.exists(goodix_fw_path):
+        patch_file(goodix_fw_path, "goodix_brl_fwupdate.c sysfs bounds, race & leak fix", _goodix_fwupdate)
+
+    # 16. techpack/audio/dsp/elliptic/* & apr_elliptic.c:
+    #     fix userspace pointer deref under PAN, spinlock kfifo_from_user, FIFO/sysfs overflow,
+    #     OOB memcpy, APR length bounds/NULL checks, and cdev init/wakeup ordering
+    def _elliptic_core(txt: str) -> str:
+        marker = "/* COS17_ELLIPTIC_CORE_FIX */"
+        if marker in txt:
+            return txt
+        pop_old = (
+            "\tif (size > ELLIPTIC_MSG_BUF_SIZE)\n"
+            '\t\tEL_PRINT_E("pop size %zu too large", size);\n\n'
+            "\tfifo_result = kfifo_out(&elliptic_data->fifo_isr,"
+        )
+        pop_new = (
+            f"\tif (size > ELLIPTIC_MSG_BUF_SIZE) {{ {marker}\n"
+            '\t\tEL_PRINT_E("pop size %zu too large", size);\n'
+            "\t\treturn;\n"
+            "\t}\n\n"
+            "\tfifo_result = kfifo_out(&elliptic_data->fifo_isr,"
+        )
+        assert pop_old in txt, "Anchor elliptic_data_isr_fifo_pop not found in elliptic.c"
+        txt = txt.replace(pop_old, pop_new, 1)
+
+        clean_old = (
+            "int elliptic_data_cleanup(struct elliptic_data *elliptic_data)\n"
+            "{\n"
+            "\tspin_unlock(&elliptic_data->fifo_isr_spinlock);\n"
+            "\tkfifo_free(&elliptic_data->fifo_isr);\n"
+            "\treturn 0;\n"
+            "}"
+        )
+        clean_new = (
+            "int elliptic_data_cleanup(struct elliptic_data *elliptic_data)\n"
+            "{\n"
+            "\tkfifo_free(&elliptic_data->fifo_isr);\n"
+            "\treturn 0;\n"
+            "}"
+        )
+        assert clean_old in txt, "Anchor elliptic_data_cleanup not found in elliptic.c"
+        txt = txt.replace(clean_old, clean_new, 1)
+
+        push_old = (
+            "int elliptic_data_push(int deviceid,\n"
+            "\tconst char *buffer,\n"
+            "\tsize_t buffer_size,\n"
+            "\telliptic_data_push_t data_source)\n"
+            "{\n"
+            "\tsize_t available_space;\n"
+            "\tsize_t space_required;\n"
+            "\tsize_t zeros_to_pad;\n"
+            "\tunsigned int copied_from_user;\n"
+            "\tint copy_from_user_result;\n"
+            "\tint err;\n"
+            "\tint i;\n"
+            "\tint i_max;\n\n"
+            "\tunsigned long flags;\n"
+            "\tstruct elliptic_device *device;\n"
+            "\tstruct elliptic_data *elliptic_data;\n"
+            "\tunsigned int fifo_result;\n"
+            "\tstatic uint8_t zero_pad_buffer[ELLIPTIC_MSG_BUF_SIZE];\n\n"
+            "\terr = 0;\n"
+            "\tfifo_result = 0;\n"
+            "\tcopied_from_user = 0;\n"
+            "\tcopy_from_user_result = 0;\n"
+            "\tif (buffer_size > ELLIPTIC_MSG_BUF_SIZE)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tzeros_to_pad = ELLIPTIC_MSG_BUF_SIZE - buffer_size;\n\n"
+            "\ti = 0;\n"
+            "\ti_max = ELLIPTIC_NUM_DEVICES;\n\n"
+            "\tif (deviceid != ELLIPTIC_ALL_DEVICES) {\n"
+            "\t\t/* Copy to specific device */\n"
+            "\t\ti = deviceid;\n"
+            "\t\ti_max = i + 1;\n"
+            "\t}\n\n"
+            "\tfor (; i < i_max; ++i) {\n"
+            "\t\tdevice = &elliptic_devices[i];\n"
+            "\t\telliptic_data = &device->el_data;\n\n"
+            "\t\tif ((!device->opened))\n"
+            "\t\t\tcontinue;\n\n"
+            "\t\tavailable_space = kfifo_avail(&elliptic_data->fifo_isr);\n"
+            "\t\tspace_required = ELLIPTIC_MSG_BUF_SIZE;\n\n"
+            "\t\tspin_lock_irqsave(&elliptic_data->fifo_isr_spinlock, flags);\n\n"
+            "\t\tif (available_space < space_required) {\n\n"
+            "\t\t\t++elliptic_data->isr_fifo_discard;\n"
+            "\t\t\telliptic_data_isr_fifo_pop(elliptic_data,\n"
+            "\t\t\t\tELLIPTIC_MSG_BUF_SIZE);\n"
+            "\t\t}\n\n"
+            "\t\tif (data_source == ELLIPTIC_DATA_PUSH_FROM_KERNEL) {\n"
+            "\t\t\tfifo_result = kfifo_in(&elliptic_data->fifo_isr,\n"
+            "\t\t\t\tbuffer, buffer_size);\n\n"
+            "\t\t\tif (fifo_result == 0) {\n"
+            "\t\t\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t\t\t&elliptic_data->fifo_isr_spinlock,\n"
+            "\t\t\t\t\tflags);\n"
+            "\t\t\t\tcontinue;\n"
+            "\t\t\t}\n"
+            "\t\t} else if (data_source == ELLIPTIC_DATA_PUSH_FROM_USERSPACE) {\n"
+            "\t\t\tcopy_from_user_result = kfifo_from_user(\n"
+            "\t\t\t\t&elliptic_data->fifo_isr, buffer,\n"
+            "\t\t\t\tbuffer_size, &copied_from_user);\n\n"
+            "\t\t\tif (-EFAULT == copy_from_user_result) {\n"
+            "\t\t\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t\t\t&elliptic_data->fifo_isr_spinlock,\n"
+            "\t\t\t\t\tflags);\n"
+            "\t\t\t\tcontinue;\n"
+            "\t\t\t}\n"
+            "\t\t}\n\n\n"
+            "\t\tif (zeros_to_pad > 0) {\n"
+            "\t\t\tfifo_result = kfifo_in(\n"
+            "\t\t\t\t&elliptic_data->fifo_isr, zero_pad_buffer,\n"
+            "\t\t\t\tzeros_to_pad);\n\n"
+            "\t\t\tif (fifo_result == 0) {\n"
+            "\t\t\t\telliptic_data_isr_fifo_pop(elliptic_data,\n"
+            "\t\t\t\t\tbuffer_size);\n\n"
+            "\t\t\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t\t\t&elliptic_data->fifo_isr_spinlock,\n"
+            "\t\t\t\t\tflags);\n\n"
+            "\t\t\t\t++elliptic_data->isr_fifo_discard;\n"
+            "\t\t\t\tcontinue;\n"
+            "\t\t\t}\n"
+            "\t\t}\n\n\n"
+            "\t\t++elliptic_data->isr_write_total;\n"
+            "\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t&elliptic_data->fifo_isr_spinlock, flags);\n"
+            "\t\twake_up_interruptible(&elliptic_data->fifo_isr_not_empty);\n"
+            "\t\t__pm_wakeup_event(wake_source, elliptic_data->wakeup_timeout);\n"
+            "\t}\n\n"
+            "\treturn err;\n"
+            "}"
+        )
+        push_new = (
+            "int elliptic_data_push(int deviceid,\n"
+            "\tconst char *buffer,\n"
+            "\tsize_t buffer_size,\n"
+            "\telliptic_data_push_t data_source)\n"
+            "{\n"
+            "\tsize_t available_space;\n"
+            "\tsize_t space_required;\n"
+            "\tsize_t zeros_to_pad;\n"
+            "\tint err;\n"
+            "\tint i;\n"
+            "\tint i_max;\n\n"
+            "\tunsigned long flags;\n"
+            "\tstruct elliptic_device *device;\n"
+            "\tstruct elliptic_data *elliptic_data;\n"
+            "\tunsigned int fifo_result;\n"
+            "\tu8 *user_kbuf = NULL;\n"
+            "\tconst char *src_buf = buffer;\n"
+            "\tstatic uint8_t zero_pad_buffer[ELLIPTIC_MSG_BUF_SIZE];\n\n"
+            "\terr = 0;\n"
+            "\tfifo_result = 0;\n"
+            "\tif (!elliptic_devices)\n"
+            "\t\treturn -ENODEV;\n"
+            "\tif (buffer_size > ELLIPTIC_MSG_BUF_SIZE)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (!buffer && buffer_size > 0)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tzeros_to_pad = ELLIPTIC_MSG_BUF_SIZE - buffer_size;\n\n"
+            "\ti = 0;\n"
+            "\ti_max = ELLIPTIC_NUM_DEVICES;\n\n"
+            "\tif (deviceid != ELLIPTIC_ALL_DEVICES) {\n"
+            "\t\tif (deviceid < 0 || deviceid >= ELLIPTIC_NUM_DEVICES)\n"
+            "\t\t\treturn -EINVAL;\n"
+            "\t\t/* Copy to specific device */\n"
+            "\t\ti = deviceid;\n"
+            "\t\ti_max = i + 1;\n"
+            "\t}\n\n"
+            "\tif (data_source == ELLIPTIC_DATA_PUSH_FROM_USERSPACE && buffer_size > 0) {\n"
+            "\t\tuser_kbuf = kmalloc(buffer_size, GFP_KERNEL);\n"
+            "\t\tif (!user_kbuf)\n"
+            "\t\t\treturn -ENOMEM;\n"
+            "\t\tif (copy_from_user(user_kbuf,\n"
+            "\t\t\t\t(const void __user *)buffer, buffer_size)) {\n"
+            "\t\t\tkfree(user_kbuf);\n"
+            "\t\t\treturn -EFAULT;\n"
+            "\t\t}\n"
+            "\t\tsrc_buf = (const char *)user_kbuf;\n"
+            "\t}\n\n"
+            "\tfor (; i < i_max; ++i) {\n"
+            "\t\tdevice = &elliptic_devices[i];\n"
+            "\t\telliptic_data = &device->el_data;\n\n"
+            "\t\tif ((!device->opened))\n"
+            "\t\t\tcontinue;\n\n"
+            "\t\tspace_required = ELLIPTIC_MSG_BUF_SIZE;\n"
+            "\t\tspin_lock_irqsave(&elliptic_data->fifo_isr_spinlock, flags);\n"
+            "\t\tavailable_space = kfifo_avail(&elliptic_data->fifo_isr);\n\n"
+            "\t\tif (available_space < space_required) {\n\n"
+            "\t\t\t++elliptic_data->isr_fifo_discard;\n"
+            "\t\t\telliptic_data_isr_fifo_pop(elliptic_data,\n"
+            "\t\t\t\tELLIPTIC_MSG_BUF_SIZE);\n"
+            "\t\t}\n\n"
+            "\t\tif (buffer_size > 0) {\n"
+            "\t\t\tfifo_result = kfifo_in(&elliptic_data->fifo_isr,\n"
+            "\t\t\t\tsrc_buf, buffer_size);\n\n"
+            "\t\t\tif (fifo_result != buffer_size) {\n"
+            "\t\t\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t\t\t&elliptic_data->fifo_isr_spinlock,\n"
+            "\t\t\t\t\tflags);\n"
+            "\t\t\t\tcontinue;\n"
+            "\t\t\t}\n"
+            "\t\t}\n\n"
+            "\t\tif (zeros_to_pad > 0) {\n"
+            "\t\t\tfifo_result = kfifo_in(\n"
+            "\t\t\t\t&elliptic_data->fifo_isr, zero_pad_buffer,\n"
+            "\t\t\t\tzeros_to_pad);\n\n"
+            "\t\t\tif (fifo_result != zeros_to_pad) {\n"
+            "\t\t\t\tif (buffer_size > 0)\n"
+            "\t\t\t\t\telliptic_data_isr_fifo_pop(elliptic_data,\n"
+            "\t\t\t\t\t\tbuffer_size);\n\n"
+            "\t\t\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t\t\t&elliptic_data->fifo_isr_spinlock,\n"
+            "\t\t\t\t\tflags);\n\n"
+            "\t\t\t\t++elliptic_data->isr_fifo_discard;\n"
+            "\t\t\t\tcontinue;\n"
+            "\t\t\t}\n"
+            "\t\t}\n\n"
+            "\t\t++elliptic_data->isr_write_total;\n"
+            "\t\tspin_unlock_irqrestore(\n"
+            "\t\t\t&elliptic_data->fifo_isr_spinlock, flags);\n"
+            "\t\twake_up_interruptible(&elliptic_data->fifo_isr_not_empty);\n"
+            "\t\t__pm_wakeup_event(wake_source, elliptic_data->wakeup_timeout);\n"
+            "\t}\n\n"
+            "\tkfree(user_kbuf);\n"
+            "\treturn err;\n"
+            "}"
+        )
+        assert push_old in txt, "Anchor elliptic_data_push not found in elliptic.c"
+        txt = txt.replace(push_old, push_new, 1)
+
+        rw_old = (
+            "static ssize_t device_read(struct file *fp, char __user *buff,\n"
+            "\tsize_t length, loff_t *ppos)\n"
+            "{\n"
+            "\tssize_t bytes_read = 0;\n"
+            "\tstruct elliptic_device *elliptic_device;\n"
+            "\tstruct elliptic_data *elliptic_data;\n\n"
+            "\telliptic_device = (struct elliptic_device *)fp->private_data;\n"
+            "\telliptic_data = (struct elliptic_data *)&elliptic_device->el_data;\n\n"
+            "\tbytes_read = elliptic_data_pop(elliptic_data, buff, length);\n\n"
+            "\treturn bytes_read;\n"
+            "}\n\n"
+            "/**\n"
+            "*\n"
+            "* @return number of bytes actually written\n"
+            "*/\n"
+            "static ssize_t device_write(struct file *fp, const char *buff,\n"
+            "\tsize_t length, loff_t *ppos)\n"
+            "{\n"
+            "\tssize_t ret_val;\n\n"
+            "\tret_val = 0;\n"
+            "\tif ((buff != NULL) && (length != 0))\n"
+            "\t\tret_val = elliptic_data_io_write(ELLIPTIC_ULTRASOUND_SET_PARAMS,\n"
+            "\t\t\tbuff, length);\n\n"
+            "\treturn ret_val >= 0 ? (ssize_t)length : 0;\n"
+            "}\n\n\n"
+            "static long device_ioctl(struct file *fp, unsigned int number,\n"
+            "\tunsigned long param)\n"
+            "{\n"
+            "\tstruct elliptic_device *device;\n"
+            "\tstruct elliptic_data *elliptic_data;\n"
+            "\tint err;\n"
+            "\tunsigned int mirror_tag, mirror_payload_size;\n"
+            "\tunsigned char *data_ptr;\n\n"
+            "\tdevice = (struct elliptic_device *)(fp->private_data);\n"
+            "\telliptic_data = &device->el_data;\n\n"
+            "\tswitch (number) {\n"
+            "\tcase IOCTL_ELLIPTIC_DATA_IO_CANCEL:\n"
+            '\t\tEL_PRINT_D("IOCTL_ELLIPTIC_CANCEL_READ %ld",\n'
+            "\t\t\tparam);\n"
+            "\t\telliptic_data_cancel(elliptic_data);\n"
+            "\t\tbreak;\n\n"
+            "\tcase IOCTL_ELLIPTIC_DATA_IO_MIRROR:\n"
+            "\t\tdata_ptr = (unsigned char *)param;\n"
+            "\t\tmirror_tag = *(unsigned int *)data_ptr;\n"
+            "\t\tmirror_payload_size = *((unsigned int *)data_ptr + 1);\n\n"
+            "\t\tif ((mirror_tag == MIRROR_TAG) &&\n"
+            "\t\t\t(mirror_payload_size != 0) &&\n"
+            "\t\t\t(mirror_payload_size <=\n"
+            "\t\t\t(ELLIPTIC_SET_PARAMS_SIZE * 4))) {\n\n"
+            "\t\t\terr = elliptic_data_io_write(\n"
+            "\t\t\t\tELLIPTIC_ULTRASOUND_SET_PARAMS,\n"
+            "\t\t\t\t(data_ptr + 8), mirror_payload_size);\n\n"
+            "\t\t\tif (err != 0) {\n"
+            '\t\t\t\tEL_PRINT_E("elliptic_data_io_write failed");\n'
+            "\t\t\t\treturn err;\n"
+            "\t\t\t}\n\n"
+            "\t\t} else {\n"
+            '\t\t\tEL_PRINT_E("TAG or Length is not valid");\n'
+            "\t\t}\n\n"
+            "\t\tbreak;\n\n"
+            "\tdefault:\n"
+            '\t\tEL_PRINT_W("UNKNOWN IOCTL number=%d", number);\n'
+            "\t\tbreak;\n"
+            "\t}\n\n"
+            "\treturn 0;\n"
+            "}"
+        )
+        rw_new = (
+            "static ssize_t device_read(struct file *fp, char __user *buff,\n"
+            "\tsize_t length, loff_t *ppos)\n"
+            "{\n"
+            "\tssize_t bytes_read = 0;\n"
+            "\tstruct elliptic_device *elliptic_device;\n"
+            "\tstruct elliptic_data *elliptic_data;\n\n"
+            "\telliptic_device = (struct elliptic_device *)fp->private_data;\n"
+            "\tif (!elliptic_device)\n"
+            "\t\treturn -ENODEV;\n"
+            "\telliptic_data = (struct elliptic_data *)&elliptic_device->el_data;\n\n"
+            "\tbytes_read = elliptic_data_pop(elliptic_data, buff, length);\n\n"
+            "\treturn bytes_read;\n"
+            "}\n\n"
+            "/**\n"
+            "*\n"
+            "* @return number of bytes actually written\n"
+            "*/\n"
+            "static ssize_t device_write(struct file *fp, const char __user *buff,\n"
+            "\tsize_t length, loff_t *ppos)\n"
+            "{\n"
+            "\tssize_t ret_val = 0;\n"
+            "\tchar *kbuf;\n\n"
+            "\tif (!buff || !length)\n"
+            "\t\treturn 0;\n"
+            "\tif (length > 4096)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tkbuf = memdup_user(buff, length);\n"
+            "\tif (IS_ERR(kbuf))\n"
+            "\t\treturn PTR_ERR(kbuf);\n\n"
+            "\tret_val = elliptic_data_io_write(ELLIPTIC_ULTRASOUND_SET_PARAMS,\n"
+            "\t\tkbuf, length);\n"
+            "\tkfree(kbuf);\n\n"
+            "\treturn ret_val >= 0 ? (ssize_t)length : ret_val;\n"
+            "}\n\n\n"
+            "static long device_ioctl(struct file *fp, unsigned int number,\n"
+            "\tunsigned long param)\n"
+            "{\n"
+            "\tstruct elliptic_device *device;\n"
+            "\tstruct elliptic_data *elliptic_data;\n"
+            "\tint err;\n"
+            "\tunsigned int mirror_tag, mirror_payload_size;\n"
+            "\tu32 mirror_hdr[2];\n"
+            "\tu8 *kbuf;\n\n"
+            "\tdevice = (struct elliptic_device *)(fp->private_data);\n"
+            "\tif (!device)\n"
+            "\t\treturn -ENODEV;\n"
+            "\telliptic_data = &device->el_data;\n\n"
+            "\tswitch (number) {\n"
+            "\tcase IOCTL_ELLIPTIC_DATA_IO_CANCEL:\n"
+            '\t\tEL_PRINT_D("IOCTL_ELLIPTIC_CANCEL_READ %ld",\n'
+            "\t\t\tparam);\n"
+            "\t\telliptic_data_cancel(elliptic_data);\n"
+            "\t\tbreak;\n\n"
+            "\tcase IOCTL_ELLIPTIC_DATA_IO_MIRROR:\n"
+            "\t\tif (!param || copy_from_user(mirror_hdr,\n"
+            "\t\t\t\t(const void __user *)param,\n"
+            "\t\t\t\tsizeof(mirror_hdr)))\n"
+            "\t\t\treturn -EFAULT;\n"
+            "\t\tmirror_tag = mirror_hdr[0];\n"
+            "\t\tmirror_payload_size = mirror_hdr[1];\n\n"
+            "\t\tif ((mirror_tag == MIRROR_TAG) &&\n"
+            "\t\t\t(mirror_payload_size != 0) &&\n"
+            "\t\t\t(mirror_payload_size <=\n"
+            "\t\t\t(ELLIPTIC_SET_PARAMS_SIZE * 4))) {\n"
+            "\t\t\tkbuf = memdup_user(\n"
+            "\t\t\t\t(const u8 __user *)param + sizeof(mirror_hdr),\n"
+            "\t\t\t\tmirror_payload_size);\n"
+            "\t\t\tif (IS_ERR(kbuf))\n"
+            "\t\t\t\treturn PTR_ERR(kbuf);\n\n"
+            "\t\t\terr = elliptic_data_io_write(\n"
+            "\t\t\t\tELLIPTIC_ULTRASOUND_SET_PARAMS,\n"
+            "\t\t\t\tkbuf, mirror_payload_size);\n"
+            "\t\t\tkfree(kbuf);\n\n"
+            "\t\t\tif (err != 0) {\n"
+            '\t\t\t\tEL_PRINT_E("elliptic_data_io_write failed");\n'
+            "\t\t\t\treturn err;\n"
+            "\t\t\t}\n\n"
+            "\t\t} else {\n"
+            '\t\t\tEL_PRINT_E("TAG or Length is not valid");\n'
+            "\t\t\treturn -EINVAL;\n"
+            "\t\t}\n\n"
+            "\t\tbreak;\n\n"
+            "\tdefault:\n"
+            '\t\tEL_PRINT_W("UNKNOWN IOCTL number=%d", number);\n'
+            "\t\tbreak;\n"
+            "\t}\n\n"
+            "\treturn 0;\n"
+            "}"
+        )
+        assert rw_old in txt, "Anchor device_read/write/ioctl not found in elliptic.c"
+        txt = txt.replace(rw_old, rw_new, 1)
+
+        close_old = (
+            "\tdevice = filp->private_data;\n"
+            "\telliptic_data = &device->el_data;\n"
+            "\tminor = iminor(inode);\n"
+            "\tif (device == NULL) {\n"
+            '\t\tEL_PRINT_E("device not found");\n'
+            "\t\treturn -ENODEV;\n"
+            "\t}"
+        )
+        close_new = (
+            "\tdevice = filp->private_data;\n"
+            "\tif (device == NULL) {\n"
+            '\t\tEL_PRINT_E("device not found");\n'
+            "\t\treturn -ENODEV;\n"
+            "\t}\n"
+            "\telliptic_data = &device->el_data;\n"
+            "\tminor = iminor(inode);"
+        )
+        assert close_old in txt, "Anchor device_close not found in elliptic.c"
+        return txt.replace(close_old, close_new, 1)
+
+    el_core_path = os.path.join(kroot, "techpack/audio/dsp/elliptic/elliptic.c")
+    if os.path.exists(el_core_path):
+        patch_file(el_core_path, "elliptic.c PAN/copy_from_user, spinlock & FIFO fixes", _elliptic_core)
+
+    def _elliptic_sysfs(txt: str) -> str:
+        marker = "/* COS17_ELLIPTIC_SYSFS_FIX */"
+        if marker in txt:
+            return txt
+        old = txt[txt.index("static ssize_t calibration_show_core(") : txt.index("\n\nelliptic_attr(calibration);")]
+        new = (
+            f"static ssize_t calibration_show_core(struct kobject *dev, {marker}\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tssize_t result;\n"
+            "\tsize_t length = 0;\n"
+            "\tint i;\n"
+            "\tuint8_t *caldata;\n\n"
+            "\tstruct elliptic_shared_data_block *calibration_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_CALIBRATION_DATA);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (kobject_create_and_add_failed)\n"
+            '\t\tEL_PRINT_E("kobject_create_and_add_failed");\n\n'
+            "\tif (sysfs_create_group_failed)\n"
+            '\t\tEL_PRINT_E("sysfs_create_group_failed");\n\n'
+            "\tif (calibration_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("calibration_obj is NULL");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (calibration_obj->size > PAGE_SIZE) {\n"
+            '\t\tEL_PRINT_E("calibration_obj->size > PAGE_SIZE");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tcaldata = (uint8_t *)calibration_obj->buffer;\n"
+            "\tlength = 0;\n"
+            "\tif (pretty) {\n"
+            "\t\tif (calibration_obj->size >= 2 &&\n"
+            "\t\t\tcaldata[0] == 0xDE && caldata[1] == 0xAD) {\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"Calibration Data: not loaded");\n'
+            "\t\t} else {\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"Calibration Data: ");\n'
+            "\t\t\tfor (i = 0; i < (int)calibration_obj->size; ++i)\n"
+            "\t\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"0x%02x ", caldata[i]);\n'
+            "\t\t}\n"
+            "\t} else {\n"
+            "\t\tfor (i = 0; i < (int)calibration_obj->size; ++i)\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t"0x%02x ", caldata[i]);\n'
+            "\t}\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "\\n\\n");\n'
+            "\tresult = (ssize_t)length;\n"
+            "\treturn result;\n"
+            "}\n\n"
+            "static ssize_t calibration_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn calibration_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n"
+            "static ssize_t calibration_v2_show_core(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tssize_t result;\n"
+            "\tsize_t length = 0;\n"
+            "\tsize_t max_disp;\n"
+            "\tint i;\n"
+            "\tuint8_t *caldata;\n\n"
+            "\tstruct elliptic_shared_data_block *calibration_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_CALIBRATION_V2_DATA);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (kobject_create_and_add_failed)\n"
+            '\t\tEL_PRINT_E("kobject_create_and_add_failed");\n\n'
+            "\tif (sysfs_create_group_failed)\n"
+            '\t\tEL_PRINT_E("sysfs_create_group_failed");\n\n'
+            "\tif (calibration_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("calibration_obj is NULL");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (calibration_obj->size > PAGE_SIZE) {\n"
+            '\t\tEL_PRINT_E("calibration_obj->size > PAGE_SIZE");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tcaldata = (uint8_t *)calibration_obj->buffer;\n"
+            "\tlength = 0;\n"
+            "\tif (pretty) {\n"
+            "\t\tif (calibration_obj->size >= 2 &&\n"
+            "\t\t\tcaldata[0] == 0xDE && caldata[1] == 0xAD) {\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"Calibration Ext Data: not loaded");\n'
+            "\t\t} else {\n"
+            "\t\t\tint j = (ELLIPTIC_CALIBRATION_V2_DATA_SIZE>>2) - 1;\n\n"
+            "\t\t\tmax_disp = min_t(size_t, calibration_obj->size,\n"
+            "\t\t\t\t\tELLIPTIC_CALIBRATION_MAX_DISPLAY_COUNT);\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"Calibration Ext Data: ");\n'
+            "\t\t\tfor (i = 0; i < (int)max_disp; ++i)\n"
+            "\t\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"0x%02x ", caldata[i]);\n'
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"\\nTruncated at %d",\n'
+            "\t\t\t\t\t\t\t\t(int)max_disp);\n"
+            "\t\t\tif (j >= 7 && (size_t)j < calibration_obj->size)\n"
+            "\t\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t"\\nmisc: %u %u %u %u %u %u %u %u\\n",\n'
+            "\t\t\t\t\t\tcaldata[j-7], caldata[j-6], caldata[j-5],\n"
+            "\t\t\t\t\t\tcaldata[j-4], caldata[j-3], caldata[j-2],\n"
+            "\t\t\t\t\t\tcaldata[j-1], caldata[j]);\n"
+            "\t\t}\n"
+            "\t} else {\n"
+            "\t\tfor (i = 0; i < (int)calibration_obj->size; ++i)\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t"0x%02x ", caldata[i]);\n'
+            "\t}\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "\\n\\n");\n'
+            "\tresult = (ssize_t)length;\n"
+            "\treturn result;\n"
+            "}\n\n"
+            "static ssize_t calibration_v2_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn calibration_v2_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n"
+            "static ssize_t diagnostics_show_core(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tssize_t result;\n"
+            "\tsize_t length = 0;\n"
+            "\tsize_t max_sec;\n"
+            "\tuint32_t *data32;\n"
+            "\tint i;\n\n"
+            "\tstruct elliptic_shared_data_block *diagnostics_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_DIAGNOSTICS_DATA);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (kobject_create_and_add_failed)\n"
+            '\t\tEL_PRINT_E("kobject_create_and_add_failed");\n\n'
+            "\tif (sysfs_create_group_failed)\n"
+            '\t\tEL_PRINT_E("sysfs_create_group_failed");\n\n'
+            "\tif (diagnostics_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("diagnostics_obj is NULL");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (diagnostics_obj->size > PAGE_SIZE) {\n"
+            '\t\tEL_PRINT_E("diagnostics_obj->size > PAGE_SIZE");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tlength = 0;\n"
+            "\tdata32 = (uint32_t *)diagnostics_obj->buffer;\n\n"
+            "\tif (pretty) {\n"
+            "\t\tmax_sec = min_t(size_t, diagnostics_obj->size >> 4,\n"
+            "\t\t\t\tELLIPTIC_DIAGNOSTICS_DATA_SECTION_COUNT);\n"
+            "\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t"Diagnostics:\\n  counters:\\n");\n'
+            "\t\tfor (i = 0; i < (int)max_sec; i++)\n"
+            '\t\t\tlength += scnprintf(buf + length, buf_size - length, "   %u %u %u %u\\n",\n'
+            "\t\t\t\tdata32[4*i], data32[4*i+1], data32[4*i+2], data32[4*i+3]);\n"
+            "\t} else {\n"
+            "\t\tfor (i = 0; i < (int)(diagnostics_obj->size >> 4); ++i)\n"
+            '\t\t\tlength += scnprintf(buf + length, buf_size - length, "   %u %u %u %u\\n",\n'
+            "\t\t\t\tdata32[4*i], data32[4*i+1], data32[4*i+2], data32[4*i+3]);\n"
+            "\t}\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "\\n\\n");\n'
+            "\tresult = (ssize_t)length;\n"
+            "\treturn result;\n"
+            "}\n\n"
+            "static ssize_t diagnostics_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn diagnostics_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n"
+            "static ssize_t ml_show_core(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tssize_t result;\n"
+            "\tsize_t length = 0;\n"
+            "\tsize_t max_ml;\n"
+            "\tint i;\n"
+            "\tuint32_t *mldata;\n\n"
+            "\tstruct elliptic_shared_data_block *ml_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_ML_DATA);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (kobject_create_and_add_failed)\n"
+            '\t\tEL_PRINT_E("kobject_create_and_add_failed");\n\n'
+            "\tif (sysfs_create_group_failed)\n"
+            '\t\tEL_PRINT_E("sysfs_create_group_failed");\n\n'
+            "\tif (ml_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("ml_obj is NULL");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (ml_obj->size > PAGE_SIZE) {\n"
+            '\t\tEL_PRINT_E("ml_obj->size > PAGE_SIZE");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tmldata = (uint32_t *)ml_obj->buffer;\n"
+            "\tlength = 0;\n"
+            "\tif (pretty) {\n"
+            "\t\tif (ml_obj->size >= 8 &&\n"
+            "\t\t\tmldata[0] == 0x0 && mldata[1] == 0x0) {\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"ML Data: not loaded");\n'
+            "\t\t} else {\n"
+            "\t\t\tmax_ml = min_t(size_t, ml_obj->size >> 2,\n"
+            "\t\t\t\t\tELLIPTIC_ML_DISPLAY_COUNT);\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"ML Data: ");\n'
+            "\t\t\tfor (i = 0; i < (int)max_ml; ++i)\n"
+            "\t\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"0x%08x ", mldata[i]);\n'
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"\\nTruncated at %d",\n'
+            "\t\t\t\t\t\t\t\t(int)max_ml);\n"
+            "\t\t}\n"
+            "\t} else {\n"
+            "\t\tint values = ml_obj->size >> 2;\n\n"
+            "\t\tfor (i = 0; i < values; ++i)\n"
+            "\t\t\tlength += scnprintf(buf + length, buf_size - length,\n"
+            '\t\t\t\t\t\t\t\t"0x%08x ", mldata[i]);\n'
+            "\t}\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "\\n\\n");\n'
+            "\tresult = (ssize_t)length;\n"
+            "\treturn result;\n"
+            "}\n\n"
+            "static ssize_t ml_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn ml_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n\n"
+            "static ssize_t version_show_core(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tssize_t result;\n"
+            "\tstruct elliptic_engine_version_info *version_info;\n"
+            "\tint length;\n\n"
+            "\tstruct elliptic_shared_data_block *version_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_VERSION_INFO);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (kobject_create_and_add_failed)\n"
+            '\t\tEL_PRINT_E("kobject_create_and_add_failed");\n\n'
+            "\tif (sysfs_create_group_failed)\n"
+            '\t\tEL_PRINT_E("sysfs_create_group_failed");\n\n'
+            "\tif (version_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("version_obj is NULL");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tif (version_obj->size > PAGE_SIZE ||\n"
+            "\t    version_obj->size < sizeof(*version_info)) {\n"
+            '\t\tEL_PRINT_E("version_obj->size invalid");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tversion_info = (struct elliptic_engine_version_info *)\n"
+            "\t\tversion_obj->buffer;\n\n"
+            "\tif (pretty) {\n"
+            "\t\tif (version_info->major == 0xDE &&\n"
+            "\t\t\tversion_info->minor == 0xAD) {\n"
+            '\t\t\tlength = scnprintf(buf, buf_size, "Version: unknown\\n");\n'
+            "\t\t} else {\n"
+            '\t\t\tlength = scnprintf(buf, buf_size, "Version: %d.%d.%d.%d\\n",\n'
+            "\t\t\t\tversion_info->major, version_info->minor,\n"
+            "\t\t\t\tversion_info->build, version_info->revision);\n"
+            "\t\t}\n"
+            "\t} else {\n"
+            '\t\tlength = scnprintf(buf, buf_size, "%d.%d.%d.%d\\n",\n'
+            "\t\t\tversion_info->major, version_info->minor,\n"
+            "\t\t\tversion_info->build, version_info->revision);\n"
+            "\t}\n"
+            "\tresult = (ssize_t)length;\n"
+            "\treturn result;\n"
+            "}\n\n"
+            "static ssize_t version_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn version_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n\n"
+            "static ssize_t branch_show_core(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tint length = 0;\n"
+            "\tint slen;\n\n"
+            "\tstruct elliptic_shared_data_block *branch_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_BRANCH_INFO);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (branch_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("branch_obj not found");\n'
+            "\t\treturn 0;\n"
+            "\t}\n\n"
+            "\tif (branch_obj->size > PAGE_SIZE) {\n"
+            '\t\tEL_PRINT_E("branch_obj->size > PAGE_SIZE");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n"
+            "\tslen = (int)strnlen((const char *)(branch_obj->buffer),\n"
+            "\t\t\t    branch_obj->size);\n"
+            "\tif (pretty) {\n"
+            '\t\tlength = scnprintf(buf, buf_size, "Branch: %.*s\\n",\n'
+            "\t\t\tslen, (const char *)(branch_obj->buffer));\n"
+            "\t} else {\n"
+            '\t\tlength = scnprintf(buf, buf_size, "%.*s\\n",\n'
+            "\t\t\tslen, (const char *)(branch_obj->buffer));\n"
+            "\t}\n\n"
+            "\treturn (ssize_t)length;\n"
+            "}\n\n"
+            "static ssize_t branch_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn branch_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n"
+            "static ssize_t tag_show_core(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tint length = 0;\n"
+            "\tint slen;\n\n"
+            "\tstruct elliptic_shared_data_block *tag_obj =\n"
+            "\t\telliptic_get_shared_obj(ELLIPTIC_OBJ_ID_TAG_INFO);\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            "\tif (tag_obj == NULL) {\n"
+            '\t\tEL_PRINT_E("tag_obj not found");\n'
+            "\t\treturn 0;\n"
+            "\t}\n\n"
+            "\tif (tag_obj->size > PAGE_SIZE) {\n"
+            '\t\tEL_PRINT_E("tag_obj->size > PAGE_SIZE");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n"
+            "\tslen = (int)strnlen((const char *)(tag_obj->buffer),\n"
+            "\t\t\t    tag_obj->size);\n"
+            "\tif (pretty) {\n"
+            '\t\tlength = scnprintf(buf, buf_size, "Tag: %.*s\\n",\n'
+            "\t\t\tslen, (const char *)(tag_obj->buffer));\n"
+            "\t} else {\n"
+            '\t\tlength = scnprintf(buf, buf_size, "%.*s\\n",\n'
+            "\t\t\tslen, (const char *)(tag_obj->buffer));\n"
+            "\t}\n\n"
+            "\treturn (ssize_t)length;\n"
+            "}\n\n"
+            "static ssize_t tag_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\treturn tag_show_core(dev, attr, buf, PAGE_SIZE, 0);\n"
+            "}\n\n"
+            "static ssize_t cache_show(char *buf, size_t buf_size, int pretty)\n"
+            "{\n"
+            "\tstruct elliptic_system_configuration_parameters_cache *cache =\n"
+            "\t\t\t\t&elliptic_system_configuration_cache;\n\n"
+            "\tsize_t length = 0;\n\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            '\tlength = scnprintf(buf, buf_size, "Cache:\\n");\n'
+            '\tlength += scnprintf(buf + length, buf_size - length, "    mi:%d\\n",\n'
+            "\t\t\t\t\t\tcache->microphone_index);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "    om:%d\\n",\n'
+            "\t\t\t\t\t\tcache->operation_mode);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "   omf:%d\\n",\n'
+            "\t\t\t\t\t\tcache->operation_mode_flags);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "    cs:%d\\n",\n'
+            "\t\t\t\t\t\tcache->calibration_state);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "    cp:%d\\n",\n'
+            "\t\t\t\t\t\tcache->calibration_profile);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "    ug:%d\\n",\n'
+            "\t\t\t\t\t\tcache->ultrasound_gain);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "    ll:%d\\n",\n'
+            "\t\t\t\t\t\tcache->log_level);\n"
+            '\tlength += scnprintf(buf + length, buf_size - length, "    es:%d\\n",\n'
+            "\t\t\t\t\t\tcache->engine_suspend);\n\n"
+            "\treturn (ssize_t)length;\n"
+            "}\n\n"
+            "static ssize_t opmode_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\tstruct elliptic_system_configuration_parameters_cache *cache =\n"
+            "\t\t\t\t&elliptic_system_configuration_cache;\n\n"
+            '\treturn scnprintf(buf, PAGE_SIZE, "%d\\n", cache->operation_mode);\n'
+            "}\n\n"
+            "static ssize_t opmode_flags_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\tstruct elliptic_system_configuration_parameters_cache *cache =\n"
+            "\t\t\t\t&elliptic_system_configuration_cache;\n\n"
+            '\treturn scnprintf(buf, PAGE_SIZE, "%d\\n",\n'
+            "\t\t\t\t\tcache->operation_mode_flags);\n"
+            "}\n\n"
+            "static ssize_t driver_version_show(char *buf, size_t buf_size)\n"
+            "{\n"
+            "\tif (!buf_size)\n"
+            "\t\treturn 0;\n\n"
+            '\treturn (ssize_t)scnprintf(buf, buf_size, "Driver version: %s-%s (%s)\\n",\n'
+            "\t\t\t\tbuild_name, build_number, build_source_version);\n"
+            "}\n\n"
+            "static ssize_t state_show(struct kobject *dev,\n"
+            "\tstruct kobj_attribute *attr, char *buf)\n"
+            "{\n"
+            "\tsize_t length = 0;\n"
+            "\tssize_t ret;\n\n"
+            "\tret = driver_version_show(buf + length, PAGE_SIZE - length);\n"
+            "\tif (ret > 0)\n"
+            "\t\tlength += (size_t)ret;\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = version_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = branch_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = tag_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = calibration_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = calibration_v2_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = diagnostics_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = ml_show_core(dev, attr, buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\tif (length < PAGE_SIZE) {\n"
+            "\t\tret = cache_show(buf + length, PAGE_SIZE - length, 1);\n"
+            "\t\tif (ret > 0)\n"
+            "\t\t\tlength += (size_t)ret;\n"
+            "\t}\n"
+            "\treturn (ssize_t)length;\n"
+            "}"
+        )
+        assert old in txt, "Anchor calibration_show_core..state_show not found in elliptic_sysfs.c"
+        return txt.replace(old, new, 1)
+
+    el_sysfs_path = os.path.join(kroot, "techpack/audio/dsp/elliptic/elliptic_sysfs.c")
+    if os.path.exists(el_sysfs_path):
+        patch_file(el_sysfs_path, "elliptic_sysfs.c scnprintf/size/bounds fixes", _elliptic_sysfs)
+
+    def _elliptic_mixer(txt: str) -> str:
+        marker = "/* COS17_ELLIPTIC_MIXER_FIX */"
+        if marker in txt:
+            return txt
+        get_old = (
+            "\tmemcpy(caldata, (uint8_t *)&elliptic_engine_calibration_data_cache,\n"
+            "\t\tmax_size);\n"
+            "\treturn copied;\n"
+            "}\n\n"
+            "int get_elliptic_calibration_v2_data(uint8_t *caldata, uint32_t max_size)\n"
+            "{\n"
+            "\tuint32_t copied;\n\n"
+            "\tcopied = ELLIPTIC_CALIBRATION_V2_DATA_SIZE;\n"
+            "\tif (max_size < ELLIPTIC_CALIBRATION_V2_DATA_SIZE) {\n"
+            "\t\tcopied = max_size;\n"
+            '\t\tEL_PRINT_D("size mismatch : %u vs %u",\n'
+            "\t\t\t(uint32_t)ELLIPTIC_CALIBRATION_V2_DATA_SIZE, max_size);\n"
+            "\t}\n\n"
+            "\tmemcpy(caldata, (uint8_t *)&elliptic_engine_calibration_v2_data_cache,\n"
+            "\t\tmax_size);\n"
+            "\treturn copied;\n"
+            "}\n\n"
+            "int get_elliptic_diagnostics_data(uint8_t *diagdata, uint32_t max_size)\n"
+            "{\n"
+            "\tuint32_t copied;\n\n"
+            "\tcopied = ELLIPTIC_DIAGNOSTICS_DATA_SIZE;\n"
+            "\tif (max_size < ELLIPTIC_DIAGNOSTICS_DATA_SIZE) {\n"
+            "\t\tcopied = max_size;\n"
+            '\t\tEL_PRINT_D("size mismatch : %u vs %u",\n'
+            "\t\t\t(uint32_t)ELLIPTIC_DIAGNOSTICS_DATA_SIZE, max_size);\n"
+            "\t}\n\n"
+            "\tmemcpy(diagdata, (uint8_t *)&elliptic_engine_diagnostics_data_cache,\n"
+            "\t\tmax_size);"
+        )
+        get_new = (
+            f"\tmemcpy(caldata, (uint8_t *)&elliptic_engine_calibration_data_cache, {marker}\n"
+            "\t\tcopied);\n"
+            "\treturn copied;\n"
+            "}\n\n"
+            "int get_elliptic_calibration_v2_data(uint8_t *caldata, uint32_t max_size)\n"
+            "{\n"
+            "\tuint32_t copied;\n\n"
+            "\tcopied = ELLIPTIC_CALIBRATION_V2_DATA_SIZE;\n"
+            "\tif (max_size < ELLIPTIC_CALIBRATION_V2_DATA_SIZE) {\n"
+            "\t\tcopied = max_size;\n"
+            '\t\tEL_PRINT_D("size mismatch : %u vs %u",\n'
+            "\t\t\t(uint32_t)ELLIPTIC_CALIBRATION_V2_DATA_SIZE, max_size);\n"
+            "\t}\n\n"
+            "\tmemcpy(caldata, (uint8_t *)&elliptic_engine_calibration_v2_data_cache,\n"
+            "\t\tcopied);\n"
+            "\treturn copied;\n"
+            "}\n\n"
+            "int get_elliptic_diagnostics_data(uint8_t *diagdata, uint32_t max_size)\n"
+            "{\n"
+            "\tuint32_t copied;\n\n"
+            "\tcopied = ELLIPTIC_DIAGNOSTICS_DATA_SIZE;\n"
+            "\tif (max_size < ELLIPTIC_DIAGNOSTICS_DATA_SIZE) {\n"
+            "\t\tcopied = max_size;\n"
+            '\t\tEL_PRINT_D("size mismatch : %u vs %u",\n'
+            "\t\t\t(uint32_t)ELLIPTIC_DIAGNOSTICS_DATA_SIZE, max_size);\n"
+            "\t}\n\n"
+            "\tmemcpy(diagdata, (uint8_t *)&elliptic_engine_diagnostics_data_cache,\n"
+            "\t\tcopied);"
+        )
+        assert get_old in txt, "Anchor get_elliptic_*_data not found in elliptic_mixer_controls.c"
+        txt = txt.replace(get_old, get_new, 1)
+
+        rx_old = (
+            '\tEL_PRINT_E("ultrasound_rx_port: enable=%d ret=%d",\n'
+            "\t\tultrasound_tx_port_cache, ret);\n\n"
+            "\treturn 0;\n"
+            "}"
+        )
+        rx_new = (
+            '\tEL_PRINT_E("ultrasound_rx_port: enable=%d ret=%d",\n'
+            "\t\tultrasound_rx_port_cache, ret);\n\n"
+            "\treturn ret;\n"
+            "}"
+        )
+        assert rx_old in txt, "Anchor elliptic_ultrasound_rx_port_set not found in elliptic_mixer_controls.c"
+        return txt.replace(rx_old, rx_new, 1)
+
+    el_mix_path = os.path.join(kroot, "techpack/audio/dsp/elliptic/elliptic_mixer_controls.c")
+    if os.path.exists(el_mix_path):
+        patch_file(el_mix_path, "elliptic_mixer_controls.c OOB memcpy & rx_port ret fix", _elliptic_mixer)
+
+    def _apr_elliptic(txt: str) -> str:
+        marker = "/* COS17_APR_ELLIPTIC_FIX */"
+        if marker in txt:
+            return txt
+        afe_old = (
+            "\tu8 *packed_param_data = NULL;\n"
+            "\tint packed_data_size = sizeof(union param_hdrs) + length;\n"
+            "\tint ret = 0;\n\n"
+            '\tpr_debug("[ELUS]: inside %s\\n", __func__);'
+        )
+        afe_new = (
+            "\tu8 *packed_param_data = NULL;\n"
+            "\tint packed_data_size = 0;\n"
+            "\tint ret = 0;\n\n"
+            '\tpr_debug("[ELUS]: inside %s\\n", __func__);\n\n'
+            f"\tif (!prot_config || !length || length > (64 * 1024)) {{ {marker}\n"
+            "\t\treturn -EINVAL;\n"
+            "\t}\n"
+            "\tpacked_data_size = sizeof(union param_hdrs) + length;"
+        )
+        assert afe_old in txt, "Anchor afe_set_parameter not found in apr_elliptic.c"
+        txt = txt.replace(afe_old, afe_new, 1)
+
+        msg_old = (
+            "\t\tdata_block =\n"
+            "\t\telliptic_get_shared_obj(\n"
+            "\t\t\tELLIPTIC_OBJ_ID_VERSION_INFO);\n"
+            "\t\tcopy_size = min_t(size_t, data_block->size,"
+        )
+        msg_new = (
+            "\t\tdata_block =\n"
+            "\t\telliptic_get_shared_obj(\n"
+            "\t\t\tELLIPTIC_OBJ_ID_VERSION_INFO);\n"
+            "\t\tif (!data_block || !data_block->buffer)\n"
+            "\t\t\treturn -EINVAL;\n"
+            "\t\tcopy_size = min_t(size_t, data_block->size,"
+        )
+        assert msg_old in txt, "Anchor process_version_msg not found in apr_elliptic.c"
+        txt = txt.replace(msg_old, msg_new, 1)
+
+        br_old = (
+            "\t\tdata_block =\n"
+            "\t\telliptic_get_shared_obj(\n"
+            "\t\t\tELLIPTIC_OBJ_ID_BRANCH_INFO);\n"
+            "\t\tcopy_size = min_t(size_t, data_block->size,\n"
+            "\t\t\t(size_t)ELLIPTIC_BRANCH_INFO_MAX_SIZE);"
+        )
+        br_new = (
+            "\t\tdata_block =\n"
+            "\t\telliptic_get_shared_obj(\n"
+            "\t\t\tELLIPTIC_OBJ_ID_BRANCH_INFO);\n"
+            "\t\tif (!data_block || !data_block->buffer)\n"
+            "\t\t\treturn -EINVAL;\n"
+            "\t\tcopy_size = min_t(size_t, data_block->size,\n"
+            "\t\t\tmin_t(size_t, payload_size,\n"
+            "\t\t\t      (size_t)ELLIPTIC_BRANCH_INFO_MAX_SIZE));"
+        )
+        assert br_old in txt, "Anchor process_branch_msg not found in apr_elliptic.c"
+        txt = txt.replace(br_old, br_new, 1)
+
+        tag_old = (
+            "\t\tdata_block =\n"
+            "\t\telliptic_get_shared_obj(\n"
+            "\t\t\tELLIPTIC_OBJ_ID_TAG_INFO);\n"
+            "\t\tcopy_size = min_t(size_t, data_block->size,"
+        )
+        tag_new = (
+            "\t\tdata_block =\n"
+            "\t\telliptic_get_shared_obj(\n"
+            "\t\t\tELLIPTIC_OBJ_ID_TAG_INFO);\n"
+            "\t\tif (!data_block || !data_block->buffer)\n"
+            "\t\t\treturn -EINVAL;\n"
+            "\t\tcopy_size = min_t(size_t, data_block->size,"
+        )
+        assert tag_old in txt, "Anchor process_tag_msg not found in apr_elliptic.c"
+        txt = txt.replace(tag_old, tag_new, 1)
+
+        for obj_id in (
+            "ELLIPTIC_OBJ_ID_CALIBRATION_DATA",
+            "ELLIPTIC_OBJ_ID_CALIBRATION_V2_DATA",
+            "ELLIPTIC_OBJ_ID_ML_DATA",
+            "ELLIPTIC_OBJ_ID_DIAGNOSTICS_DATA",
+        ):
+            o_old = (
+                "\t\tdata_block = elliptic_get_shared_obj(\n"
+                f"\t\t\t{obj_id});\n"
+                "\t\tcopy_size = min_t(size_t, data_block->size,"
+            )
+            o_new = (
+                "\t\tdata_block = elliptic_get_shared_obj(\n"
+                f"\t\t\t{obj_id});\n"
+                "\t\tif (!data_block || !data_block->buffer)\n"
+                "\t\t\treturn -EINVAL;\n"
+                "\t\tcopy_size = min_t(size_t, data_block->size,"
+            )
+            assert o_old in txt, f"Anchor {obj_id} not found in apr_elliptic.c"
+            txt = txt.replace(o_old, o_new, 1)
+        return txt
+
+    el_apr_path = os.path.join(kroot, "techpack/audio/dsp/apr_elliptic.c")
+    if os.path.exists(el_apr_path):
+        patch_file(el_apr_path, "apr_elliptic.c bounds & NULL data_block fixes", _apr_elliptic)
+
+    def _elliptic_us_io(txt: str) -> str:
+        marker = "/* COS17_ELLIPTIC_US_IO_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\telliptic_userspace_major = MAJOR(device_number);\n\n"
+            "\tdevice_number = MKDEV(elliptic_userspace_major, 0);\n"
+            "\tdevice = device_create(\n"
+            "\t\telliptic_class, NULL, device_number,\n"
+            "\t\tNULL, USERSPACE_IO_DEVICE_NAME);\n\n"
+            "\tif (IS_ERR(device)) {\n"
+            "\t\tunregister_chrdev(\n"
+            "\t\t\telliptic_userspace_major, USERSPACE_IO_DEVICE_NAME);\n"
+            '\t\tpr_err("Failed to create the device\\n");\n'
+            "\t\treturn PTR_ERR(device);\n"
+            "\t}\n\n"
+            "\tcdev_init(&io_device.cdev, &elliptic_userspace_fops);\n"
+            "\tio_device.cdev.owner = THIS_MODULE;\n"
+            "\terr = cdev_add(&io_device.cdev, device_number, 1);\n"
+            "\tif (err) {\n"
+            '\t\tEL_PRINT_W("error %d while trying to add %s%d",\n'
+            "\t\t\terr, ELLIPTIC_DEVICENAME, 0);\n"
+            "\t\treturn err;\n"
+            "\t}\n\n"
+            "\tsema_init(&io_device.sem, 1);\n"
+            "\treturn 0;"
+        )
+        new = (
+            f"\tsema_init(&io_device.sem, 1); {marker}\n"
+            "\telliptic_userspace_major = MAJOR(device_number);\n\n"
+            "\tdevice_number = MKDEV(elliptic_userspace_major, 0);\n"
+            "\tcdev_init(&io_device.cdev, &elliptic_userspace_fops);\n"
+            "\tio_device.cdev.owner = THIS_MODULE;\n"
+            "\terr = cdev_add(&io_device.cdev, device_number, 1);\n"
+            "\tif (err) {\n"
+            "\t\tunregister_chrdev_region(device_number, 1);\n"
+            '\t\tEL_PRINT_W("error %d while trying to add %s%d",\n'
+            "\t\t\terr, ELLIPTIC_DEVICENAME, 0);\n"
+            "\t\treturn err;\n"
+            "\t}\n\n"
+            "\tdevice = device_create(\n"
+            "\t\telliptic_class, NULL, device_number,\n"
+            "\t\tNULL, USERSPACE_IO_DEVICE_NAME);\n\n"
+            "\tif (IS_ERR(device)) {\n"
+            "\t\tcdev_del(&io_device.cdev);\n"
+            "\t\tunregister_chrdev_region(device_number, 1);\n"
+            '\t\tpr_err("Failed to create the device\\n");\n'
+            "\t\treturn PTR_ERR(device);\n"
+            "\t}\n\n"
+            "\treturn 0;"
+        )
+        assert old in txt, "Anchor elliptic_userspace_io_driver_init not found"
+        return txt.replace(old, new, 1)
+
+    el_usio_path = os.path.join(kroot, "techpack/audio/dsp/elliptic/io_modules/userspace/elliptic_data_userspace_io.c")
+    if os.path.exists(el_usio_path):
+        patch_file(el_usio_path, "elliptic_data_userspace_io.c init order fix", _elliptic_us_io)
+
+    def _elliptic_us_ctrl(txt: str) -> str:
+        marker = "/* COS17_ELLIPTIC_US_CTRL_FIX */"
+        if marker in txt:
+            return txt
+        init_old = (
+            "\telliptic_userspace_ctrl_major = MAJOR(device_number);\n\n"
+            "\tdevice_number = MKDEV(elliptic_userspace_ctrl_major, 0);\n"
+            "\tdevice = device_create(\n"
+            "\t\telliptic_class, NULL, device_number,\n"
+            "\t\tNULL, USERSPACE_CTRL_IO_DEVICE_NAME);\n\n"
+            "\tif (IS_ERR(device)) {\n"
+            "\t\tunregister_chrdev(\n"
+            "\t\t\telliptic_userspace_ctrl_major,\n"
+            "\t\t\tUSERSPACE_CTRL_IO_DEVICE_NAME);\n"
+            '\t\tEL_PRINT_E("Failed to create the device\\n");\n'
+            "\t\treturn PTR_ERR(device);\n"
+            "\t}\n\n"
+            "\tcdev_init(&ctrl_device.cdev, &elliptic_userspace_ctrl_fops);\n"
+            "\tctrl_device.cdev.owner = THIS_MODULE;\n"
+            "\terr = cdev_add(&ctrl_device.cdev, device_number, 1);\n"
+            "\tif (err) {\n"
+            '\t\tEL_PRINT_W("error %d while trying to add %s%d",\n'
+            "\t\t\terr, ELLIPTIC_DEVICENAME, 0);\n"
+            "\t\treturn err;\n"
+            "\t}\n\n"
+            "\tsema_init(&ctrl_device.sem, 1);\n"
+            "\tmutex_init(&ctrl_device.data_lock);\n"
+            "\tinit_waitqueue_head(&ctrl_device.data_available);\n"
+            "\treturn 0;"
+        )
+        init_new = (
+            f"\tsema_init(&ctrl_device.sem, 1); {marker}\n"
+            "\tmutex_init(&ctrl_device.data_lock);\n"
+            "\tinit_waitqueue_head(&ctrl_device.data_available);\n"
+            "\telliptic_userspace_ctrl_major = MAJOR(device_number);\n\n"
+            "\tdevice_number = MKDEV(elliptic_userspace_ctrl_major, 0);\n"
+            "\tcdev_init(&ctrl_device.cdev, &elliptic_userspace_ctrl_fops);\n"
+            "\tctrl_device.cdev.owner = THIS_MODULE;\n"
+            "\terr = cdev_add(&ctrl_device.cdev, device_number, 1);\n"
+            "\tif (err) {\n"
+            "\t\tunregister_chrdev_region(device_number, 1);\n"
+            '\t\tEL_PRINT_W("error %d while trying to add %s%d",\n'
+            "\t\t\terr, ELLIPTIC_DEVICENAME, 0);\n"
+            "\t\treturn err;\n"
+            "\t}\n\n"
+            "\tdevice = device_create(\n"
+            "\t\telliptic_class, NULL, device_number,\n"
+            "\t\tNULL, USERSPACE_CTRL_IO_DEVICE_NAME);\n\n"
+            "\tif (IS_ERR(device)) {\n"
+            "\t\tcdev_del(&ctrl_device.cdev);\n"
+            "\t\tunregister_chrdev_region(device_number, 1);\n"
+            '\t\tEL_PRINT_E("Failed to create the device\\n");\n'
+            "\t\treturn PTR_ERR(device);\n"
+            "\t}\n\n"
+            "\treturn 0;"
+        )
+        assert init_old in txt, "Anchor elliptic_userspace_ctrl_driver_init not found"
+        txt = txt.replace(init_old, init_new, 1)
+
+        wake_old = (
+            "\tmemcpy(pong_buffer, data, data_size);\n"
+            "\twake_up_interruptible(&ctrl_device.data_available);\n"
+            "\tatomic_set(&ctrl_device.data_state, 1);\n"
+            "\tmutex_unlock(&ctrl_device.data_lock);"
+        )
+        wake_new = (
+            "\tmemcpy(pong_buffer, data, data_size);\n"
+            "\tatomic_set(&ctrl_device.data_state, 1);\n"
+            "\tmutex_unlock(&ctrl_device.data_lock);\n"
+            "\twake_up_interruptible(&ctrl_device.data_available);"
+        )
+        assert wake_old in txt, "Anchor elliptic_userspace_ctrl_write wakeup not found"
+        return txt.replace(wake_old, wake_new, 1)
+
+    el_usctrl_path = os.path.join(kroot, "techpack/audio/dsp/elliptic/io_modules/userspace/elliptic_data_userspace_ctrl.c")
+    if os.path.exists(el_usctrl_path):
+        patch_file(el_usctrl_path, "elliptic_data_userspace_ctrl.c init & wakeup race fix", _elliptic_us_ctrl)
+
+    # 17. drivers/input/misc/aw8622x_haptic/{aw8622x.c,aw8624.c}:
+    #     fix off-by-one and missing upper-bound checks on seq[] / loop[] sysfs writes
+    def _aw8622x_seq(txt: str) -> str:
+        marker = "/* COS17_AW8622X_SEQ_FIX */"
+        if marker in txt:
+            return txt
+        seq_old = (
+            '\tif (sscanf(buf, "%x %x", &databuf[0], &databuf[1]) == 2) {\n'
+            "\t\tif (databuf[0] > AW8622X_SEQUENCER_SIZE) {"
+        )
+        seq_new = (
+            f'\tif (sscanf(buf, "%x %x", &databuf[0], &databuf[1]) == 2) {{ {marker}\n'
+            "\t\tif (databuf[0] >= AW8622X_SEQUENCER_SIZE) {"
+        )
+        assert seq_old in txt, "Anchor aw8622x_seq_store not found in aw8622x.c"
+        txt = txt.replace(seq_old, seq_new, 1)
+
+        loop_old = (
+            '\tif (sscanf(buf, "%x %x", &databuf[0], &databuf[1]) == 2) {\n'
+            '\t\taw_dev_err(aw8622x->dev, "%s: seq%d loop=0x%02X\\n", __func__,\n'
+            "\t\t\t    databuf[0], databuf[1]);\n"
+            "\t\tmutex_lock(&aw8622x->lock);"
+        )
+        loop_new = (
+            '\tif (sscanf(buf, "%x %x", &databuf[0], &databuf[1]) == 2) {\n'
+            "\t\tif (databuf[0] >= AW8622X_SEQUENCER_SIZE) {\n"
+            '\t\t\taw_dev_err(aw8622x->dev, "%s input value out of range\\n",\n'
+            "\t\t\t\t   __func__);\n"
+            "\t\t\treturn count;\n"
+            "\t\t}\n"
+            '\t\taw_dev_err(aw8622x->dev, "%s: seq%d loop=0x%02X\\n", __func__,\n'
+            "\t\t\t    databuf[0], databuf[1]);\n"
+            "\t\tmutex_lock(&aw8622x->lock);"
+        )
+        assert loop_old in txt, "Anchor aw8622x_loop_store not found in aw8622x.c"
+        return txt.replace(loop_old, loop_new, 1)
+
+    aw8622x_path = os.path.join(kroot, "drivers/input/misc/aw8622x_haptic/aw8622x.c")
+    if os.path.exists(aw8622x_path):
+        patch_file(aw8622x_path, "aw8622x.c seq/loop bounds check fix", _aw8622x_seq)
+
+    def _aw8624_seq(txt: str) -> str:
+        marker = "/* COS17_AW8624_SEQ_FIX */"
+        if marker in txt:
+            return txt
+        seq_old = (
+            '\tif (2 == sscanf(buf, "%x %x", &databuf[0], &databuf[1])) {\n'
+            '\t\tpr_debug("%s: seq%d=0x%x\\n", __FUNCTION__, databuf[0],\n'
+            "\t\t\t databuf[1]);\n"
+            "\t\tmutex_lock(&aw8624->lock);"
+        )
+        seq_new = (
+            f'\tif (2 == sscanf(buf, "%x %x", &databuf[0], &databuf[1])) {{ {marker}\n'
+            "\t\tif (databuf[0] >= AW8624_SEQUENCER_SIZE)\n"
+            "\t\t\treturn count;\n"
+            '\t\tpr_debug("%s: seq%d=0x%x\\n", __FUNCTION__, databuf[0],\n'
+            "\t\t\t databuf[1]);\n"
+            "\t\tmutex_lock(&aw8624->lock);"
+        )
+        assert seq_old in txt, "Anchor aw8624_seq_store not found in aw8624.c"
+        txt = txt.replace(seq_old, seq_new, 1)
+
+        loop_old = (
+            '\tif (2 == sscanf(buf, "%x %x", &databuf[0], &databuf[1])) {\n'
+            '\t\tpr_debug("%s: seq%d loop=0x%x\\n", __FUNCTION__, databuf[0],\n'
+            "\t\t\t databuf[1]);\n"
+            "\t\tmutex_lock(&aw8624->lock);"
+        )
+        loop_new = (
+            '\tif (2 == sscanf(buf, "%x %x", &databuf[0], &databuf[1])) {\n'
+            "\t\tif (databuf[0] >= AW8624_SEQUENCER_SIZE)\n"
+            "\t\t\treturn count;\n"
+            '\t\tpr_debug("%s: seq%d loop=0x%x\\n", __FUNCTION__, databuf[0],\n'
+            "\t\t\t databuf[1]);\n"
+            "\t\tmutex_lock(&aw8624->lock);"
+        )
+        assert loop_old in txt, "Anchor aw8624_loop_store not found in aw8624.c"
+        return txt.replace(loop_old, loop_new, 1)
+
+    if os.path.exists(aw8624_path):
+        patch_file(aw8624_path, "aw8624.c seq/loop bounds check fix", _aw8624_seq)
+
+
+def patch_compiler_warning_fixes(kroot: str) -> None:
+    """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
+    def _simple_replace(rel_path: str, desc: str, pairs, optional: bool = True) -> None:
+        full_path = os.path.join(kroot, rel_path)
+        if not os.path.exists(full_path):
+            if optional:
+                return
+            raise FileNotFoundError(f"Missing kernel source file: {full_path}")
+
+        def _xform(txt: str) -> str:
+            for old, new in pairs:
+                if new in txt:
+                    continue
+                assert old in txt, f"Anchor not found in {rel_path}: {old!r}"
+                txt = txt.replace(old, new, 1)
+            return txt
+
+        patch_file(full_path, desc, _xform)
+
+    # 1. techpack/display/msm/sde/sde_connector.c: -Wsometimes-uninitialized on 'display'
+    _simple_replace(
+        "techpack/display/msm/sde/sde_connector.c",
+        "sde_connector.c initialize display pointer",
+        [(
+            "\tstruct backlight_properties props;\n\tstruct dsi_display *display;",
+            "\tstruct backlight_properties props;\n\tstruct dsi_display *display = NULL;",
+        )],
+    )
+
+    # 2. techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c: -Wmisleading-indentation (mixed spaces/tabs)
+    _simple_replace(
+        "techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c",
+        "tfa98xx.c normalize indentation",
+        [(
+            "    if (0 == tfa98xx_device_count)\n    \ttfa98xx_ext_reset(tfa98xx);",
+            "\tif (0 == tfa98xx_device_count)\n\t\ttfa98xx_ext_reset(tfa98xx);",
+        )],
+    )
+
+    # 3. kernel/bpf/syscall.c: -Wunused-variable 'ptr' in map_lookup_elem()
+    _simple_replace(
+        "kernel/bpf/syscall.c",
+        "kernel/bpf/syscall.c drop unused ptr variable",
+        [(
+            "\tstruct bpf_map *map;\n\tvoid *key, *value, *ptr;\n\tu8 key_onstack[SZ_16]",
+            "\tstruct bpf_map *map;\n\tvoid *key, *value; /* COS17_BPF_UNUSED_FIX */\n\tu8 key_onstack[SZ_16]",
+        )],
+        optional=False,
+    )
+
+    # 4. qca-wifi-host-cmn: -Wunused-variable 'srng' & 'msdu_end' when debug traces compile out
+    _simple_replace(
+        "drivers/staging/qca-wifi-host-cmn/dp/wifi3.0/dp_rx_err.c",
+        "dp_rx_err.c mark srng __maybe_unused",
+        [(
+            "\t\tstruct hal_srng *srng = (struct hal_srng *)wbm_rel_srng;",
+            "\t\tstruct hal_srng *srng __maybe_unused = (struct hal_srng *)wbm_rel_srng;",
+        )],
+    )
+    _simple_replace(
+        "drivers/staging/qca-wifi-host-cmn/hal/wifi3.0/qca6750/hal_6750.c",
+        "hal_6750.c mark msdu_end __maybe_unused",
+        [(
+            "\tstruct rx_msdu_end *msdu_end = (struct rx_msdu_end *)msduend;",
+            "\tstruct rx_msdu_end *msdu_end __maybe_unused = (struct rx_msdu_end *)msduend;",
+        )],
+    )
+
+    # 5. 6x -Wstrict-prototypes (headers already declare '(void)')
+    _simple_replace(
+        "drivers/input/touchscreen/focaltech_3680/focaltech_core.c",
+        "focaltech_core.c strict prototype",
+        [("static void fts_restore_normal_mode()", "static void fts_restore_normal_mode(void)")],
+    )
+    _simple_replace(
+        "drivers/input/touchscreen/focaltech_3680/focaltech_gesture.c",
+        "focaltech_gesture.c strict prototype",
+        [("void fts_fod_recovery()", "void fts_fod_recovery(void)")],
+    )
+    _simple_replace(
+        "drivers/input/touchscreen/xiaomi/xiaomi_touch.c",
+        "xiaomi_touch.c strict prototypes",
+        [
+            ("struct class *get_xiaomi_touch_class()", "struct class *get_xiaomi_touch_class(void)"),
+            ("struct device *get_xiaomi_touch_dev()", "struct device *get_xiaomi_touch_dev(void)"),
+            ("int update_touch_rawdata()", "int update_touch_rawdata(void)"),
+        ],
+    )
+    _simple_replace(
+        "techpack/display/msm/mi_disp/mi_hwconf_manager.c",
+        "mi_hwconf_manager.c strict prototype",
+        [("static char *hw_item_dump()", "static char *hw_item_dump(void)")],
+    )
+
+
+def patch_binder_freeze(kroot: str) -> None:
+    """Re-enable BINDER_FREEZE & BINDER_GET_FROZEN_INFO ioctls and fix 2 upstream Linux 5.4 binder freeze races/leaks."""
+    def _binder(txt: str) -> str:
+        # 1. Remove stale 2023 LineageOS #if 0 around BINDER_FREEZE / BINDER_GET_FROZEN_INFO
+        marker = "/* COS17_BINDER_FREEZE_ENABLED */"
+        if marker not in txt:
+            pat_open = "#if 0\n\tcase BINDER_FREEZE: {"
+            pat_close = (
+                "\t\tbreak;\n"
+                "\t}\n"
+                "#endif\n"
+                "\tcase BINDER_ENABLE_ONEWAY_SPAM_DETECTION: {"
+            )
+            if pat_open in txt:
+                assert pat_close in txt, "Anchor '#endif / case BINDER_ENABLE_ONEWAY_SPAM_DETECTION:' not found in drivers/android/binder.c"
+                txt = txt.replace(pat_open, f"\t{marker}\n\tcase BINDER_FREEZE: {{", 1)
+                txt = txt.replace(
+                    pat_close,
+                    "\t\tbreak;\n\t}\n\tcase BINDER_ENABLE_ONEWAY_SPAM_DETECTION: {",
+                    1,
+                )
+            else:
+                plain_case = "\tcase BINDER_FREEZE: {"
+                assert plain_case in txt, "Anchor 'case BINDER_FREEZE:' not found in drivers/android/binder.c"
+                txt = txt.replace(plain_case, f"\t{marker}\n{plain_case}", 1)
+
+        # 2. Fix unlocked read of proc->is_frozen in binder_proc_transaction() (prevents spurious BR_DEAD_REPLY)
+        race_marker = "/* COS17_BINDER_FROZEN_RACE_FIX */"
+        if race_marker not in txt:
+            race_old = (
+                "\tif ((proc->is_frozen && !oneway) || proc->is_dead ||\n"
+                "\t\t\t(thread && thread->is_dead)) {\n"
+                "\t\tbinder_inner_proc_unlock(proc);\n"
+                "\t\tbinder_node_unlock(node);\n"
+                "\t\treturn proc->is_frozen ? BR_FROZEN_REPLY : BR_DEAD_REPLY;\n"
+                "\t}"
+            )
+            assert race_old in txt, "Anchor binder_proc_transaction is_frozen race not found in drivers/android/binder.c"
+            race_new = (
+                "\tif ((proc->is_frozen && !oneway) || proc->is_dead ||\n"
+                "\t\t\t(thread && thread->is_dead)) {\n"
+                f"\t\tint ret = (proc->is_frozen && !oneway) ? BR_FROZEN_REPLY : BR_DEAD_REPLY; {race_marker}\n\n"
+                "\t\tbinder_inner_proc_unlock(proc);\n"
+                "\t\tbinder_node_unlock(node);\n"
+                "\t\treturn ret;\n"
+                "\t}"
+            )
+            txt = txt.replace(race_old, race_new, 1)
+
+        # 3. Fix partial-freeze leak when a PID has multiple binder contexts and a later one returns -EAGAIN
+        rb_marker = "/* COS17_BINDER_FREEZE_ROLLBACK */"
+        if rb_marker not in txt:
+            rb_old = (
+                "\t\tfor (i = 0; i < target_procs_count; i++) {\n"
+                "\t\t\tif (ret >= 0)\n"
+                "\t\t\t\tret = binder_ioctl_freeze(&info,\n"
+                "\t\t\t\t\t\t\t  target_procs[i]);\n\n"
+                "\t\t\tbinder_proc_dec_tmpref(target_procs[i]);\n"
+                "\t\t}"
+            )
+            assert rb_old in txt, "Anchor BINDER_FREEZE loop not found in drivers/android/binder.c"
+            rb_new = (
+                f"\t\t{rb_marker}\n"
+                "\t\tfor (i = 0; i < target_procs_count; i++) {\n"
+                "\t\t\tret = binder_ioctl_freeze(&info, target_procs[i]);\n"
+                "\t\t\tif (ret < 0)\n"
+                "\t\t\t\tbreak;\n"
+                "\t\t}\n"
+                "\t\tif (ret < 0 && info.enable) {\n"
+                "\t\t\tstruct binder_freeze_info unfreeze_info = {\n"
+                "\t\t\t\t.pid = info.pid,\n"
+                "\t\t\t\t.enable = 0,\n"
+                "\t\t\t\t.timeout_ms = 0,\n"
+                "\t\t\t};\n"
+                "\t\t\tint j;\n\n"
+                "\t\t\tfor (j = 0; j < i; j++)\n"
+                "\t\t\t\tbinder_ioctl_freeze(&unfreeze_info, target_procs[j]);\n"
+                "\t\t}\n"
+                "\t\tfor (i = 0; i < target_procs_count; i++)\n"
+                "\t\t\tbinder_proc_dec_tmpref(target_procs[i]);"
+            )
+            txt = txt.replace(rb_old, rb_new, 1)
+
+        return txt
+
+    patch_file(
+        os.path.join(kroot, "drivers/android/binder.c"),
+        "enable BINDER_FREEZE/BINDER_GET_FROZEN_INFO + race & rollback fixes",
+        _binder,
+    )
+
+
+def patch_proc_version_app_stealth(kroot: str) -> None:
+    """Block unprivileged user apps (app_id >= 10000) from opening /proc/version (-EACCES), matching stock Android SELinux."""
+    def _proc_ver(txt: str) -> str:
+        if "/* COS17_STEALTH_PROC_VERSION */" in txt:
+            return txt
+        inc_anchor = "#include <linux/utsname.h>"
+        fn_anchor = "static int __init proc_version_init(void)"
+        init_anchor = 'proc_create_single("version", 0, NULL, version_proc_show);'
+        assert inc_anchor in txt, "Anchor utsname.h not found in fs/proc/version.c"
+        assert fn_anchor in txt, "Anchor proc_version_init not found in fs/proc/version.c"
+        assert init_anchor in txt, "Anchor proc_create_single not found in fs/proc/version.c"
+        if "#include <linux/cred.h>" not in txt:
+            txt = txt.replace(inc_anchor, inc_anchor + "\n#include <linux/cred.h>", 1)
+        wrapper = (
+            "static int version_proc_open(struct inode *inode, struct file *file)\n"
+            "{\n"
+            "\t/* COS17_STEALTH_PROC_VERSION */\n"
+            "\tif ((current_uid().val % 100000) >= 10000)\n"
+            "\t\treturn -EACCES;\n"
+            "\treturn single_open(file, version_proc_show, NULL);\n"
+            "}\n\n"
+            "static const struct file_operations version_proc_fops = {\n"
+            "\t.open\t\t= version_proc_open,\n"
+            "\t.read\t\t= seq_read,\n"
+            "\t.llseek\t\t= seq_lseek,\n"
+            "\t.release\t= single_release,\n"
+            "};\n\n"
+            + fn_anchor
+        )
+        txt = txt.replace(fn_anchor, wrapper, 1)
+        txt = txt.replace(init_anchor, 'proc_create("version", 0, NULL, &version_proc_fops);', 1)
+        return txt
+
+    patch_file(os.path.join(kroot, "fs/proc/version.c"), "proc/version app-UID stealth gate", _proc_ver)
+
+
+def patch_cos17_rkpvb(kroot: str) -> None:
+    """Install built-in stealth per-task ARM64 HW_BREAKPOINT_X RKP vb_state patcher (zero CONFIG_MODULES / sysfs / procfs / dmesg)."""
+    src_path = os.path.join(kroot, "drivers/misc/cos17_rkpvb.c")
+    driver_src = r'''// SPDX-License-Identifier: GPL-2.0
+/*
+ * Built-in stealth per-task ARM64 hardware breakpoint patch for RKP CBOR
+ * provisioning key 8 (vb_state) on com.eltavine.duckdetector.
+ *
+ * Requires no CONFIG_MODULES, no /proc/modules, no sysfs/procfs nodes,
+ * and no userspace helper: auto-resolves i2d_ASN1_OCTET_STRING directly
+ * from the target process's mapped conscrypt libcrypto.so / libjavacrypto.so.
+ */
+
+#include <linux/kernel.h>
+#include <linux/init.h>
+#include <linux/perf_event.h>
+#include <linux/hw_breakpoint.h>
+#include <linux/sched.h>
+#include <linux/sched/task.h>
+#include <linux/sched/signal.h>
+#include <linux/sched/mm.h>
+#include <linux/cred.h>
+#include <linux/uaccess.h>
+#include <linux/slab.h>
+#include <linux/vmalloc.h>
+#include <linux/mm.h>
+#include <linux/fs.h>
+#include <linux/file.h>
+#include <linux/dcache.h>
+#include <linux/elf.h>
+#include <linux/list.h>
+#include <linux/mutex.h>
+#include <linux/spinlock.h>
+#include <linux/task_work.h>
+#include <linux/refcount.h>
+#include <linux/jiffies.h>
+#include <linux/time64.h>
+#include <linux/workqueue.h>
+#include <linux/rcupdate.h>
+#include <linux/thread_info.h>
+#include <linux/ptrace.h>
+#include <linux/pid.h>
+#include <linux/string.h>
+#include <linux/tracepoint.h>
+#include <asm/barrier.h>
+#include <asm/debug-monitors.h>
+#include <asm/hw_breakpoint.h>
+#include <asm/sysreg.h>
+#include <asm/processor.h>
+
+#if defined(CONFIG_ARM64) && defined(CONFIG_HAVE_HW_BREAKPOINT) && defined(CONFIG_TRACEPOINTS)
+
+#ifndef DT_GNU_HASH
+#define DT_GNU_HASH 0x6ffffef5
+#endif
+
+#define COS17_RKPVB_AID_APP_START	10000
+#define COS17_RKPVB_AID_APP_END		19999
+#define COS17_RKPVB_AID_USER_OFFSET	100000
+#define COS17_RKPVB_MAX_TRACKED		32
+#define COS17_RKPVB_MAX_ARMED		1024
+#define COS17_RKPVB_SCAN_MAX		512
+#define COS17_RKPVB_PATCH_MAX		512
+#define COS17_RKPVB_CBOR_MAX_DEPTH	16
+#define COS17_RKPVB_MAX_LOADS		16
+#define COS17_RKPVB_MAX_SYMS		200000
+#define COS17_RKPVB_MAX_TABLE_BYTES	(8UL << 20)
+#define COS17_RKPVB_REAP_DELAY		(60 * HZ)
+
+static const char cos17_rkpvb_target_pkg[] = "com.eltavine.duckdetector";
+static const char cos17_rkpvb_target_sym[] = "i2d_ASN1_OCTET_STRING";
+
+static inline bool cos17_rkpvb_is_app_uid(kuid_t uid)
+{
+	u32 appid = __kuid_val(uid) % COS17_RKPVB_AID_USER_OFFSET;
+
+	return appid >= COS17_RKPVB_AID_APP_START &&
+	       appid <= COS17_RKPVB_AID_APP_END;
+}
+
+static inline bool cos17_rkpvb_comm_match(const char *comm)
+{
+	return strstr(comm, "duckdetector") != NULL ||
+	       strncmp(comm, "com.eltavine.", 13) == 0;
+}
+
+/* ---- tracked process table (atomic-context safe: spinlock only) ---- */
+struct cos17_rkpvb_proc {
+	pid_t tgid;
+	char state;		/* 0 = empty, 'U' = unconfirmed, 'Y' = confirmed */
+	u64 born;
+	u64 last;
+	unsigned long bp_addr;
+};
+
+static struct cos17_rkpvb_proc cos17_rkpvb_tracked[COS17_RKPVB_MAX_TRACKED];
+static u64 cos17_rkpvb_tracked_tick;
+static DEFINE_SPINLOCK(cos17_rkpvb_tracked_lock);
+
+static inline u64 cos17_rkpvb_proc_born(struct task_struct *t)
+{
+	return t->group_leader->start_time;
+}
+
+static char cos17_rkpvb_tgid_state(pid_t tgid, u64 born, unsigned long *out_va)
+{
+	unsigned long flags;
+	char s = 0;
+	unsigned long va = 0;
+	int i;
+
+	spin_lock_irqsave(&cos17_rkpvb_tracked_lock, flags);
+	for (i = 0; i < COS17_RKPVB_MAX_TRACKED; i++) {
+		if (cos17_rkpvb_tracked[i].state &&
+		    cos17_rkpvb_tracked[i].tgid == tgid &&
+		    cos17_rkpvb_tracked[i].born == born) {
+			s = cos17_rkpvb_tracked[i].state;
+			va = cos17_rkpvb_tracked[i].bp_addr;
+			cos17_rkpvb_tracked[i].last = ++cos17_rkpvb_tracked_tick;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&cos17_rkpvb_tracked_lock, flags);
+	if (out_va)
+		*out_va = va;
+	return s;
+}
+
+static void cos17_rkpvb_set_tgid_state(pid_t tgid, u64 born, char state)
+{
+	unsigned long flags;
+	int i, slot = -1, lru = 0;
+
+	spin_lock_irqsave(&cos17_rkpvb_tracked_lock, flags);
+	for (i = 0; i < COS17_RKPVB_MAX_TRACKED; i++) {
+		if (cos17_rkpvb_tracked[i].state &&
+		    cos17_rkpvb_tracked[i].tgid == tgid &&
+		    cos17_rkpvb_tracked[i].born == born) {
+			if (state == 'Y' || cos17_rkpvb_tracked[i].state != 'Y')
+				cos17_rkpvb_tracked[i].state = state;
+			cos17_rkpvb_tracked[i].last = ++cos17_rkpvb_tracked_tick;
+			goto out;
+		}
+		if (!cos17_rkpvb_tracked[i].state) {
+			if (slot < 0)
+				slot = i;
+		} else if (cos17_rkpvb_tracked[i].last < cos17_rkpvb_tracked[lru].last) {
+			lru = i;
+		}
+	}
+	if (slot < 0)
+		slot = lru;
+	cos17_rkpvb_tracked[slot].tgid = tgid;
+	cos17_rkpvb_tracked[slot].born = born;
+	cos17_rkpvb_tracked[slot].state = state;
+	cos17_rkpvb_tracked[slot].bp_addr = 0;
+	cos17_rkpvb_tracked[slot].last = ++cos17_rkpvb_tracked_tick;
+out:
+	spin_unlock_irqrestore(&cos17_rkpvb_tracked_lock, flags);
+}
+
+static void cos17_rkpvb_set_tgid_va(pid_t tgid, u64 born, unsigned long va)
+{
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&cos17_rkpvb_tracked_lock, flags);
+	for (i = 0; i < COS17_RKPVB_MAX_TRACKED; i++) {
+		if (cos17_rkpvb_tracked[i].state &&
+		    cos17_rkpvb_tracked[i].tgid == tgid &&
+		    cos17_rkpvb_tracked[i].born == born) {
+			cos17_rkpvb_tracked[i].bp_addr = va;
+			cos17_rkpvb_tracked[i].last = ++cos17_rkpvb_tracked_tick;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&cos17_rkpvb_tracked_lock, flags);
+}
+
+/* ---- CBOR definite-length parser & key 8 vb_state rewriter ---- */
+static bool cos17_rkpvb_is_vb_word(const unsigned char *p, int n)
+{
+	if (n == 5 && !memcmp(p, "green", 5))
+		return true;
+	if (n == 6 && !memcmp(p, "orange", 6))
+		return true;
+	if (n == 6 && !memcmp(p, "yellow", 6))
+		return true;
+	if (n == 3 && !memcmp(p, "red", 3))
+		return true;
+	return false;
+}
+
+static int cos17_rkpvb_cbor_head(const unsigned char *p, int avail,
+				 u64 *arg, int *hdr)
+{
+	int ai, n, i;
+	u64 v = 0;
+
+	if (avail < 1)
+		return -1;
+	ai = p[0] & 0x1f;
+	if (ai < 24) {
+		*arg = ai;
+		*hdr = 1;
+		return p[0] >> 5;
+	}
+	if (ai > 27)
+		return -1;
+	n = 1 << (ai - 24);
+	if (avail < 1 + n)
+		return -1;
+	for (i = 1; i <= n; i++)
+		v = (v << 8) | p[i];
+	*arg = v;
+	*hdr = 1 + n;
+	return p[0] >> 5;
+}
+
+static int cos17_rkpvb_cbor_item_len(const unsigned char *p, int avail, int depth)
+{
+	u64 arg, i, count;
+	int hdr, mt, n, each;
+
+	if (depth > COS17_RKPVB_CBOR_MAX_DEPTH)
+		return 0;
+	mt = cos17_rkpvb_cbor_head(p, avail, &arg, &hdr);
+	if (mt < 0)
+		return 0;
+	switch (mt) {
+	case 0:
+	case 1:
+	case 7:
+		return hdr;
+	case 2:
+	case 3:
+		return arg <= (u64)(avail - hdr) ? hdr + (int)arg : 0;
+	case 4:
+	case 5:
+		if (arg > (u64)avail)
+			return 0;
+		count = (mt == 5) ? arg * 2 : arg;
+		n = hdr;
+		for (i = 0; i < count; i++) {
+			each = cos17_rkpvb_cbor_item_len(p + n, avail - n, depth + 1);
+			if (!each)
+				return 0;
+			n += each;
+		}
+		return n;
+	case 6:
+		each = cos17_rkpvb_cbor_item_len(p + hdr, avail - hdr, depth + 1);
+		return each ? hdr + each : 0;
+	}
+	return 0;
+}
+
+static int cos17_rkpvb_patch_vb(unsigned char *buf, int len, bool *did_edit)
+{
+	u64 pairs, kval, vval, i;
+	int hdr, khdr, vhdr, kmt, vmt, klen, vlen, off, keypos;
+
+	*did_edit = false;
+	if (cos17_rkpvb_cbor_head(buf, len, &pairs, &hdr) != 5 || pairs > (u64)len)
+		return len;
+	off = hdr;
+	for (i = 0; i < pairs; i++) {
+		keypos = off;
+		klen = cos17_rkpvb_cbor_item_len(buf + off, len - off, 1);
+		if (!klen)
+			return len;
+		kmt = cos17_rkpvb_cbor_head(buf + off, len - off, &kval, &khdr);
+		off += klen;
+
+		vlen = cos17_rkpvb_cbor_item_len(buf + off, len - off, 1);
+		if (!vlen)
+			return len;
+		vmt = cos17_rkpvb_cbor_head(buf + off, len - off, &vval, &vhdr);
+
+		if (kmt == 0 && kval == 8 && vmt == 3 &&
+		    cos17_rkpvb_is_vb_word(buf + off + vhdr, (int)vval)) {
+			if (vval == 5)
+				return len;
+			if (vval > 5) {
+				int tail = off + vlen;
+				int shrink = vlen - 6;
+
+				buf[off] = 0x60 | 5;
+				memcpy(buf + off + 1, "green", 5);
+				if (shrink)
+					memmove(buf + off + 6, buf + tail, len - tail);
+				*did_edit = true;
+				return len - shrink;
+			}
+			buf[keypos + khdr - 1] = 0x09;
+			*did_edit = true;
+			return len;
+		}
+		off += vlen;
+	}
+	return len;
+}
+
+/* ---- tagged-pointer-safe atomic user memory access ---- */
+#ifdef TASK_SIZE_MAX
+#define COS17_RKPVB_USER_TOP TASK_SIZE_MAX
+#elif defined(TASK_SIZE_64)
+#define COS17_RKPVB_USER_TOP TASK_SIZE_64
+#else
+#define COS17_RKPVB_USER_TOP (UL(1) << VA_BITS)
+#endif
+
+#ifndef untagged_addr
+#define untagged_addr(addr) ((unsigned long)(addr) & ~(0xffUL << 56))
+#endif
+
+static bool cos17_rkpvb_user_range_ok(unsigned long uaddr, size_t n)
+{
+	unsigned long a = untagged_addr(uaddr);
+
+	return n <= COS17_RKPVB_USER_TOP && a <= COS17_RKPVB_USER_TOP - n;
+}
+
+static int cos17_rkpvb_peek_user(void *dst, unsigned long uaddr, size_t n)
+{
+	unsigned long left;
+
+	if (!uaddr || !cos17_rkpvb_user_range_ok(uaddr, n))
+		return -EFAULT;
+	pagefault_disable();
+	left = __copy_from_user_inatomic(dst, (const void __user *)uaddr, n);
+	pagefault_enable();
+	return left ? -EFAULT : 0;
+}
+
+static int cos17_rkpvb_poke_user(unsigned long uaddr, const void *src, size_t n)
+{
+	unsigned long left;
+
+	if (!uaddr || !cos17_rkpvb_user_range_ok(uaddr, n))
+		return -EFAULT;
+	pagefault_disable();
+	left = __copy_to_user_inatomic((void __user *)uaddr, src, n);
+	pagefault_enable();
+	return left ? -EFAULT : 0;
+}
+
+static bool cos17_rkpvb_cmdline_matches(void)
+{
+	struct mm_struct *mm = current->mm;
+	char buf[sizeof(cos17_rkpvb_target_pkg)];
+	unsigned long start;
+
+	if (!mm)
+		return false;
+	start = READ_ONCE(mm->arg_start);
+	if (!start)
+		return false;
+	if (cos17_rkpvb_peek_user(buf, start, sizeof(buf)))
+		return false;
+	return memcmp(buf, cos17_rkpvb_target_pkg, sizeof(buf)) == 0;
+}
+
+/* ---- ARM64 single-step past custom hardware breakpoint ---- */
+#define COS17_BCR_E		0x1ULL
+#define COS17_BCR_PMC_MASK	(0x3ULL << 1)
+#define COS17_BCR_PMC_EL0	((u64)AARCH64_BREAKPOINT_EL0 << 1)
+
+#define COS17_BCR_R(n) case n: AARCH64_DBG_READ(n, bcr, v); break
+#define COS17_BCR_W(n) case n: AARCH64_DBG_WRITE(n, bcr, v); break
+
+static u64 cos17_rkpvb_bcr_read(int n)
+{
+	u64 v = 0;
+
+	switch (n) {
+	COS17_BCR_R(0); COS17_BCR_R(1); COS17_BCR_R(2); COS17_BCR_R(3);
+	COS17_BCR_R(4); COS17_BCR_R(5); COS17_BCR_R(6); COS17_BCR_R(7);
+	COS17_BCR_R(8); COS17_BCR_R(9); COS17_BCR_R(10); COS17_BCR_R(11);
+	COS17_BCR_R(12); COS17_BCR_R(13); COS17_BCR_R(14); COS17_BCR_R(15);
+	}
+	return v;
+}
+
+static void cos17_rkpvb_bcr_write(int n, u64 v)
+{
+	switch (n) {
+	COS17_BCR_W(0); COS17_BCR_W(1); COS17_BCR_W(2); COS17_BCR_W(3);
+	COS17_BCR_W(4); COS17_BCR_W(5); COS17_BCR_W(6); COS17_BCR_W(7);
+	COS17_BCR_W(8); COS17_BCR_W(9); COS17_BCR_W(10); COS17_BCR_W(11);
+	COS17_BCR_W(12); COS17_BCR_W(13); COS17_BCR_W(14); COS17_BCR_W(15);
+	}
+}
+
+static int cos17_rkpvb_brps_here(void)
+{
+	int n = (int)((read_sysreg(id_aa64dfr0_el1) >> 12) & 0xf) + 1;
+
+	return n > ARM_MAX_BRP ? ARM_MAX_BRP : n;
+}
+
+static void cos17_rkpvb_step_over(struct pt_regs *regs)
+{
+	struct debug_info *di = &current->thread.debug;
+	int i, n;
+
+	if (!user_mode(regs) || di->bps_disabled)
+		return;
+
+	di->bps_disabled = 1;
+	n = cos17_rkpvb_brps_here();
+	for (i = 0; i < n; i++) {
+		u64 ctrl = cos17_rkpvb_bcr_read(i);
+
+		if ((ctrl & COS17_BCR_E) &&
+		    (ctrl & COS17_BCR_PMC_MASK) == COS17_BCR_PMC_EL0)
+			cos17_rkpvb_bcr_write(i, ctrl & ~COS17_BCR_E);
+	}
+	isb();
+
+	if (di->wps_disabled)
+		return;
+
+	if (test_thread_flag(TIF_SINGLESTEP))
+		di->suspended_step = 1;
+	else
+		user_enable_single_step(current);
+}
+
+/* ---- breakpoint handler (atomic context) ---- */
+struct cos17_rkpvb_asn1_peek {
+	int length;
+	int type;
+	unsigned long data;
+};
+
+static void cos17_rkpvb_patch_hit(struct pt_regs *regs)
+{
+	struct cos17_rkpvb_asn1_peek st;
+	unsigned long obj;
+	unsigned char kbuf[COS17_RKPVB_PATCH_MAX];
+	int newlen;
+	bool did_edit;
+	pid_t tgid = current->tgid;
+	u64 born = cos17_rkpvb_proc_born(current);
+	char state = cos17_rkpvb_tgid_state(tgid, born, NULL);
+
+	if (!state || !cos17_rkpvb_is_app_uid(current_uid()))
+		return;
+	if (state != 'Y') {
+		if (!cos17_rkpvb_cmdline_matches())
+			return;
+		cos17_rkpvb_set_tgid_state(tgid, born, 'Y');
+	}
+
+	obj = regs->regs[0];
+	if (cos17_rkpvb_peek_user(&st, obj, sizeof(st)))
+		return;
+	if (st.length <= 0 || st.length > (int)sizeof(kbuf) || !st.data)
+		return;
+	if (cos17_rkpvb_peek_user(kbuf, st.data, (size_t)st.length))
+		return;
+
+	newlen = cos17_rkpvb_patch_vb(kbuf, st.length, &did_edit);
+	if (!did_edit)
+		return;
+
+	if (cos17_rkpvb_poke_user(st.data, kbuf, (size_t)newlen))
+		return;
+	if (newlen != st.length) {
+		int nl = newlen;
+
+		cos17_rkpvb_poke_user(obj, &nl, sizeof(nl));
+	}
+}
+
+static void cos17_rkpvb_bp_handler(struct perf_event *bp,
+				   struct perf_sample_data *data,
+				   struct pt_regs *regs)
+{
+	cos17_rkpvb_patch_hit(regs);
+	cos17_rkpvb_step_over(regs);
+}
+
+/* ---- ELF64 dynamic symbol VA resolver (process context) ---- */
+struct cos17_rkpvb_load {
+	u64 va;
+	u64 off;
+	u64 sz;
+};
+
+static DEFINE_MUTEX(cos17_rkpvb_resolve_lock);
+static bool cos17_rkpvb_cache_valid;
+static struct super_block *cos17_rkpvb_cache_sb;
+static dev_t cos17_rkpvb_cache_dev;
+static unsigned long cos17_rkpvb_cache_ino;
+static loff_t cos17_rkpvb_cache_size;
+static struct timespec64 cos17_rkpvb_cache_mtime;
+static unsigned long cos17_rkpvb_cache_delta;
+
+static bool cos17_rkpvb_ends_with_lib(const char *path, const char *name)
+{
+	size_t lp = strlen(path);
+	size_t ln = strlen(name);
+
+	if (ln + 1 > lp)
+		return false;
+	return path[lp - ln - 1] == '/' && !strcmp(path + lp - ln, name);
+}
+
+static struct file *cos17_rkpvb_find_lib(struct mm_struct *mm,
+					 const char *name,
+					 unsigned long *out_base)
+{
+	struct vm_area_struct *vma;
+	struct file *cand = NULL;
+	struct file *best = NULL;
+	unsigned long base = 0;
+	bool have_apex = false;
+	char *buf;
+
+	buf = kmalloc(512, GFP_KERNEL);
+	if (!buf)
+		return NULL;
+
+	down_read(&mm->mmap_sem);
+	for (vma = mm->mmap; vma; vma = vma->vm_next) {
+		char *p;
+		bool is_apex;
+
+		if (!vma->vm_file || vma->vm_pgoff != 0)
+			continue;
+		p = d_path(&vma->vm_file->f_path, buf, 512);
+		if (IS_ERR(p))
+			continue;
+		if (!cos17_rkpvb_ends_with_lib(p, name))
+			continue;
+		if (cand && have_apex)
+			continue;
+		is_apex = strstr(p, "conscrypt") != NULL;
+		if (!cand || (!have_apex && is_apex)) {
+			cand = vma->vm_file;
+			base = vma->vm_start;
+			have_apex = is_apex;
+		}
+	}
+	if (cand) {
+		best = get_file(cand);
+		*out_base = base;
+	}
+	up_read(&mm->mmap_sem);
+
+	kfree(buf);
+	return best;
+}
+
+static int cos17_rkpvb_read_at(struct file *f, void *buf, size_t n, u64 off)
+{
+	loff_t pos = (loff_t)off;
+	ssize_t r;
+
+	if (pos < 0)
+		return -EINVAL;
+	r = kernel_read(f, buf, n, &pos);
+	return (r == (ssize_t)n) ? 0 : -EIO;
+}
+
+static bool cos17_rkpvb_vaddr_to_off(const struct cos17_rkpvb_load *loads,
+				     int nload, u64 va, u64 *out_off)
+{
+	int i;
+
+	for (i = 0; i < nload; i++) {
+		if (va >= loads[i].va && va < loads[i].va + loads[i].sz) {
+			*out_off = loads[i].off + (va - loads[i].va);
+			return true;
+		}
+	}
+	return false;
+}
+
+static u64 cos17_rkpvb_gnu_hash_nsyms(struct file *f, u64 gh_off, u64 fsize)
+{
+	u32 gh[4];
+	u32 *buckets = NULL;
+	u64 buckets_off, chains_off, max_b = 0, idx;
+	u32 i;
+
+	if (gh_off > fsize || fsize - gh_off < sizeof(gh))
+		return 0;
+	if (cos17_rkpvb_read_at(f, gh, sizeof(gh), gh_off))
+		return 0;
+	if (!gh[0] || gh[0] > 65536 || gh[2] > 65536)
+		return 0;
+
+	buckets_off = gh_off + sizeof(gh) + (u64)gh[2] * sizeof(u64);
+	if (buckets_off > fsize || fsize - buckets_off < (u64)gh[0] * sizeof(u32))
+		return 0;
+	buckets = kvmalloc_array(gh[0], sizeof(u32), GFP_KERNEL);
+	if (!buckets)
+		return 0;
+	if (cos17_rkpvb_read_at(f, buckets, (size_t)gh[0] * sizeof(u32), buckets_off)) {
+		kvfree(buckets);
+		return 0;
+	}
+	for (i = 0; i < gh[0]; i++) {
+		if (buckets[i] > max_b)
+			max_b = buckets[i];
+	}
+	kvfree(buckets);
+
+	if (max_b < gh[1] || max_b >= COS17_RKPVB_MAX_SYMS)
+		return 0;
+
+	chains_off = buckets_off + (u64)gh[0] * sizeof(u32);
+	idx = max_b;
+	while (idx < COS17_RKPVB_MAX_SYMS) {
+		u32 chain = 0;
+		u64 coff = chains_off + (idx - gh[1]) * sizeof(u32);
+
+		if (coff > fsize || fsize - coff < sizeof(u32))
+			return 0;
+		if (cos17_rkpvb_read_at(f, &chain, sizeof(chain), coff))
+			return 0;
+		if (chain & 1U)
+			return idx + 1;
+		idx++;
+	}
+	return 0;
+}
+
+static int cos17_rkpvb_elf_sym_delta(struct file *f, const char *sym,
+				     unsigned long *out_delta)
+{
+	Elf64_Ehdr eh;
+	Elf64_Phdr *ph = NULL;
+	Elf64_Dyn *dyns = NULL;
+	struct cos17_rkpvb_load loads[COS17_RKPVB_MAX_LOADS];
+	unsigned char *symbuf = NULL;
+	char *strbuf = NULL;
+	u64 fsize, min_vaddr = ~0ULL;
+	u64 dyn_off = 0, dyn_filesz = 0;
+	u64 symtab_va = 0, strtab_va = 0, strsz = 0, syment = sizeof(Elf64_Sym);
+	u64 hash_va = 0, gnu_hash_va = 0;
+	u64 symtab_off = 0, strtab_off = 0, nsyms = 0, symtab_sz;
+	int nload = 0, rc = -ENOENT;
+	u64 i;
+
+	fsize = (u64)i_size_read(file_inode(f));
+	if (fsize <= sizeof(eh))
+		return -EINVAL;
+	if (cos17_rkpvb_read_at(f, &eh, sizeof(eh), 0))
+		return -EIO;
+	if (memcmp(eh.e_ident, ELFMAG, SELFMAG) ||
+	    eh.e_ident[EI_CLASS] != ELFCLASS64 ||
+	    eh.e_ident[EI_DATA] != ELFDATA2LSB ||
+	    eh.e_phentsize != sizeof(Elf64_Phdr) ||
+	    !eh.e_phnum || eh.e_phnum > 64)
+		return -EINVAL;
+	if (eh.e_phoff > fsize ||
+	    fsize - eh.e_phoff < (u64)eh.e_phnum * sizeof(Elf64_Phdr))
+		return -EINVAL;
+
+	ph = kcalloc(eh.e_phnum, sizeof(Elf64_Phdr), GFP_KERNEL);
+	if (!ph)
+		return -ENOMEM;
+	if (cos17_rkpvb_read_at(f, ph, (size_t)eh.e_phnum * sizeof(Elf64_Phdr), eh.e_phoff))
+		goto out;
+
+	for (i = 0; i < eh.e_phnum; i++) {
+		if (ph[i].p_type == PT_LOAD) {
+			if (ph[i].p_vaddr < min_vaddr)
+				min_vaddr = ph[i].p_vaddr;
+			if (nload < COS17_RKPVB_MAX_LOADS) {
+				loads[nload].va = ph[i].p_vaddr;
+				loads[nload].off = ph[i].p_offset;
+				loads[nload].sz = ph[i].p_filesz;
+				nload++;
+			}
+		} else if (ph[i].p_type == PT_DYNAMIC) {
+			dyn_off = ph[i].p_offset;
+			dyn_filesz = ph[i].p_filesz;
+		}
+	}
+	if (!dyn_off || !dyn_filesz || dyn_filesz > (1UL << 20) ||
+	    dyn_off > fsize || fsize - dyn_off < dyn_filesz)
+		goto out;
+
+	dyns = kvmalloc((size_t)dyn_filesz, GFP_KERNEL);
+	if (!dyns) {
+		rc = -ENOMEM;
+		goto out;
+	}
+	if (cos17_rkpvb_read_at(f, dyns, (size_t)dyn_filesz, dyn_off))
+		goto out;
+
+	for (i = 0; i < dyn_filesz / sizeof(Elf64_Dyn); i++) {
+		if (dyns[i].d_tag == DT_NULL)
+			break;
+		switch (dyns[i].d_tag) {
+		case DT_SYMTAB:
+			symtab_va = dyns[i].d_un.d_ptr;
+			break;
+		case DT_STRTAB:
+			strtab_va = dyns[i].d_un.d_ptr;
+			break;
+		case DT_STRSZ:
+			strsz = dyns[i].d_un.d_val;
+			break;
+		case DT_SYMENT:
+			syment = dyns[i].d_un.d_val;
+			break;
+		case DT_HASH:
+			hash_va = dyns[i].d_un.d_ptr;
+			break;
+		case DT_GNU_HASH:
+			gnu_hash_va = dyns[i].d_un.d_ptr;
+			break;
+		}
+	}
+
+	if (!symtab_va || !strtab_va || !strsz ||
+	    strsz > COS17_RKPVB_MAX_TABLE_BYTES ||
+	    syment != sizeof(Elf64_Sym))
+		goto out;
+	if (!cos17_rkpvb_vaddr_to_off(loads, nload, symtab_va, &symtab_off) ||
+	    !cos17_rkpvb_vaddr_to_off(loads, nload, strtab_va, &strtab_off))
+		goto out;
+
+	if (hash_va) {
+		u64 hoff;
+		u32 hhdr[2];
+
+		if (cos17_rkpvb_vaddr_to_off(loads, nload, hash_va, &hoff) &&
+		    hoff <= fsize && fsize - hoff >= sizeof(hhdr) &&
+		    !cos17_rkpvb_read_at(f, hhdr, sizeof(hhdr), hoff))
+			nsyms = hhdr[1];
+	}
+	if (!nsyms && gnu_hash_va) {
+		u64 ghoff;
+
+		if (cos17_rkpvb_vaddr_to_off(loads, nload, gnu_hash_va, &ghoff))
+			nsyms = cos17_rkpvb_gnu_hash_nsyms(f, ghoff, fsize);
+	}
+	if (!nsyms && strtab_va > symtab_va)
+		nsyms = (strtab_va - symtab_va) / syment;
+	if (!nsyms || nsyms > COS17_RKPVB_MAX_SYMS)
+		goto out;
+
+	symtab_sz = nsyms * syment;
+	if (symtab_sz > COS17_RKPVB_MAX_TABLE_BYTES ||
+	    symtab_off > fsize || fsize - symtab_off < symtab_sz ||
+	    strtab_off > fsize || fsize - strtab_off < strsz)
+		goto out;
+
+	symbuf = kvmalloc((size_t)symtab_sz, GFP_KERNEL);
+	strbuf = kvmalloc((size_t)strsz + 1, GFP_KERNEL);
+	if (!symbuf || !strbuf) {
+		rc = -ENOMEM;
+		goto out;
+	}
+	if (cos17_rkpvb_read_at(f, symbuf, (size_t)symtab_sz, symtab_off) ||
+	    cos17_rkpvb_read_at(f, strbuf, (size_t)strsz, strtab_off))
+		goto out;
+	strbuf[strsz] = '\0';
+
+	for (i = 0; i < nsyms; i++) {
+		const Elf64_Sym *s = (const Elf64_Sym *)(symbuf + i * syment);
+
+		if (!s->st_name || !s->st_value || s->st_name >= strsz)
+			continue;
+		if (!strcmp(strbuf + s->st_name, sym)) {
+			u64 bias = (min_vaddr == ~0ULL) ? 0 : min_vaddr;
+
+			if (s->st_value < bias)
+				break;
+			*out_delta = (unsigned long)(s->st_value - bias);
+			rc = 0;
+			break;
+		}
+	}
+
+out:
+	kvfree(strbuf);
+	kvfree(symbuf);
+	kvfree(dyns);
+	kfree(ph);
+	return rc;
+}
+
+static unsigned long cos17_rkpvb_resolve_va(struct mm_struct *mm)
+{
+	static const char * const lib_names[] = {
+		"libcrypto.so",
+		"libjavacrypto.so",
+	};
+	size_t h;
+
+	for (h = 0; h < ARRAY_SIZE(lib_names); h++) {
+		struct file *f;
+		struct inode *ino;
+		unsigned long base = 0, delta = 0, va;
+		bool ok = false;
+
+		f = cos17_rkpvb_find_lib(mm, lib_names[h], &base);
+		if (!f)
+			continue;
+		ino = file_inode(f);
+
+		mutex_lock(&cos17_rkpvb_resolve_lock);
+		if (cos17_rkpvb_cache_valid &&
+		    cos17_rkpvb_cache_sb == ino->i_sb &&
+		    cos17_rkpvb_cache_dev == (ino->i_sb ? ino->i_sb->s_dev : 0) &&
+		    cos17_rkpvb_cache_ino == ino->i_ino &&
+		    cos17_rkpvb_cache_size == i_size_read(ino) &&
+		    timespec64_equal(&cos17_rkpvb_cache_mtime, &ino->i_mtime)) {
+			delta = cos17_rkpvb_cache_delta;
+			ok = true;
+		} else if (!cos17_rkpvb_elf_sym_delta(f, cos17_rkpvb_target_sym, &delta)) {
+			cos17_rkpvb_cache_sb = ino->i_sb;
+			cos17_rkpvb_cache_dev = ino->i_sb ? ino->i_sb->s_dev : 0;
+			cos17_rkpvb_cache_ino = ino->i_ino;
+			cos17_rkpvb_cache_size = i_size_read(ino);
+			cos17_rkpvb_cache_mtime = ino->i_mtime;
+			cos17_rkpvb_cache_delta = delta;
+			cos17_rkpvb_cache_valid = true;
+			ok = true;
+		}
+		mutex_unlock(&cos17_rkpvb_resolve_lock);
+		fput(f);
+
+		if (ok) {
+			va = base + delta;
+			if ((va & 3UL) == 0 && cos17_rkpvb_user_range_ok(va, 4))
+				return va;
+		}
+	}
+	return 0;
+}
+
+/* ---- per-task hardware breakpoint arming & dead-task reaping ---- */
+struct cos17_rkpvb_armed {
+	struct list_head node;
+	struct perf_event *bp;
+	struct task_struct *task;
+};
+
+static LIST_HEAD(cos17_rkpvb_armed_list);
+static DEFINE_MUTEX(cos17_rkpvb_armed_lock);
+static int cos17_rkpvb_armed_count;
+
+static void cos17_rkpvb_reap_work_fn(struct work_struct *work);
+static DECLARE_DELAYED_WORK(cos17_rkpvb_reap_work, cos17_rkpvb_reap_work_fn);
+
+static void cos17_rkpvb_arm_free_locked(struct cos17_rkpvb_armed *a)
+{
+	list_del(&a->node);
+	if (cos17_rkpvb_armed_count > 0)
+		cos17_rkpvb_armed_count--;
+	if (a->bp)
+		unregister_hw_breakpoint(a->bp);
+	put_task_struct(a->task);
+	kfree(a);
+}
+
+static void cos17_rkpvb_reap_dead(void)
+{
+	struct cos17_rkpvb_armed *a, *tmp;
+
+	list_for_each_entry_safe(a, tmp, &cos17_rkpvb_armed_list, node) {
+		if (a->task->exit_state || !pid_alive(a->task))
+			cos17_rkpvb_arm_free_locked(a);
+	}
+}
+
+static void cos17_rkpvb_reap_work_fn(struct work_struct *work)
+{
+	bool more;
+
+	mutex_lock(&cos17_rkpvb_armed_lock);
+	cos17_rkpvb_reap_dead();
+	more = cos17_rkpvb_armed_count > 0;
+	mutex_unlock(&cos17_rkpvb_armed_lock);
+
+	if (more)
+		schedule_delayed_work(&cos17_rkpvb_reap_work,
+				      COS17_RKPVB_REAP_DELAY);
+}
+
+static bool cos17_rkpvb_is_armed_locked(struct task_struct *task)
+{
+	struct cos17_rkpvb_armed *it;
+
+	list_for_each_entry(it, &cos17_rkpvb_armed_list, node) {
+		if (it->task == task)
+			return true;
+	}
+	return false;
+}
+
+static void cos17_rkpvb_arm_task(struct task_struct *task, unsigned long va)
+{
+	struct perf_event_attr attr;
+	struct cos17_rkpvb_armed *a;
+	struct perf_event *bp;
+	bool keep = false;
+
+	if (!va || (task->flags & PF_EXITING))
+		return;
+
+	mutex_lock(&cos17_rkpvb_armed_lock);
+	cos17_rkpvb_reap_dead();
+	if (cos17_rkpvb_is_armed_locked(task) ||
+	    cos17_rkpvb_armed_count >= COS17_RKPVB_MAX_ARMED) {
+		mutex_unlock(&cos17_rkpvb_armed_lock);
+		return;
+	}
+	mutex_unlock(&cos17_rkpvb_armed_lock);
+
+	a = kzalloc(sizeof(*a), GFP_KERNEL);
+	if (!a)
+		return;
+
+	hw_breakpoint_init(&attr);
+	attr.bp_addr = va;
+	attr.bp_len = HW_BREAKPOINT_LEN_4;
+	attr.bp_type = HW_BREAKPOINT_X;
+
+	bp = register_user_hw_breakpoint(&attr, cos17_rkpvb_bp_handler, NULL, task);
+	if (IS_ERR_OR_NULL(bp)) {
+		kfree(a);
+		return;
+	}
+
+	get_task_struct(task);
+	a->bp = bp;
+	a->task = task;
+
+	mutex_lock(&cos17_rkpvb_armed_lock);
+	if (!cos17_rkpvb_is_armed_locked(task) &&
+	    cos17_rkpvb_armed_count < COS17_RKPVB_MAX_ARMED) {
+		list_add(&a->node, &cos17_rkpvb_armed_list);
+		cos17_rkpvb_armed_count++;
+		keep = true;
+	}
+	mutex_unlock(&cos17_rkpvb_armed_lock);
+
+	if (keep) {
+		schedule_delayed_work(&cos17_rkpvb_reap_work,
+				      COS17_RKPVB_REAP_DELAY);
+	} else {
+		unregister_hw_breakpoint(bp);
+		put_task_struct(task);
+		kfree(a);
+	}
+}
+
+static void cos17_rkpvb_arm_tw(struct callback_head *head)
+{
+	unsigned long va = 0;
+	u64 born;
+
+	if (current->flags & PF_EXITING)
+		goto out;
+
+	born = cos17_rkpvb_proc_born(current);
+	cos17_rkpvb_tgid_state(current->tgid, born, &va);
+	if (!va) {
+		struct mm_struct *mm = get_task_mm(current);
+
+		if (mm) {
+			va = cos17_rkpvb_resolve_va(mm);
+			mmput(mm);
+		}
+		if (va)
+			cos17_rkpvb_set_tgid_va(current->tgid, born, va);
+	}
+	if (!va)
+		goto out;
+
+	cos17_rkpvb_arm_task(current, va);
+
+	if (current->pid == current->tgid) {
+		struct task_struct **siblings;
+
+		siblings = kcalloc(COS17_RKPVB_SCAN_MAX, sizeof(*siblings), GFP_KERNEL);
+		if (siblings) {
+			struct task_struct *t;
+			int n = 0, i;
+
+			rcu_read_lock();
+			for_each_thread(current, t) {
+				if (t == current)
+					continue;
+				if (n >= COS17_RKPVB_SCAN_MAX)
+					break;
+				if (!refcount_inc_not_zero(&t->usage))
+					continue;
+				siblings[n++] = t;
+			}
+			rcu_read_unlock();
+
+			for (i = 0; i < n; i++) {
+				if (!(siblings[i]->flags & PF_EXITING))
+					cos17_rkpvb_arm_task(siblings[i], va);
+				put_task_struct(siblings[i]);
+			}
+			kfree(siblings);
+		}
+	}
+
+out:
+	kfree(head);
+}
+
+static void cos17_rkpvb_queue_arm(struct task_struct *task)
+{
+	struct callback_head *tw;
+
+	tw = kzalloc(sizeof(*tw), GFP_ATOMIC);
+	if (!tw)
+		return;
+	init_task_work(tw, cos17_rkpvb_arm_tw);
+	if (task_work_add(task, tw, true))
+		kfree(tw);
+}
+
+/* ---- tracepoints (atomic context) ---- */
+static struct tracepoint *cos17_rkpvb_tp_rename_ptr;
+static struct tracepoint *cos17_rkpvb_tp_fork_ptr;
+
+static void cos17_rkpvb_tp_find(struct tracepoint *tp, void *priv)
+{
+	if (!strcmp(tp->name, "task_rename"))
+		cos17_rkpvb_tp_rename_ptr = tp;
+	else if (!strcmp(tp->name, "sched_process_fork"))
+		cos17_rkpvb_tp_fork_ptr = tp;
+}
+
+static void cos17_rkpvb_tp_rename(void *data, struct task_struct *task,
+				  const char *comm)
+{
+	char cbuf[TASK_COMM_LEN];
+	unsigned long va = 0;
+	u64 born;
+	char state;
+
+	if (task != current || current->in_execve)
+		return;
+	if (!cos17_rkpvb_is_app_uid(current_uid()))
+		return;
+	if (strscpy(cbuf, comm, sizeof(cbuf)) < 0)
+		cbuf[sizeof(cbuf) - 1] = '\0';
+	if (!cos17_rkpvb_comm_match(cbuf))
+		return;
+
+	born = cos17_rkpvb_proc_born(current);
+	state = cos17_rkpvb_tgid_state(current->tgid, born, &va);
+	if (state && va)
+		return;
+
+	cos17_rkpvb_set_tgid_state(current->tgid, born, 'U');
+	cos17_rkpvb_queue_arm(current);
+}
+
+static void cos17_rkpvb_tp_fork(void *data, struct task_struct *parent,
+				struct task_struct *child)
+{
+	if (child->tgid == child->pid)
+		return;
+	if (cos17_rkpvb_tgid_state(child->tgid, cos17_rkpvb_proc_born(child), NULL))
+		cos17_rkpvb_queue_arm(child);
+}
+
+static int __init cos17_rkpvb_init(void)
+{
+	int ret;
+
+	for_each_kernel_tracepoint(cos17_rkpvb_tp_find, NULL);
+	if (!cos17_rkpvb_tp_rename_ptr || !cos17_rkpvb_tp_fork_ptr)
+		return 0;
+
+	ret = tracepoint_probe_register(cos17_rkpvb_tp_rename_ptr,
+					(void *)cos17_rkpvb_tp_rename, NULL);
+	if (ret)
+		return 0;
+
+	ret = tracepoint_probe_register(cos17_rkpvb_tp_fork_ptr,
+					(void *)cos17_rkpvb_tp_fork, NULL);
+	if (ret) {
+		tracepoint_probe_unregister(cos17_rkpvb_tp_rename_ptr,
+					    (void *)cos17_rkpvb_tp_rename, NULL);
+		return 0;
+	}
+	return 0;
+}
+late_initcall(cos17_rkpvb_init);
+
+#endif /* CONFIG_ARM64 && CONFIG_HAVE_HW_BREAKPOINT && CONFIG_TRACEPOINTS */
+'''
+    with open(src_path, "w", encoding="utf-8") as f:
+        f.write(driver_src)
+    print(f"[PATCH] Installed built-in stealth RKP vb_state driver -> {src_path}")
+
+    def _mk(txt: str) -> str:
+        marker = "# COS17_RKPVB_BUILTIN"
+        if marker in txt:
+            return txt
+        if not txt.endswith("\n"):
+            txt += "\n"
+        return txt + f"{marker}\nobj-y += cos17_rkpvb.o\n"
+
+    patch_file(
+        os.path.join(kroot, "drivers/misc/Makefile"),
+        "wire built-in cos17_rkpvb.o into drivers/misc/Makefile",
+        _mk,
+    )
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--kernel-root", required=True)
+    ap.add_argument("--defconfig", default="taoyao_defconfig")
+    ap.add_argument("--localversion", default="-Arunika-COS17")
+    ap.add_argument("--coloros17-mode", action="store_true")
+    ap.add_argument("--ram-vm-tuning", action="store_true")
+    ap.add_argument("--enable-ksu-susfs", action="store_true")
+    ap.add_argument("--enable-nomount", action="store_true")
+    ap.add_argument("--enable-fgetpriority", action="store_true")
+    ap.add_argument("--enable-bbg", action="store_true")
+    ap.add_argument("--strip-debug", action="store_true")
+    args = ap.parse_args()
+
+    patch_driver_safety_fixes(args.kernel_root)
+    patch_compiler_warning_fixes(args.kernel_root)
+    patch_binder_freeze(args.kernel_root)
+    if args.enable_ksu_susfs:
+        patch_bakasu_54_compat(args.kernel_root)
+        patch_susfs_proc_fd(args.kernel_root)
+        patch_kallsyms_extra_hide(args.kernel_root)
+        patch_cos17_rkpvb(args.kernel_root)
+    if args.enable_nomount:
+        patch_nomount_stealth(args.kernel_root)
+    if args.enable_fgetpriority:
+        patch_fgetpriority_stealth(args.kernel_root)
+    if args.enable_bbg:
+        patch_bbg_safety(args.kernel_root)
+    if args.coloros17_mode:
+        patch_uts_510(args.kernel_root, args.localversion)
+        patch_coloros17_selinux_gate(args.kernel_root)
+    if args.ram_vm_tuning:
+        patch_ram_vm_zram(args.kernel_root)
+    if args.strip_debug:
+        patch_ikconfig_app_stealth(args.kernel_root)
+        patch_proc_version_app_stealth(args.kernel_root)
+    apply_defconfig_tweaks(args.kernel_root, args)
+
+
+if __name__ == "__main__":
+    main()
