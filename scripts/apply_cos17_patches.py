@@ -2671,6 +2671,164 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(ft_ex_path):
         patch_file(ft_ex_path, "focaltech_ex_fun.c ta_buf UAF, procfs 0600 & bounds fix", _focaltech_ex_fun)
 
+    # 14. drivers/input/misc/aw8622x_haptic/aw8624.c:
+    #     fix ZERO_SIZE_PTR crash on len == 0, unbounded kzalloc, and copy_from_user leak
+    def _aw8624_chardev(txt: str) -> str:
+        marker = "/* COS17_AW8624_CHARDEV_FIX */"
+        if marker in txt:
+            return txt
+
+        rd_old = (
+            "static ssize_t aw8624_file_read(struct file *filp, char *buff, size_t len,\n"
+            "\t\t\t\tloff_t *offset)\n"
+            "{\n"
+            "\tstruct aw8624 *aw8624 = (struct aw8624 *)filp->private_data;\n"
+            "\tint ret = 0;\n"
+            "\tint i = 0;\n"
+            "\tunsigned char reg_val = 0;\n"
+            "\tunsigned char *pbuff = NULL;\n"
+            '\tpr_info("%s: enter\\n", __func__);\n'
+            "\tmutex_lock(&aw8624->lock);\n\n"
+            '\tdev_info(aw8624->dev, "%s: len=%zu\\n", __func__, len);\n\n'
+            "\tswitch (aw8624->fileops.cmd) {\n"
+            "\tcase AW8624_HAPTIC_CMD_READ_REG:\n"
+            "\t\tpbuff = (unsigned char *)kzalloc(len, GFP_KERNEL);\n"
+            "\t\tif (pbuff != NULL) {\n"
+            "\t\t\tfor (i = 0; i < len; i++) {\n"
+            "\t\t\t\taw8624_i2c_read(aw8624, aw8624->fileops.reg + i,\n"
+            "\t\t\t\t\t\t&reg_val);\n"
+            "\t\t\t\tpbuff[i] = reg_val;\n"
+            "\t\t\t}\n"
+            "\t\t\tfor (i = 0; i < len; i++) {\n"
+            '\t\t\t\tdev_info(aw8624->dev, "%s: pbuff[%d]=0x%02x\\n",\n'
+            "\t\t\t\t\t __func__, i, pbuff[i]);\n"
+            "\t\t\t}\n"
+            "\t\t\tret = copy_to_user(buff, pbuff, len);\n"
+            "\t\t\tif (ret) {\n"
+            '\t\t\t\tdev_err(aw8624->dev, "%s: copy to user fail\\n",\n'
+            "\t\t\t\t\t__func__);\n"
+            "\t\t\t}\n"
+            "\t\t\tkfree(pbuff);\n"
+            "\t\t} else {\n"
+            '\t\t\tdev_err(aw8624->dev, "%s: alloc memory fail\\n",\n'
+            "\t\t\t\t__func__);\n"
+            "\t\t}\n"
+            "\t\tbreak;\n"
+            "\tdefault:\n"
+            '\t\tdev_err(aw8624->dev, "%s, unknown cmd %d \\n", __func__,\n'
+            "\t\t\taw8624->fileops.cmd);\n"
+            "\t\tbreak;\n"
+            "\t}\n\n"
+            "\tmutex_unlock(&aw8624->lock);\n\n"
+            "\treturn len;\n"
+            "}"
+        )
+        rd_new = (
+            f"static ssize_t aw8624_file_read(struct file *filp, char *buff, size_t len, {marker}\n"
+            "\t\t\t\tloff_t *offset)\n"
+            "{\n"
+            "\tstruct aw8624 *aw8624 = (struct aw8624 *)filp->private_data;\n"
+            "\tint ret = 0;\n"
+            "\tint i = 0;\n"
+            "\tunsigned char reg_val = 0;\n"
+            "\tunsigned char *pbuff = NULL;\n\n"
+            '\tpr_info("%s: enter\\n", __func__);\n'
+            "\tif (!aw8624)\n"
+            "\t\treturn -ENODEV;\n"
+            "\tif (!len || len > PAGE_SIZE)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tmutex_lock(&aw8624->lock);\n\n"
+            '\tdev_info(aw8624->dev, "%s: len=%zu\\n", __func__, len);\n\n'
+            "\tswitch (aw8624->fileops.cmd) {\n"
+            "\tcase AW8624_HAPTIC_CMD_READ_REG:\n"
+            "\t\tpbuff = (unsigned char *)kzalloc(len, GFP_KERNEL);\n"
+            "\t\tif (pbuff != NULL) {\n"
+            "\t\t\tfor (i = 0; i < len; i++) {\n"
+            "\t\t\t\taw8624_i2c_read(aw8624, aw8624->fileops.reg + i,\n"
+            "\t\t\t\t\t\t&reg_val);\n"
+            "\t\t\t\tpbuff[i] = reg_val;\n"
+            "\t\t\t}\n"
+            "\t\t\tfor (i = 0; i < len; i++) {\n"
+            '\t\t\t\tdev_info(aw8624->dev, "%s: pbuff[%d]=0x%02x\\n",\n'
+            "\t\t\t\t\t __func__, i, pbuff[i]);\n"
+            "\t\t\t}\n"
+            "\t\t\tret = copy_to_user(buff, pbuff, len);\n"
+            "\t\t\tif (ret) {\n"
+            '\t\t\t\tdev_err(aw8624->dev, "%s: copy to user fail\\n",\n'
+            "\t\t\t\t\t__func__);\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t}\n"
+            "\t\t\tkfree(pbuff);\n"
+            "\t\t} else {\n"
+            '\t\t\tdev_err(aw8624->dev, "%s: alloc memory fail\\n",\n'
+            "\t\t\t\t__func__);\n"
+            "\t\t\tret = -ENOMEM;\n"
+            "\t\t}\n"
+            "\t\tbreak;\n"
+            "\tdefault:\n"
+            '\t\tdev_err(aw8624->dev, "%s, unknown cmd %d \\n", __func__,\n'
+            "\t\t\taw8624->fileops.cmd);\n"
+            "\t\tbreak;\n"
+            "\t}\n\n"
+            "\tmutex_unlock(&aw8624->lock);\n\n"
+            "\treturn ret ? (ssize_t)ret : (ssize_t)len;\n"
+            "}"
+        )
+        assert rd_old in txt, "Anchor aw8624_file_read not found in aw8624.c"
+        txt = txt.replace(rd_old, rd_new, 1)
+
+        wr_old = (
+            "static ssize_t aw8624_file_write(struct file *filp, const char *buff,\n"
+            "\t\t\t\t size_t len, loff_t *off)\n"
+            "{\n"
+            "\tstruct aw8624 *aw8624 = (struct aw8624 *)filp->private_data;\n"
+            "\tint i = 0;\n"
+            "\tint ret = 0;\n"
+            "\tunsigned char *pbuff = NULL;\n"
+            '\tpr_info("%s: enter\\n", __func__);\n'
+            "\tpbuff = (unsigned char *)kzalloc(len, GFP_KERNEL);\n"
+            "\tif (pbuff == NULL) {\n"
+            '\t\tdev_err(aw8624->dev, "%s: alloc memory fail\\n", __func__);\n'
+            "\t\treturn len;\n"
+            "\t}\n"
+            "\tret = copy_from_user(pbuff, buff, len);\n"
+            "\tif (ret) {\n"
+            '\t\tdev_err(aw8624->dev, "%s: copy from user fail\\n", __func__);\n'
+            "\t\treturn len;\n"
+            "\t}"
+        )
+        wr_new = (
+            "static ssize_t aw8624_file_write(struct file *filp, const char *buff,\n"
+            "\t\t\t\t size_t len, loff_t *off)\n"
+            "{\n"
+            "\tstruct aw8624 *aw8624 = (struct aw8624 *)filp->private_data;\n"
+            "\tint i = 0;\n"
+            "\tint ret = 0;\n"
+            "\tunsigned char *pbuff = NULL;\n\n"
+            '\tpr_info("%s: enter\\n", __func__);\n'
+            "\tif (!aw8624)\n"
+            "\t\treturn -ENODEV;\n"
+            "\tif (!len || len > PAGE_SIZE)\n"
+            "\t\treturn -EINVAL;\n\n"
+            "\tpbuff = (unsigned char *)kzalloc(len, GFP_KERNEL);\n"
+            "\tif (pbuff == NULL) {\n"
+            '\t\tdev_err(aw8624->dev, "%s: alloc memory fail\\n", __func__);\n'
+            "\t\treturn -ENOMEM;\n"
+            "\t}\n"
+            "\tret = copy_from_user(pbuff, buff, len);\n"
+            "\tif (ret) {\n"
+            '\t\tdev_err(aw8624->dev, "%s: copy from user fail\\n", __func__);\n'
+            "\t\tkfree(pbuff);\n"
+            "\t\treturn -EFAULT;\n"
+            "\t}"
+        )
+        assert wr_old in txt, "Anchor aw8624_file_write not found in aw8624.c"
+        return txt.replace(wr_old, wr_new, 1)
+
+    aw8624_path = os.path.join(kroot, "drivers/input/misc/aw8622x_haptic/aw8624.c")
+    if os.path.exists(aw8624_path):
+        patch_file(aw8624_path, "aw8624.c ZERO_SIZE_PTR crash & copy_from_user leak fix", _aw8624_chardev)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""

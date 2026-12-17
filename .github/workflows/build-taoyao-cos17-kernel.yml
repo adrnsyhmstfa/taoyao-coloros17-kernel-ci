@@ -312,6 +312,9 @@ jobs:
           if [ -f drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c ]; then
             grep -q 'COS17_FOCALTECH_EX_FUN_FIX' drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c
           fi
+          if [ -f drivers/input/misc/aw8622x_haptic/aw8624.c ]; then
+            grep -q 'COS17_AW8624_CHARDEV_FIX' drivers/input/misc/aw8622x_haptic/aw8624.c
+          fi
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
             grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config
