@@ -5382,6 +5382,153 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(tfa_strcpy_path):
         patch_file(tfa_strcpy_path, "tfa98xx.c rpc read/write count bounds & NULL fix", _tfa98xx_rpc)
 
+    # 31. Round 3 Display fixes: dsi_ctrl/dsi_phy/sde_dbg mutex deadlocks + mi_dsi_panel/sde_hw_catalog NULL deref
+    def _dsi_ctrl_mutex(txt: str) -> str:
+        marker = "/* COS17_DSI_CTRL_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\tif (rc) {\n"
+            "\t\t\tDSI_CTRL_ERR(dsi_ctrl->ctrl,\n"
+            '\t\t\t\t\t"failed to get io mem, rc = %d\\n", rc);\n'
+            "\t\t\treturn rc;\n"
+            "\t\t}"
+        )
+        new = (
+            "\t\tif (rc) {\n"
+            "\t\t\tDSI_CTRL_ERR(dsi_ctrl->ctrl,\n"
+            '\t\t\t\t\t"failed to get io mem, rc = %d\\n", rc);\n'
+            f"\t\t\tbreak; {marker}\n"
+            "\t\t}"
+        )
+        assert old in txt, "Anchor dsi_ctrl_get_io_resources not found in dsi_ctrl.c"
+        return txt.replace(old, new, 1)
+
+    dsi_ctrl_path = os.path.join(kroot, "techpack/display/msm/dsi/dsi_ctrl.c")
+    if os.path.exists(dsi_ctrl_path):
+        patch_file(dsi_ctrl_path, "dsi_ctrl.c mutex_unlock leak fix", _dsi_ctrl_mutex)
+
+    def _dsi_phy_mutex(txt: str) -> str:
+        marker = "/* COS17_DSI_PHY_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\tif (rc) {\n"
+            "\t\t\tDSI_PHY_ERR(dsi_phy->phy,\n"
+            '\t\t\t\t\t"failed to get io mem, rc = %d\\n", rc);\n'
+            "\t\t\treturn rc;\n"
+            "\t\t}"
+        )
+        new = (
+            "\t\tif (rc) {\n"
+            "\t\t\tDSI_PHY_ERR(dsi_phy->phy,\n"
+            '\t\t\t\t\t"failed to get io mem, rc = %d\\n", rc);\n'
+            f"\t\t\tbreak; {marker}\n"
+            "\t\t}"
+        )
+        assert old in txt, "Anchor dsi_phy_get_io_resources not found in dsi_phy.c"
+        return txt.replace(old, new, 1)
+
+    dsi_phy_path = os.path.join(kroot, "techpack/display/msm/dsi/dsi_phy.c")
+    if os.path.exists(dsi_phy_path):
+        patch_file(dsi_phy_path, "dsi_phy.c mutex_unlock leak fix", _dsi_phy_mutex)
+
+    def _sde_dbg_mutex(txt: str) -> str:
+        marker = "/* COS17_SDE_DBG_MUTEX_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tif (_sde_power_check(sde_dbg_base.dump_mode)) {\n"
+            "\t\trc = pm_runtime_get_sync(sde_dbg_base.dev);\n"
+            "\t\tif (rc < 0) {\n"
+            '\t\t\tpr_err("failed to enable power %d\\n", rc);\n'
+            "\t\t\treturn;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        new = (
+            "\tif (_sde_power_check(sde_dbg_base.dump_mode)) {\n"
+            "\t\trc = pm_runtime_get_sync(sde_dbg_base.dev);\n"
+            "\t\tif (rc < 0) {\n"
+            '\t\t\tpr_err("failed to enable power %d\\n", rc);\n'
+            f"\t\t\tpm_runtime_put_noidle(sde_dbg_base.dev); {marker}\n"
+            "\t\t\tmutex_unlock(&sde_dbg_base.mutex);\n"
+            "\t\t\treturn;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        assert old in txt, "Anchor _sde_dump_array not found in sde_dbg.c"
+        return txt.replace(old, new, 1)
+
+    sde_dbg_path = os.path.join(kroot, "techpack/display/msm/sde_dbg.c")
+    if os.path.exists(sde_dbg_path):
+        patch_file(sde_dbg_path, "sde_dbg.c mutex_unlock leak fix", _sde_dbg_mutex)
+
+    def _midsi_nolp_null(txt: str) -> str:
+        marker = "/* COS17_MIDSI_NOLP_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tstruct mi_dsi_panel_cfg *mi_cfg;\n"
+            "\tstruct dsi_cmd_desc *cmds = NULL;\n"
+            "\tstruct dsi_display_mode_priv_info *priv_info = panel->cur_mode->priv_info;\n"
+            "\tu8 *tx_buf;\n"
+            "\tu32 bl_index;\n"
+            "\tint rc = 0;\n\n"
+            "\tif (!panel) {\n"
+            '\t\tDISP_ERROR("invalid params\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}"
+        )
+        new = (
+            "\tstruct mi_dsi_panel_cfg *mi_cfg;\n"
+            "\tstruct dsi_cmd_desc *cmds = NULL;\n"
+            "\tstruct dsi_display_mode_priv_info *priv_info;\n"
+            "\tu8 *tx_buf;\n"
+            "\tu32 bl_index;\n"
+            "\tint rc = 0;\n\n"
+            f"\tif (!panel || !panel->cur_mode || !panel->cur_mode->priv_info) {{ {marker}\n"
+            '\t\tDISP_ERROR("invalid params\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n"
+            "\tpriv_info = panel->cur_mode->priv_info;"
+        )
+        assert old in txt, "Anchor mi_dsi_panel_nolp_set_backlight not found in mi_dsi_panel.c"
+        return txt.replace(old, new, 1)
+
+    if os.path.exists(midsi_panel_path):
+        patch_file(midsi_panel_path, "mi_dsi_panel.c nolp cur_mode/priv_info NULL fix", _midsi_nolp_null)
+
+    def _sde_catalog_null(txt: str) -> str:
+        marker = "/* COS17_SDE_CATALOG_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tstruct sde_sc_cfg *sc_cfg = sde_cfg->sc_cfg;\n"
+            "\tstruct device_node *llcc_node;\n"
+            "\tint rc = 0;\n\n"
+            "\tif (!sde_cfg) {\n"
+            '\t\tSDE_ERROR("invalid argument\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}"
+        )
+        new = (
+            "\tstruct sde_sc_cfg *sc_cfg;\n"
+            "\tstruct device_node *llcc_node;\n"
+            "\tint rc = 0;\n\n"
+            "\tif (!sde_cfg) {\n"
+            '\t\tSDE_ERROR("invalid argument\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n"
+            f"\tsc_cfg = sde_cfg->sc_cfg; {marker}"
+        )
+        assert old in txt, "Anchor sde_cache_parse_dt not found in sde_hw_catalog.c"
+        return txt.replace(old, new, 1)
+
+    sde_cat_path = os.path.join(kroot, "techpack/display/msm/sde/sde_hw_catalog.c")
+    if os.path.exists(sde_cat_path):
+        patch_file(sde_cat_path, "sde_hw_catalog.c sde_cfg deref before NULL fix", _sde_catalog_null)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
