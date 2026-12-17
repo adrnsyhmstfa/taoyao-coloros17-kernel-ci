@@ -8653,6 +8653,43 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(mi_hwconf_path):
         patch_file(mi_hwconf_path, "mi_hwconf_manager.c use scnprintf in hw_item_print", _mi_hwconf_scnprintf)
 
+    def _socinfo_images_scnprintf(txt: str) -> str:
+        marker = "/* COS17_SOCINFO_IMAGES_SCNPRINTF_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            '\t\tpos += snprintf(buf + pos, PAGE_SIZE - pos, "%d:\\n",\n'
+            "\t\t\timage);\n"
+            "\t\tpos += snprintf(buf + pos, PAGE_SIZE - pos,\n"
+            '\t\t\t"\\tCRM:\\t\\t%-.75s\\n", image_address);\n'
+            "\t\tpos += snprintf(buf + pos, PAGE_SIZE - pos,\n"
+            '\t\t\t"\\tVariant:\\t%-.20s\\n",\n'
+            "\t\t\timage_address + SMEM_IMAGE_VERSION_VARIANT_OFFSET);\n"
+            "\t\tpos += snprintf(buf + pos, PAGE_SIZE - pos,\n"
+            '\t\t\t"\\tVersion:\\t%-.33s\\n",\n'
+            "\t\t\timage_address + SMEM_IMAGE_VERSION_OEM_OFFSET);"
+        )
+        new = (
+            f"\t\tif (pos >= PAGE_SIZE - 1) {marker}\n"
+            "\t\t\tbreak;\n"
+            '\t\tpos += scnprintf(buf + pos, PAGE_SIZE - pos, "%d:\\n",\n'
+            "\t\t\timage);\n"
+            "\t\tpos += scnprintf(buf + pos, PAGE_SIZE - pos,\n"
+            '\t\t\t"\\tCRM:\\t\\t%-.75s\\n", image_address);\n'
+            "\t\tpos += scnprintf(buf + pos, PAGE_SIZE - pos,\n"
+            '\t\t\t"\\tVariant:\\t%-.20s\\n",\n'
+            "\t\t\timage_address + SMEM_IMAGE_VERSION_VARIANT_OFFSET);\n"
+            "\t\tpos += scnprintf(buf + pos, PAGE_SIZE - pos,\n"
+            '\t\t\t"\\tVersion:\\t%-.33s\\n",\n'
+            "\t\t\timage_address + SMEM_IMAGE_VERSION_OEM_OFFSET);"
+        )
+        assert txt.count(old) == 1, "Anchor msm_get_images not unique in socinfo.c"
+        return txt.replace(old, new, 1)
+
+    socinfo_path = os.path.join(kroot, "drivers/soc/qcom/socinfo.c")
+    if os.path.exists(socinfo_path):
+        patch_file(socinfo_path, "socinfo.c prevent PAGE_SIZE overflow in msm_get_images", _socinfo_images_scnprintf)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
