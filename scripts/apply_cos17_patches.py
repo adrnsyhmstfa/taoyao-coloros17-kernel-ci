@@ -5826,6 +5826,204 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(aw8624_path):
         patch_file(aw8624_path, "aw8624.c ioctl mutex_unlock leak fix", _aw8624_ioctl_mutex)
 
+    # 35. Round 3 Touch fixes: goodix palm NULL deref, focaltech sysfs/test safety, xiaomi_touch KASLR leak
+    def _goodix_palm_null(txt: str) -> str:
+        marker = "/* COS17_GOODIX_PALM_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "static int goodix_palm_sensor_write(int value)\n"
+            "{\n"
+            "\tstruct goodix_ts_hw_ops *hw_ops = goodix_core_data->hw_ops;\n"
+            "\tint ret = 0;\n\n"
+            '\tts_info("palm sensor value : %d", value);\n'
+            "\tif (!goodix_core_data) {\n"
+            '\t\tts_err("goodix core data os NULL");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tgoodix_core_data->palm_status = value;\n"
+            "\tif (goodix_core_data->work_status == TP_NORMAL)\n"
+            "\t\tret = hw_ops->palm_on(goodix_core_data, !!value);\n\n"
+            "\treturn ret;\n"
+            "}"
+        )
+        new = (
+            "static int goodix_palm_sensor_write(int value)\n"
+            "{\n"
+            f"\tstruct goodix_ts_hw_ops *hw_ops; {marker}\n"
+            "\tint ret = 0;\n\n"
+            '\tts_info("palm sensor value : %d", value);\n'
+            "\tif (!goodix_core_data) {\n"
+            '\t\tts_err("goodix core data os NULL");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n"
+            "\thw_ops = goodix_core_data->hw_ops;\n\n"
+            "\tgoodix_core_data->palm_status = value;\n"
+            "\tif (goodix_core_data->work_status == TP_NORMAL && hw_ops && hw_ops->palm_on)\n"
+            "\t\tret = hw_ops->palm_on(goodix_core_data, !!value);\n\n"
+            "\treturn ret;\n"
+            "}"
+        )
+        assert old in txt, "Anchor goodix_palm_sensor_write not found in goodix_ts_core.c"
+        return txt.replace(old, new, 1)
+
+    goodix_palm_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_ts_core.c")
+    if os.path.exists(goodix_palm_path):
+        patch_file(goodix_palm_path, "goodix_ts_core.c goodix_palm_sensor_write NULL fix", _goodix_palm_null)
+
+    def _fts_printbuf_null(txt: str) -> str:
+        marker = "/* COS17_FOCALTECH_PRINTBUF_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "    tmpbuf = kzalloc(tmplen, GFP_KERNEL);\n\n"
+            "    for (i = 0; i < length; i = i + tmpline) {"
+        )
+        new = (
+            "    tmpbuf = kzalloc(tmplen, GFP_KERNEL);\n"
+            f"    if (!tmpbuf) {marker}\n"
+            "        return;\n\n"
+            "    for (i = 0; i < length; i = i + tmpline) {"
+        )
+        assert old in txt, "Anchor print_buffer kzalloc not found in focaltech_test.c"
+        return txt.replace(old, new, 1)
+
+    fts_test_r3_path = os.path.join(kroot, "drivers/input/touchscreen/focaltech_3680/focaltech_test/focaltech_test.c")
+    if os.path.exists(fts_test_r3_path):
+        patch_file(fts_test_r3_path, "focaltech_test.c print_buffer NULL check fix", _fts_printbuf_null)
+
+    def _fts_sysfs_safety(txt: str) -> str:
+        marker = "/* COS17_FOCALTECH_SYSFS_SAFETY_FIX */"
+        if marker in txt:
+            return txt
+        irq_old = (
+            "static ssize_t fts_irq_show(\n"
+            "    struct device *dev, struct device_attribute *attr, char *buf)\n"
+            "{\n"
+            "    ssize_t count = 0;\n"
+            "    struct fts_ts_data *ts_data = dev_get_drvdata(dev);\n"
+            "    struct irq_desc *desc = irq_to_desc(ts_data->irq);\n\n"
+            '    count = snprintf(buf, PAGE_SIZE, "irq_depth:%d\\n", desc->depth);'
+        )
+        irq_new = (
+            "static ssize_t fts_irq_show(\n"
+            "    struct device *dev, struct device_attribute *attr, char *buf)\n"
+            "{\n"
+            f"    ssize_t count = 0; {marker}\n"
+            "    struct fts_ts_data *ts_data = dev_get_drvdata(dev);\n"
+            "    struct irq_desc *desc = irq_to_desc(ts_data->irq);\n\n"
+            "    if (!desc)\n"
+            "        return -EINVAL;\n\n"
+            '    count = scnprintf(buf, PAGE_SIZE, "irq_depth:%d\\n", desc->depth);'
+        )
+        assert irq_old in txt, "Anchor fts_irq_show not found in focaltech_ex_fun.c"
+        txt = txt.replace(irq_old, irq_new, 1)
+
+        hex_old = (
+            "        if ((single >= '0') && (single <= '9')) {\n"
+            "            value += (single - '0') * base;\n"
+            "        } else if ((single >= 'a') && (single <= 'z')) {\n"
+            "            value += (single - 'a' + 10) * base;\n"
+            "        } else if ((single >= 'A') && (single <= 'Z')) {"
+        )
+        hex_new = (
+            "        if ((single >= '0') && (single <= '9')) {\n"
+            "            value += (single - '0') * base;\n"
+            "        } else if ((single >= 'a') && (single <= 'f')) {\n"
+            "            value += (single - 'a' + 10) * base;\n"
+            "        } else if ((single >= 'A') && (single <= 'F')) {"
+        )
+        assert hex_old in txt, "Anchor shex_to_int not found in focaltech_ex_fun.c"
+        txt = txt.replace(hex_old, hex_new, 1)
+
+        rw_old = (
+            "            } else {\n"
+            "                char reg;\n"
+            "                reg = rw_op.reg & 0xFF;\n\n"
+            "                rw_op.res = fts_read(&reg, 1, rw_op.opbuf, rw_op.len);\n"
+            "            }"
+        )
+        rw_new = (
+            "            } else if (rw_op.opbuf && rw_op.len > 0) {\n"
+            "                char reg;\n"
+            "                reg = rw_op.reg & 0xFF;\n\n"
+            "                rw_op.res = fts_read(&reg, 1, rw_op.opbuf, rw_op.len);\n"
+            "            } else {\n"
+            "                rw_op.res = -EINVAL;\n"
+            "            }"
+        )
+        assert rw_old in txt, "Anchor fts_tprwreg_store read not found in focaltech_ex_fun.c"
+        txt = txt.replace(rw_old, rw_new, 1)
+
+        wr_old = (
+            "            } else {\n"
+            "                rw_op.res = fts_write(rw_op.opbuf, rw_op.len);\n"
+            "            }"
+        )
+        wr_new = (
+            "            } else if (rw_op.opbuf && rw_op.len > 0) {\n"
+            "                rw_op.res = fts_write(rw_op.opbuf, rw_op.len);\n"
+            "            } else {\n"
+            "                rw_op.res = -EINVAL;\n"
+            "            }"
+        )
+        assert wr_old in txt, "Anchor fts_tprwreg_store write not found in focaltech_ex_fun.c"
+        txt = txt.replace(wr_old, wr_new, 1)
+
+        assert "snprintf(buf + count, PAGE_SIZE," in txt, "Anchor snprintf(buf + count, PAGE_SIZE, missing in focaltech_ex_fun.c"
+        txt = txt.replace("snprintf(buf + count, PAGE_SIZE,", "scnprintf(buf + count, PAGE_SIZE - count,")
+        txt = txt.replace("snprintf(buf, PAGE_SIZE,", "scnprintf(buf, PAGE_SIZE,")
+        return txt
+
+    fts_ex_fun_r3_path = os.path.join(kroot, "drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c")
+    if os.path.exists(fts_ex_fun_r3_path):
+        patch_file(fts_ex_fun_r3_path, "focaltech_ex_fun.c sysfs scnprintf, desc NULL, shex & rw_op fix", _fts_sysfs_safety)
+
+    def _fts_ex_mode_scnprintf(txt: str) -> str:
+        marker = "/* COS17_FOCALTECH_SCNPRINTF_FIX */"
+        if marker in txt:
+            return txt
+        assert "snprintf(buf + count, PAGE_SIZE," in txt, "Anchor snprintf missing in focaltech_ex_mode.c"
+        txt = txt.replace(
+            "static ssize_t fts_glove_mode_show(",
+            f"static ssize_t fts_glove_mode_show( {marker}",
+            1,
+        )
+        return txt.replace("snprintf(buf + count, PAGE_SIZE,", "scnprintf(buf + count, PAGE_SIZE - count,")
+
+    fts_ex_mode_path = os.path.join(kroot, "drivers/input/touchscreen/focaltech_3680/focaltech_ex_mode.c")
+    if os.path.exists(fts_ex_mode_path):
+        patch_file(fts_ex_mode_path, "focaltech_ex_mode.c scnprintf PAGE_SIZE - count fix", _fts_ex_mode_scnprintf)
+
+    def _fts_gesture_scnprintf(txt: str) -> str:
+        marker = "/* COS17_FOCALTECH_SCNPRINTF_FIX */"
+        if marker in txt:
+            return txt
+        assert "snprintf(buf + count, PAGE_SIZE," in txt, "Anchor snprintf missing in focaltech_gesture.c"
+        txt = txt.replace(
+            "static ssize_t fts_gesture_show(",
+            f"static ssize_t fts_gesture_show( {marker}",
+            1,
+        )
+        txt = txt.replace("snprintf(buf + count, PAGE_SIZE,", "scnprintf(buf + count, PAGE_SIZE - count,")
+        return txt.replace("snprintf(buf, PAGE_SIZE,", "scnprintf(buf, PAGE_SIZE,")
+
+    fts_gesture_path = os.path.join(kroot, "drivers/input/touchscreen/focaltech_3680/focaltech_gesture.c")
+    if os.path.exists(fts_gesture_path):
+        patch_file(fts_gesture_path, "focaltech_gesture.c scnprintf PAGE_SIZE - count fix", _fts_gesture_scnprintf)
+
+    def _xiaomi_touch_no_kaslr_leak(txt: str) -> str:
+        marker = "/* COS17_XIAOMI_TOUCH_NO_KASLR_LEAK */"
+        if marker in txt:
+            return txt
+        old = '\tpr_info("%s: kernel base:%lld, phy base:%lld\\n", __func__,\t(unsigned long)pdata->raw_data, (unsigned long)pdata->phy_base);'
+        assert old in txt, "Anchor raw_data/phy_base pr_info not found in xiaomi_touch.c"
+        return txt.replace(old, f"\t{marker}", 1)
+
+    xiaomi_touch_r3_path = os.path.join(kroot, "drivers/input/touchscreen/xiaomi/xiaomi_touch.c")
+    if os.path.exists(xiaomi_touch_r3_path):
+        patch_file(xiaomi_touch_r3_path, "xiaomi_touch.c strip raw kernel/phys addr dmesg leak", _xiaomi_touch_no_kaslr_leak)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""

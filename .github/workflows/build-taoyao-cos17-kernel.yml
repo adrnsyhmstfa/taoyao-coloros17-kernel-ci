@@ -291,6 +291,7 @@ jobs:
             grep -q 'COS17_GOODIX_INSPECT_STACK_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_inspect.c
             grep -q 'COS17_GOODIX_TOOLS_ZERO_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_tools.c
             grep -q 'COS17_GOODIX_FWUPDATE_FIX' drivers/input/touchscreen/goodix_9916/goodix_brl_fwupdate.c
+            grep -q 'COS17_GOODIX_PALM_NULL_FIX' drivers/input/touchscreen/goodix_9916/goodix_ts_core.c
           fi
           if [ -f drivers/soc/qcom/spss_utils.c ]; then
             grep -q 'COS17_SPSS_CFU_FIX' drivers/soc/qcom/spss_utils.c
@@ -298,6 +299,7 @@ jobs:
           if [ -f drivers/input/touchscreen/xiaomi/xiaomi_touch.c ]; then
             grep -q 'COS17_XIAOMI_TOUCH_IOCTL_FIX' drivers/input/touchscreen/xiaomi/xiaomi_touch.c
             grep -q 'COS17_XIAOMI_TOUCH_HARDEN_FIX' drivers/input/touchscreen/xiaomi/xiaomi_touch.c
+            grep -q 'COS17_XIAOMI_TOUCH_NO_KASLR_LEAK' drivers/input/touchscreen/xiaomi/xiaomi_touch.c
           fi
           if [ -f drivers/media/rc/ir-spi-xiaomi.c ]; then
             grep -q 'COS17_IR_SPI_XIAOMI_FIX' drivers/media/rc/ir-spi-xiaomi.c
@@ -319,6 +321,9 @@ jobs:
           fi
           if [ -f drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c ]; then
             grep -q 'COS17_FOCALTECH_EX_FUN_FIX' drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c
+            grep -q 'COS17_FOCALTECH_SYSFS_SAFETY_FIX' drivers/input/touchscreen/focaltech_3680/focaltech_ex_fun.c
+            grep -q 'COS17_FOCALTECH_SCNPRINTF_FIX' drivers/input/touchscreen/focaltech_3680/focaltech_ex_mode.c
+            grep -q 'COS17_FOCALTECH_SCNPRINTF_FIX' drivers/input/touchscreen/focaltech_3680/focaltech_gesture.c
           fi
           if [ -f drivers/input/misc/aw8622x_haptic/aw8624.c ]; then
             grep -q 'COS17_AW8624_CHARDEV_FIX' drivers/input/misc/aw8622x_haptic/aw8624.c
@@ -355,6 +360,7 @@ jobs:
           fi
           if [ -f drivers/input/touchscreen/focaltech_3680/focaltech_test/focaltech_test.c ]; then
             grep -q 'COS17_FOCALTECH_SELFTEST_FIX' drivers/input/touchscreen/focaltech_3680/focaltech_test/focaltech_test.c
+            grep -q 'COS17_FOCALTECH_PRINTBUF_NULL_FIX' drivers/input/touchscreen/focaltech_3680/focaltech_test/focaltech_test.c
           fi
           if [ -f drivers/thermal/mi_thermal_interface.c ]; then
             grep -q 'COS17_MI_THERMAL_FIX' drivers/thermal/mi_thermal_interface.c
