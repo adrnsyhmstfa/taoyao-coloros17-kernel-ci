@@ -335,6 +335,11 @@ jobs:
             grep -q 'COS17_ELLIPTIC_US_IO_FIX' techpack/audio/dsp/elliptic/io_modules/userspace/elliptic_data_userspace_io.c
             grep -q 'COS17_ELLIPTIC_US_CTRL_FIX' techpack/audio/dsp/elliptic/io_modules/userspace/elliptic_data_userspace_ctrl.c
           fi
+          if [ -f techpack/camera/drivers/cam_sensor_module/cam_actuator/cam_actuator_core.c ]; then
+            grep -q 'COS17_CAM_ACTUATOR_CFU_FIX' techpack/camera/drivers/cam_sensor_module/cam_actuator/cam_actuator_core.c
+            grep -q 'COS17_CAM_CSIPHY_CFU_FIX' techpack/camera/drivers/cam_sensor_module/cam_csiphy/cam_csiphy_core.c
+            grep -q 'COS17_CAM_SENSOR_CFU_FIX' techpack/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_core.c
+          fi
           if [ -f net/ipv4/tcp_bbr2.c ]; then
             grep -q '^CONFIG_DEFAULT_FQ=y$' out/.config
             grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' out/.config

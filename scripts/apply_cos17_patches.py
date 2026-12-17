@@ -4736,6 +4736,139 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(goodix_core_proc_path):
         patch_file(goodix_core_proc_path, "goodix_ts_core.c 0440 procfs & rawdata bounds fix", _goodix_procfs)
 
+    # 21. techpack/camera/drivers/cam_sensor_module/*:
+    #     fix 5 dead copy_from_user < 0 checks and shadowed local rc in CAM_STOP_DEV
+    def _cam_actuator_cfu(txt: str) -> str:
+        marker = "/* COS17_CAM_ACTUATOR_CFU_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\trc = copy_from_user(&actuator_acq_dev,\n"
+            "\t\t\tu64_to_user_ptr(cmd->handle),\n"
+            "\t\t\tsizeof(actuator_acq_dev));\n"
+            "\t\tif (rc < 0) {\n"
+            '\t\t\tCAM_ERR(CAM_ACTUATOR, "Failed Copying from user\\n");\n'
+            "\t\t\tgoto release_mutex;\n"
+            "\t\t}"
+        )
+        new = (
+            f"\t\tif (copy_from_user(&actuator_acq_dev, {marker}\n"
+            "\t\t\tu64_to_user_ptr(cmd->handle),\n"
+            "\t\t\tsizeof(actuator_acq_dev))) {\n"
+            '\t\t\tCAM_ERR(CAM_ACTUATOR, "Failed Copying from user\\n");\n'
+            "\t\t\trc = -EFAULT;\n"
+            "\t\t\tgoto release_mutex;\n"
+            "\t\t}"
+        )
+        assert old in txt, "Anchor copy_from_user < 0 not found in cam_actuator_core.c"
+        return txt.replace(old, new, 1)
+
+    cam_act_path = os.path.join(kroot, "techpack/camera/drivers/cam_sensor_module/cam_actuator/cam_actuator_core.c")
+    if os.path.exists(cam_act_path):
+        patch_file(cam_act_path, "cam_actuator_core.c copy_from_user check fix", _cam_actuator_cfu)
+
+    def _cam_csiphy_cfu(txt: str) -> str:
+        marker = "/* COS17_CAM_CSIPHY_CFU_FIX */"
+        if marker in txt:
+            return txt
+        acq_old = (
+            "\t\trc = copy_from_user(&csiphy_acq_dev,\n"
+            "\t\t\tu64_to_user_ptr(cmd->handle),\n"
+            "\t\t\tsizeof(csiphy_acq_dev));\n"
+            "\t\tif (rc < 0) {\n"
+            '\t\t\tCAM_ERR(CAM_CSIPHY, "Failed copying from User");\n'
+            "\t\t\tgoto release_mutex;\n"
+            "\t\t}"
+        )
+        acq_new = (
+            f"\t\tif (copy_from_user(&csiphy_acq_dev, {marker}\n"
+            "\t\t\tu64_to_user_ptr(cmd->handle),\n"
+            "\t\t\tsizeof(csiphy_acq_dev))) {\n"
+            '\t\t\tCAM_ERR(CAM_CSIPHY, "Failed copying from User");\n'
+            "\t\t\trc = -EFAULT;\n"
+            "\t\t\tgoto release_mutex;\n"
+            "\t\t}"
+        )
+        assert acq_old in txt, "Anchor acq copy_from_user < 0 not found in cam_csiphy_core.c"
+        txt = txt.replace(acq_old, acq_new, 1)
+
+        stop_old = (
+            "\tcase CAM_STOP_DEV: {\n"
+            "\t\tint32_t offset, rc = 0;\n"
+            "\t\tstruct cam_start_stop_dev_cmd config;\n\n"
+            "\t\trc = copy_from_user(&config, (void __user *)cmd->handle,\n"
+            "\t\t\t\t\tsizeof(config));\n"
+            "\t\tif (rc < 0) {\n"
+            '\t\t\tCAM_ERR(CAM_CSIPHY, "Failed copying from User");\n'
+            "\t\t\tgoto release_mutex;\n"
+            "\t\t}"
+        )
+        stop_new = (
+            "\tcase CAM_STOP_DEV: {\n"
+            "\t\tint32_t offset;\n"
+            "\t\tstruct cam_start_stop_dev_cmd config;\n\n"
+            "\t\tif (copy_from_user(&config, (void __user *)cmd->handle,\n"
+            "\t\t\t\t\tsizeof(config))) {\n"
+            '\t\t\tCAM_ERR(CAM_CSIPHY, "Failed copying from User");\n'
+            "\t\t\trc = -EFAULT;\n"
+            "\t\t\tgoto release_mutex;\n"
+            "\t\t}"
+        )
+        assert stop_old in txt, "Anchor stop copy_from_user < 0 not found in cam_csiphy_core.c"
+        txt = txt.replace(stop_old, stop_new, 1)
+
+        start_old = (
+            "\t\trc = copy_from_user(&config, (void __user *)cmd->handle,\n"
+            "\t\t\tsizeof(config));\n"
+            "\t\tif (rc < 0) {\n"
+            '\t\t\tCAM_ERR(CAM_CSIPHY, "Failed copying from User");\n'
+            "\t\t\tgoto release_mutex;\n"
+            "\t\t}"
+        )
+        start_new = (
+            "\t\tif (copy_from_user(&config, (void __user *)cmd->handle,\n"
+            "\t\t\tsizeof(config))) {\n"
+            '\t\t\tCAM_ERR(CAM_CSIPHY, "Failed copying from User");\n'
+            "\t\t\trc = -EFAULT;\n"
+            "\t\t\tgoto release_mutex;\n"
+            "\t\t}"
+        )
+        assert start_old in txt, "Anchor start copy_from_user < 0 not found in cam_csiphy_core.c"
+        return txt.replace(start_old, start_new, 1)
+
+    cam_csiphy_path = os.path.join(kroot, "techpack/camera/drivers/cam_sensor_module/cam_csiphy/cam_csiphy_core.c")
+    if os.path.exists(cam_csiphy_path):
+        patch_file(cam_csiphy_path, "cam_csiphy_core.c copy_from_user & shadowed rc fix", _cam_csiphy_cfu)
+
+    def _cam_sensor_cfu(txt: str) -> str:
+        marker = "/* COS17_CAM_SENSOR_CFU_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\t\trc = copy_from_user(&sensor_acq_dev,\n"
+            "\t\t\tu64_to_user_ptr(cmd->handle),\n"
+            "\t\t\tsizeof(sensor_acq_dev));\n"
+            "\t\tif (rc < 0) {\n"
+            '\t\t\tCAM_ERR(CAM_SENSOR, "Failed Copying from user");\n'
+            "\t\t\tgoto release_mutex;\n"
+            "\t\t}"
+        )
+        new = (
+            f"\t\tif (copy_from_user(&sensor_acq_dev, {marker}\n"
+            "\t\t\tu64_to_user_ptr(cmd->handle),\n"
+            "\t\t\tsizeof(sensor_acq_dev))) {\n"
+            '\t\t\tCAM_ERR(CAM_SENSOR, "Failed Copying from user");\n'
+            "\t\t\trc = -EFAULT;\n"
+            "\t\t\tgoto release_mutex;\n"
+            "\t\t}"
+        )
+        assert old in txt, "Anchor copy_from_user < 0 not found in cam_sensor_core.c"
+        return txt.replace(old, new, 1)
+
+    cam_sens_path = os.path.join(kroot, "techpack/camera/drivers/cam_sensor_module/cam_sensor/cam_sensor_core.c")
+    if os.path.exists(cam_sens_path):
+        patch_file(cam_sens_path, "cam_sensor_core.c copy_from_user check fix", _cam_sensor_cfu)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
