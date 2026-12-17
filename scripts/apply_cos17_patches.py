@@ -8501,6 +8501,33 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(dai_q6_hdmi_path):
         patch_file(dai_q6_hdmi_path, "msm-dai-q6-hdmi-v2.c fix always-true dai_id != HDMI_RX || dai_id != HDMI_RX_MS check", _dai_q6_hdmi_cond)
 
+    def _bolero_pm_leak(txt: str) -> str:
+        marker = "/* COS17_BOLERO_PM_LEAK_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tif (priv->macro_params[VA_MACRO].dev) {\n"
+            "\t\tpm_runtime_get_sync(priv->macro_params[VA_MACRO].dev);\n"
+            "\t\tif (!bolero_check_core_votes(priv->macro_params[VA_MACRO].dev))\n"
+            "\t\t\tgoto ssr_err;\n"
+            "\t}"
+        )
+        new = (
+            "\tif (priv->macro_params[VA_MACRO].dev) {\n"
+            "\t\tpm_runtime_get_sync(priv->macro_params[VA_MACRO].dev);\n"
+            f"\t\tif (!bolero_check_core_votes(priv->macro_params[VA_MACRO].dev)) {{ {marker}\n"
+            "\t\t\tret = -EINVAL;\n"
+            "\t\t\tgoto err;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        assert txt.count(old) == 2, f"Expected 2 bolero_check_core_votes anchors in bolero-cdc.c, got {txt.count(old)}"
+        return txt.replace(old, new)
+
+    bolero_cdc_path = os.path.join(kroot, "techpack/audio/asoc/codecs/bolero/bolero-cdc.c")
+    if os.path.exists(bolero_cdc_path):
+        patch_file(bolero_cdc_path, "bolero-cdc.c fix pm_runtime refcount leak & rc=0 on core vote failure", _bolero_pm_leak)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
