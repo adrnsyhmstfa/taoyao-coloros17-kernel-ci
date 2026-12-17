@@ -9817,6 +9817,92 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(msm_lsm_list_path):
         patch_file(msm_lsm_list_path, "msm-lsm-client.c fix list_for_each_entry OOB cursor deref", _msm_lsm_list_cursor)
 
+    def _audio_multi_aac_safety(txt: str) -> str:
+        marker = "/* COS17_AUDIO_MULTI_AAC_FIX */"
+        if marker in txt:
+            return txt
+        pairs = [
+            (
+                "\t\tq6asm_cfg_aac_sel_mix_coef(audio->ac, *mix_coeff);\n"
+                "\t\tif (rc < 0)\n"
+                '\t\t\tpr_err("%s asm aac_sel_mix_coef failed rc=%d\\n",\n'
+                "\t\t\t\t __func__, rc);",
+                f"\t\trc = q6asm_cfg_aac_sel_mix_coef(audio->ac, *mix_coeff); {marker}\n"
+                "\t\tif (rc < 0)\n"
+                '\t\t\tpr_err("%s asm aac_sel_mix_coef failed rc=%d\\n",\n'
+                "\t\t\t\t __func__, rc);",
+            ),
+            (
+                "\t\tif (copy_from_user(&aac_config, (void *)arg,\n"
+                "\t\t\tsizeof(aac_config))) {\n"
+                '\t\t\tpr_err("%s: copy_from_user for AUDIO_SET_AAC_CONFIG failed\\n"\n'
+                "\t\t\t\t, __func__);\n"
+                "\t\t\trc = -EFAULT;\n"
+                "\t\t}\n"
+                "\t\trc = audio_ioctl_shared(file, cmd, &aac_config);",
+                "\t\tif (copy_from_user(&aac_config, (void *)arg,\n"
+                "\t\t\tsizeof(aac_config))) {\n"
+                '\t\t\tpr_err("%s: copy_from_user for AUDIO_SET_AAC_CONFIG failed\\n"\n'
+                "\t\t\t\t, __func__);\n"
+                "\t\t\trc = -EFAULT;\n"
+                "\t\t\tbreak;\n"
+                "\t\t}\n"
+                "\t\trc = audio_ioctl_shared(file, cmd, &aac_config);",
+            ),
+        ]
+        for idx, (old, new) in enumerate(pairs, 1):
+            assert txt.count(old) == 1, f"audio_multi_aac.c anchor pair {idx} count={txt.count(old)}"
+            txt = txt.replace(old, new, 1)
+        return txt
+
+    aac_multi_path = os.path.join(kroot, "techpack/audio/dsp/codecs/audio_multi_aac.c")
+    if os.path.exists(aac_multi_path):
+        patch_file(aac_multi_path, "audio_multi_aac.c fix stack leak on cfu fail & unassigned rc", _audio_multi_aac_safety)
+
+    def _smp2p_bounds(txt: str) -> str:
+        marker = "/* COS17_SMP2P_BOUNDS_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tchar buf[SMP2P_MAX_ENTRY_NAME];\n"
+            "\tu32 val;\n"
+            "\tint i;\n\n"
+            "\t/* Match newly created entries */\n"
+            "\tfor (i = smp2p->valid_entries; i < in->valid_entries; i++) {\n"
+            "\t\tlist_for_each_entry(entry, &smp2p->inbound, node) {\n"
+            "\t\t\tmemcpy(buf, in->entries[i].name, sizeof(buf));\n"
+            "\t\t\tif (!strcmp(buf, entry->name)) {\n"
+            "\t\t\t\tentry->value = &in->entries[i].value;\n"
+            "\t\t\t\tbreak;\n"
+            "\t\t\t}\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        new = (
+            f"\tchar buf[SMP2P_MAX_ENTRY_NAME + 1]; {marker}\n"
+            "\tu16 valid_entries;\n"
+            "\tu32 val;\n"
+            "\tint i;\n\n"
+            "\t/* Match newly created entries */\n"
+            "\tvalid_entries = min_t(u16, in->valid_entries, SMP2P_MAX_ENTRY);\n"
+            "\tfor (i = smp2p->valid_entries; i < valid_entries; i++) {\n"
+            "\t\tmemcpy(buf, in->entries[i].name, SMP2P_MAX_ENTRY_NAME);\n"
+            "\t\tbuf[SMP2P_MAX_ENTRY_NAME] = '\\0';\n"
+            "\t\tlist_for_each_entry(entry, &smp2p->inbound, node) {\n"
+            "\t\t\tif (!strcmp(buf, entry->name)) {\n"
+            "\t\t\t\tentry->value = &in->entries[i].value;\n"
+            "\t\t\t\tbreak;\n"
+            "\t\t\t}\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        assert txt.count(old) == 1, f"smp2p.c anchor count={txt.count(old)}"
+        return txt.replace(old, new, 1)
+
+    smp2p_path = os.path.join(kroot, "drivers/soc/qcom/smp2p.c")
+    if os.path.exists(smp2p_path):
+        patch_file(smp2p_path, "smp2p.c clamp valid_entries & NUL-terminate name buffer", _smp2p_bounds)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
