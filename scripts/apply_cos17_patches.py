@@ -7034,6 +7034,293 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(goodix_bounds_path):
         patch_file(goodix_bounds_path, "goodix_ts_core.c procfs/sysfs stack underflow, info leak & copy bounds fix", _goodix_proc_sysfs_bounds)
 
+    _is_err_fixes = [
+        (
+            "drivers/gpu/msm/adreno_a6xx.c",
+            "/* COS17_ADRENO_CPR_IS_ERR_FIX */",
+            "adreno_a6xx.c handle ERR_PTR from devm_ioremap_resource",
+            [(
+                "\t\tgx_cpr_virt = devm_ioremap_resource(&device->pdev->dev, res);\n"
+                "\t\tif (!gx_cpr_virt) {\n"
+                '\t\t\tdev_err(device->dev, "Failed to map GX CPR\\n");\n'
+                "\t\t\treturn;\n"
+                "\t\t}",
+                "\t\tgx_cpr_virt = devm_ioremap_resource(&device->pdev->dev, res);\n"
+                "\t\tif (IS_ERR_OR_NULL(gx_cpr_virt)) { /* COS17_ADRENO_CPR_IS_ERR_FIX */\n"
+                '\t\t\tdev_err(device->dev, "Failed to map GX CPR\\n");\n'
+                "\t\t\tgx_cpr_virt = NULL;\n"
+                "\t\t\treturn;\n"
+                "\t\t}",
+            )],
+        ),
+        (
+            "drivers/soc/qcom/subsys-pil-tz.c",
+            "/* COS17_PIL_ICC_IS_ERR_FIX */",
+            "subsys-pil-tz.c handle ERR_PTR from of_icc_get",
+            [(
+                "\td->bus_client = of_icc_get(&pdev->dev, NULL);\n"
+                "\tif (!d->bus_client)\n"
+                '\t\tpr_warn("%s: Unable to register bus client\\n", __func__);\n\n'
+                "\treturn 0;",
+                "\td->bus_client = of_icc_get(&pdev->dev, NULL);\n"
+                "\tif (IS_ERR(d->bus_client)) { /* COS17_PIL_ICC_IS_ERR_FIX */\n"
+                "\t\tint rc = PTR_ERR(d->bus_client);\n\n"
+                '\t\tpr_warn("%s: Unable to register bus client (%d)\\n", __func__, rc);\n'
+                "\t\td->bus_client = NULL;\n"
+                "\t\tif (rc == -EPROBE_DEFER)\n"
+                "\t\t\treturn rc;\n"
+                "\t} else if (!d->bus_client) {\n"
+                '\t\tpr_warn("%s: Unable to register bus client\\n", __func__);\n'
+                "\t}\n\n"
+                "\treturn 0;",
+            )],
+        ),
+        (
+            "drivers/soc/qcom/fsa4480-i2c.c",
+            "/* COS17_FSA4480_IS_ERR_FIX */",
+            "fsa4480-i2c.c handle ERR_PTR from iio_channel_get and set error rc",
+            [(
+                '\t\tfsa_priv->iio_ch = iio_channel_get(fsa_priv->dev, "typec_mode");\n'
+                "\t\tif (!fsa_priv->iio_ch) {\n"
+                "\t\t\tdev_err(fsa_priv->dev,\n"
+                '\t\t\t\t"%s: iio_channel_get failed for typec_mode\\n",\n'
+                "\t\t\t\t__func__);\n"
+                "\t\t\tgoto err_supply;\n"
+                "\t\t}",
+                '\t\tfsa_priv->iio_ch = iio_channel_get(fsa_priv->dev, "typec_mode");\n'
+                "\t\tif (IS_ERR_OR_NULL(fsa_priv->iio_ch)) { /* COS17_FSA4480_IS_ERR_FIX */\n"
+                "\t\t\trc = fsa_priv->iio_ch ? PTR_ERR(fsa_priv->iio_ch) : -EINVAL;\n"
+                "\t\t\tfsa_priv->iio_ch = NULL;\n"
+                "\t\t\tdev_err(fsa_priv->dev,\n"
+                '\t\t\t\t"%s: iio_channel_get failed for typec_mode: %d\\n",\n'
+                "\t\t\t\t__func__, rc);\n"
+                "\t\t\tgoto err_supply;\n"
+                "\t\t}",
+            )],
+        ),
+        (
+            "drivers/clk/qcom/gdsc-regulator.c",
+            "/* COS17_GDSC_REGMAP_IS_ERR_FIX */",
+            "gdsc-regulator.c handle ERR_PTR from devm_regmap_init_mmio",
+            [(
+                "\tsc->regmap = devm_regmap_init_mmio(dev, sc->gdscr, &gdsc_regmap_config);\n"
+                "\tif (!sc->regmap) {\n"
+                '\t\tdev_err(dev, "Couldn\'t get regmap\\n");\n'
+                "\t\treturn -EINVAL;\n"
+                "\t}",
+                "\tsc->regmap = devm_regmap_init_mmio(dev, sc->gdscr, &gdsc_regmap_config);\n"
+                "\tif (IS_ERR_OR_NULL(sc->regmap)) { /* COS17_GDSC_REGMAP_IS_ERR_FIX */\n"
+                '\t\tdev_err(dev, "Couldn\'t get regmap\\n");\n'
+                "\t\treturn sc->regmap ? PTR_ERR(sc->regmap) : -EINVAL;\n"
+                "\t}",
+            )],
+        ),
+        (
+            "drivers/soc/qcom/smcinvoke.c",
+            "/* COS17_SMCINVOKE_DEV_IS_ERR_FIX */",
+            "smcinvoke.c handle ERR_PTR from device_create",
+            [(
+                "\tclass_dev = device_create(driver_class, NULL, smcinvoke_device_no,\n"
+                "\t\t\t\t\t\tNULL, SMCINVOKE_DEV);\n"
+                "\tif (!class_dev) {\n"
+                '\t\tpr_err("class_device_create failed %d\\n", rc);\n'
+                "\t\trc = -ENOMEM;\n"
+                "\t\tgoto exit_destroy_class;\n"
+                "\t}",
+                "\tclass_dev = device_create(driver_class, NULL, smcinvoke_device_no,\n"
+                "\t\t\t\t\t\tNULL, SMCINVOKE_DEV);\n"
+                "\tif (IS_ERR_OR_NULL(class_dev)) { /* COS17_SMCINVOKE_DEV_IS_ERR_FIX */\n"
+                "\t\trc = class_dev ? PTR_ERR(class_dev) : -ENOMEM;\n"
+                '\t\tpr_err("class_device_create failed %d\\n", rc);\n'
+                "\t\tgoto exit_destroy_class;\n"
+                "\t}",
+            )],
+        ),
+        (
+            "drivers/soc/qcom/sensors_ssc.c",
+            "/* COS17_SENSORS_SSC_IS_ERR_FIX */",
+            "sensors_ssc.c handle ERR_PTR from class_create",
+            [(
+                "\tsns_ctl.dev_class = class_create(THIS_MODULE, CLASS_NAME);\n"
+                "\tif (sns_ctl.dev_class == NULL) {\n"
+                '\t\tpr_err("%s: class_create fail.\\n", __func__);\n'
+                "\t\tgoto res_err;\n"
+                "\t}",
+                "\tsns_ctl.dev_class = class_create(THIS_MODULE, CLASS_NAME);\n"
+                "\tif (IS_ERR_OR_NULL(sns_ctl.dev_class)) { /* COS17_SENSORS_SSC_IS_ERR_FIX */\n"
+                "\t\tsns_ctl.dev_class = NULL;\n"
+                '\t\tpr_err("%s: class_create fail.\\n", __func__);\n'
+                "\t\tgoto res_err;\n"
+                "\t}",
+            )],
+        ),
+        (
+            "drivers/soc/qcom/cdsprm.c",
+            "/* COS17_CDSPRM_KTHREAD_IS_ERR_FIX */",
+            "cdsprm.c handle ERR_PTR from kthread_run",
+            [(
+                "\tgcdsprm.cdsprm_wq_task = kthread_run(process_cdsp_request_thread,\n"
+                '\t\t\t\t\tNULL, "cdsprm-wq");\n\n'
+                "\tif (!gcdsprm.cdsprm_wq_task) {\n"
+                '\t\tpr_err("Failed to create kernel thread\\n");\n'
+                "\t\treturn -ENOMEM;\n"
+                "\t}",
+                "\tgcdsprm.cdsprm_wq_task = kthread_run(process_cdsp_request_thread,\n"
+                '\t\t\t\t\tNULL, "cdsprm-wq");\n\n'
+                "\tif (IS_ERR_OR_NULL(gcdsprm.cdsprm_wq_task)) { /* COS17_CDSPRM_KTHREAD_IS_ERR_FIX */\n"
+                "\t\tint kerr = gcdsprm.cdsprm_wq_task ? PTR_ERR(gcdsprm.cdsprm_wq_task) : -ENOMEM;\n\n"
+                "\t\tgcdsprm.cdsprm_wq_task = NULL;\n"
+                '\t\tpr_err("Failed to create kernel thread\\n");\n'
+                "\t\treturn kerr;\n"
+                "\t}",
+            )],
+        ),
+        (
+            "drivers/soc/qcom/qcom_soc_wdt.c",
+            "/* COS17_QCOM_WDT_IS_ERR_FIX */",
+            "qcom_soc_wdt.c handle ERR_PTR from devm_ioremap_resource",
+            [
+                (
+                    "#include <linux/io.h>",
+                    "#include <linux/io.h>\n#include <linux/err.h>",
+                ),
+                (
+                    "\twdog_dd->base  = devm_ioremap_resource(&pdev->dev, res);\n"
+                    "\tif (!wdog_dd->base) {\n"
+                    '\t\tdev_err(&pdev->dev, "%s cannot map wdog register space\\n",\n'
+                    "\t\t\t\t__func__);\n"
+                    "\t\treturn -ENXIO;\n"
+                    "\t}",
+                    "\twdog_dd->base  = devm_ioremap_resource(&pdev->dev, res);\n"
+                    "\tif (IS_ERR_OR_NULL(wdog_dd->base)) { /* COS17_QCOM_WDT_IS_ERR_FIX */\n"
+                    '\t\tdev_err(&pdev->dev, "%s cannot map wdog register space\\n",\n'
+                    "\t\t\t\t__func__);\n"
+                    "\t\treturn wdog_dd->base ? PTR_ERR(wdog_dd->base) : -ENXIO;\n"
+                    "\t}",
+                ),
+            ],
+        ),
+        (
+            "drivers/thermal/qcom/policy_engine.c",
+            "/* COS17_POLICY_ENGINE_IS_ERR_FIX */",
+            "policy_engine.c handle ERR_PTR from devm_ioremap_resource",
+            [(
+                "\tpe_sens->regmap = devm_ioremap_resource(dev, res);\n"
+                "\tif (!pe_sens->regmap) {\n"
+                '\t\tdev_err(dev, "Couldn\'t get regmap\\n");\n'
+                "\t\treturn -EINVAL;\n"
+                "\t}",
+                "\tpe_sens->regmap = devm_ioremap_resource(dev, res);\n"
+                "\tif (IS_ERR_OR_NULL(pe_sens->regmap)) { /* COS17_POLICY_ENGINE_IS_ERR_FIX */\n"
+                '\t\tdev_err(dev, "Couldn\'t get regmap\\n");\n'
+                "\t\treturn pe_sens->regmap ? PTR_ERR(pe_sens->regmap) : -EINVAL;\n"
+                "\t}",
+            )],
+        ),
+        (
+            "drivers/thermal/qcom/sdpm_clk.c",
+            "/* COS17_SDPM_CLK_IS_ERR_FIX */",
+            "sdpm_clk.c handle ERR_PTR from devm_ioremap_resource",
+            [(
+                "\tsdpm_clk->regmap = devm_ioremap_resource(dev, res);\n"
+                "\tif (!sdpm_clk->regmap) {\n"
+                '\t\tdev_err(dev, "Couldn\'t get regmap\\n");\n'
+                "\t\treturn -EINVAL;\n"
+                "\t}",
+                "\tsdpm_clk->regmap = devm_ioremap_resource(dev, res);\n"
+                "\tif (IS_ERR_OR_NULL(sdpm_clk->regmap)) { /* COS17_SDPM_CLK_IS_ERR_FIX */\n"
+                '\t\tdev_err(dev, "Couldn\'t get regmap\\n");\n'
+                "\t\treturn sdpm_clk->regmap ? PTR_ERR(sdpm_clk->regmap) : -EINVAL;\n"
+                "\t}",
+            )],
+        ),
+        (
+            "drivers/media/platform/msm/cvp/msm_cvp_dsp.c",
+            "/* COS17_CVP_DSP_KTHREAD_IS_ERR_FIX */",
+            "msm_cvp_dsp.c handle ERR_PTR from kthread_run",
+            [(
+                "\tme->dsp_thread = kthread_run(cvp_dsp_thread, me, tname);\n"
+                "\tif (!me->dsp_thread) {\n"
+                '\t\tdprintk(CVP_ERR, "%s create %s fail", __func__, tname);\n'
+                "\t\trc = -ECHILD;\n"
+                "\t\tme->state = DSP_INVALID;\n"
+                "\t\tgoto register_bail;\n"
+                "\t}",
+                "\tme->dsp_thread = kthread_run(cvp_dsp_thread, me, tname);\n"
+                "\tif (IS_ERR_OR_NULL(me->dsp_thread)) { /* COS17_CVP_DSP_KTHREAD_IS_ERR_FIX */\n"
+                "\t\tme->dsp_thread = NULL;\n"
+                '\t\tdprintk(CVP_ERR, "%s create %s fail", __func__, tname);\n'
+                "\t\trc = -ECHILD;\n"
+                "\t\tme->state = DSP_INVALID;\n"
+                "\t\tgoto register_bail;\n"
+                "\t}",
+            )],
+        ),
+        (
+            "drivers/media/platform/msm/cvp/msm_cvp.c",
+            "/* COS17_CVP_FENCE_KTHREAD_IS_ERR_FIX */",
+            "msm_cvp.c handle ERR_PTR from kthread_run",
+            [
+                (
+                    '#include "msm_cvp_buf.h"',
+                    '#include "msm_cvp_buf.h"\n#include <linux/err.h>',
+                ),
+                (
+                    "\t\tthread = kthread_run(cvp_fence_thread, inst, tname);\n"
+                    "\t\tif (!thread) {\n"
+                    '\t\t\tdprintk(CVP_ERR, "%s create %s fail", __func__, tname);\n'
+                    "\t\t\trc = -ECHILD;\n"
+                    "\t\t\tgoto exit;\n"
+                    "\t\t}",
+                    "\t\tthread = kthread_run(cvp_fence_thread, inst, tname);\n"
+                    "\t\tif (IS_ERR_OR_NULL(thread)) { /* COS17_CVP_FENCE_KTHREAD_IS_ERR_FIX */\n"
+                    '\t\t\tdprintk(CVP_ERR, "%s create %s fail", __func__, tname);\n'
+                    "\t\t\trc = -ECHILD;\n"
+                    "\t\t\tgoto exit;\n"
+                    "\t\t}",
+                ),
+            ],
+        ),
+        (
+            "techpack/audio/dsp/elliptic/elliptic.c",
+            "/* COS17_ELLIPTIC_CLASS_IS_ERR_FIX */",
+            "elliptic.c handle ERR_PTR from class_create",
+            [(
+                '\telliptic_class = class_create(THIS_MODULE, "chardev");\n\n'
+                "\tif (elliptic_class == NULL) {\n"
+                '\t\tEL_PRINT_E("Class creation failed");\n'
+                "\t\tgoto fail;\n"
+                "\t}",
+                '\telliptic_class = class_create(THIS_MODULE, "chardev");\n\n'
+                "\tif (IS_ERR_OR_NULL(elliptic_class)) { /* COS17_ELLIPTIC_CLASS_IS_ERR_FIX */\n"
+                "\t\terr = elliptic_class ? PTR_ERR(elliptic_class) : -ENOMEM;\n"
+                "\t\telliptic_class = NULL;\n"
+                '\t\tEL_PRINT_E("Class creation failed");\n'
+                "\t\tgoto fail;\n"
+                "\t}",
+            )],
+        ),
+    ]
+
+    for rel_path, marker, desc, pairs in _is_err_fixes:
+        full_path = os.path.join(kroot, rel_path)
+        if not os.path.exists(full_path):
+            continue
+
+        def _make_is_err_xform(m=marker, p_list=pairs, rp=rel_path):
+            def _xform(txt: str) -> str:
+                if m in txt:
+                    return txt
+                for old, new in p_list:
+                    if old.startswith("#include") and "#include <linux/err.h>" in txt:
+                        continue
+                    assert txt.count(old) == 1, f"Anchor not unique in {rp}: {old!r}"
+                    txt = txt.replace(old, new, 1)
+                return txt
+            return _xform
+
+        patch_file(full_path, desc, _make_is_err_xform())
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
