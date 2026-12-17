@@ -6769,6 +6769,271 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(wma_utils_path):
         patch_file(wma_utils_path, "wma_utils.c replace raw %px KASLR leaks with %pK", _wma_utils_no_px)
 
+    def _goodix_proc_sysfs_bounds(txt: str) -> str:
+        marker = "/* COS17_GOODIX_PROC_SYSFS_BOUNDS_FIX */"
+        if marker in txt:
+            return txt
+
+        chip_old = (
+            "static ssize_t goodix_ts_chip_info_show(struct device  *dev,\n"
+            "\t\tstruct device_attribute *attr, char *buf)\n"
+            "{\n"
+            "\tstruct goodix_ts_core *core_data = dev_get_drvdata(dev);\n"
+            "\tstruct goodix_ts_hw_ops *hw_ops = core_data->hw_ops;\n"
+            "\tstruct goodix_fw_version chip_ver;\n"
+            "\tu8 temp_pid[8] = {0};\n"
+            "\tint ret;\n"
+            "\tint cnt = -EINVAL;\n\n"
+            "\tif (hw_ops->read_version) {\n"
+            "\t\tret = hw_ops->read_version(core_data, &chip_ver);\n"
+            "\t\tif (!ret) {\n"
+            "\t\t\tmemcpy(temp_pid, chip_ver.rom_pid, sizeof(chip_ver.rom_pid));\n"
+            '\t\t\tcnt = snprintf(&buf[0], PAGE_SIZE,\n'
+            '\t\t\t\t"rom_pid:%s\\nrom_vid:%02x%02x%02x\\n",\n'
+            "\t\t\t\ttemp_pid, chip_ver.rom_vid[0],\n"
+            "\t\t\t\tchip_ver.rom_vid[1], chip_ver.rom_vid[2]);\n"
+            '\t\t\tcnt += snprintf(&buf[cnt], PAGE_SIZE,\n'
+            '\t\t\t\t"patch_pid:%s\\npatch_vid:%02x%02x%02x%02x\\n",\n'
+            "\t\t\t\tchip_ver.patch_pid, chip_ver.patch_vid[0],\n"
+            "\t\t\t\tchip_ver.patch_vid[1], chip_ver.patch_vid[2],\n"
+            "\t\t\t\tchip_ver.patch_vid[3]);\n"
+            '\t\t\tcnt += snprintf(&buf[cnt], PAGE_SIZE,\n'
+            '\t\t\t\t"sensorid:%d\\n", chip_ver.sensor_id);\n'
+            "\t\t}\n"
+            "\t}\n\n"
+            "\tif (hw_ops->get_ic_info) {\n"
+            "\t\tret = hw_ops->get_ic_info(core_data, &core_data->ic_info);\n"
+            "\t\tif (!ret) {\n"
+            '\t\t\tcnt += snprintf(&buf[cnt], PAGE_SIZE,\n'
+            '\t\t\t\t"config_id:%x\\n", core_data->ic_info.version.config_id);\n'
+            '\t\t\tcnt += snprintf(&buf[cnt], PAGE_SIZE,\n'
+            '\t\t\t\t"config_version:%x\\n", core_data->ic_info.version.config_version);\n'
+            "\t\t}\n"
+            "\t}\n\n"
+            "\treturn cnt;\n"
+            "}"
+        )
+        chip_new = (
+            "static ssize_t goodix_ts_chip_info_show(struct device  *dev,\n"
+            "\t\tstruct device_attribute *attr, char *buf)\n"
+            "{\n"
+            f"\tstruct goodix_ts_core *core_data = dev_get_drvdata(dev); {marker}\n"
+            "\tstruct goodix_ts_hw_ops *hw_ops;\n"
+            "\tstruct goodix_fw_version chip_ver;\n"
+            "\tu8 temp_pid[8] = {0};\n"
+            "\tint ret;\n"
+            "\tint cnt = 0;\n\n"
+            "\tif (!core_data || !core_data->hw_ops)\n"
+            "\t\treturn -EINVAL;\n"
+            "\thw_ops = core_data->hw_ops;\n\n"
+            "\tif (hw_ops->read_version) {\n"
+            "\t\tret = hw_ops->read_version(core_data, &chip_ver);\n"
+            "\t\tif (!ret) {\n"
+            "\t\t\tmemcpy(temp_pid, chip_ver.rom_pid, sizeof(chip_ver.rom_pid));\n"
+            '\t\t\tcnt = scnprintf(&buf[0], PAGE_SIZE,\n'
+            '\t\t\t\t"rom_pid:%s\\nrom_vid:%02x%02x%02x\\n",\n'
+            "\t\t\t\ttemp_pid, chip_ver.rom_vid[0],\n"
+            "\t\t\t\tchip_ver.rom_vid[1], chip_ver.rom_vid[2]);\n"
+            '\t\t\tcnt += scnprintf(&buf[cnt], PAGE_SIZE - cnt,\n'
+            '\t\t\t\t"patch_pid:%s\\npatch_vid:%02x%02x%02x%02x\\n",\n'
+            "\t\t\t\tchip_ver.patch_pid, chip_ver.patch_vid[0],\n"
+            "\t\t\t\tchip_ver.patch_vid[1], chip_ver.patch_vid[2],\n"
+            "\t\t\t\tchip_ver.patch_vid[3]);\n"
+            '\t\t\tcnt += scnprintf(&buf[cnt], PAGE_SIZE - cnt,\n'
+            '\t\t\t\t"sensorid:%d\\n", chip_ver.sensor_id);\n'
+            "\t\t}\n"
+            "\t}\n\n"
+            "\tif (hw_ops->get_ic_info) {\n"
+            "\t\tret = hw_ops->get_ic_info(core_data, &core_data->ic_info);\n"
+            "\t\tif (!ret) {\n"
+            '\t\t\tcnt += scnprintf(&buf[cnt], PAGE_SIZE - cnt,\n'
+            '\t\t\t\t"config_id:%x\\n", core_data->ic_info.version.config_id);\n'
+            '\t\t\tcnt += scnprintf(&buf[cnt], PAGE_SIZE - cnt,\n'
+            '\t\t\t\t"config_version:%x\\n", core_data->ic_info.version.config_version);\n'
+            "\t\t}\n"
+            "\t}\n\n"
+            "\treturn cnt ? cnt : -EINVAL;\n"
+            "}"
+        )
+        assert txt.count(chip_old) == 1, "Anchor goodix_ts_chip_info_show not unique in goodix_ts_core.c"
+        txt = txt.replace(chip_old, chip_new, 1)
+
+        lockdown_old = (
+            "static ssize_t goodix_lockdown_info_read(struct file *file, char __user *buf,\n"
+            "\t\t\t\t\t\t\t size_t count, loff_t *pos)\n"
+            "{\n"
+            "\tint cnt = 0, ret = 0;\n"
+            "#define TP_INFO_MAX_LENGTH 50\n"
+            "\tchar tmp[TP_INFO_MAX_LENGTH];\n\n"
+            "\tif (*pos != 0 || !goodix_core_data)\n"
+            "\t\treturn 0;\n\n"
+            "\tcnt = snprintf(tmp, TP_INFO_MAX_LENGTH,\n"
+            '\t\t\t"0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x\\n",\n'
+            "\t\t\tgoodix_core_data->lockdown_info[0], goodix_core_data->lockdown_info[1],\n"
+            "\t\t\tgoodix_core_data->lockdown_info[2], goodix_core_data->lockdown_info[3],\n"
+            "\t\t\tgoodix_core_data->lockdown_info[4], goodix_core_data->lockdown_info[5],\n"
+            "\t\t\tgoodix_core_data->lockdown_info[6], goodix_core_data->lockdown_info[7]);\n\n"
+            "\tret = copy_to_user(buf, tmp, cnt);\n"
+            "\t*pos += cnt;\n"
+            "\tif (ret != 0)\n"
+            "\t\treturn 0;\n"
+            "\telse\n"
+            "\t\treturn cnt;\n"
+            "}"
+        )
+        lockdown_new = (
+            "static ssize_t goodix_lockdown_info_read(struct file *file, char __user *buf,\n"
+            "\t\t\t\t\t\t\t size_t count, loff_t *pos)\n"
+            "{\n"
+            "\tint cnt = 0;\n"
+            "\tsize_t to_copy;\n"
+            "#define TP_INFO_MAX_LENGTH 50\n"
+            "\tchar tmp[TP_INFO_MAX_LENGTH];\n\n"
+            "\tif (*pos != 0 || !goodix_core_data)\n"
+            "\t\treturn 0;\n\n"
+            "\tcnt = scnprintf(tmp, TP_INFO_MAX_LENGTH,\n"
+            '\t\t\t"0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x\\n",\n'
+            "\t\t\tgoodix_core_data->lockdown_info[0], goodix_core_data->lockdown_info[1],\n"
+            "\t\t\tgoodix_core_data->lockdown_info[2], goodix_core_data->lockdown_info[3],\n"
+            "\t\t\tgoodix_core_data->lockdown_info[4], goodix_core_data->lockdown_info[5],\n"
+            "\t\t\tgoodix_core_data->lockdown_info[6], goodix_core_data->lockdown_info[7]);\n\n"
+            "\tto_copy = min_t(size_t, cnt, count);\n"
+            "\tif (copy_to_user(buf, tmp, to_copy))\n"
+            "\t\treturn -EFAULT;\n"
+            "\t*pos += to_copy;\n"
+            "\treturn to_copy;\n"
+            "}"
+        )
+        assert txt.count(lockdown_old) == 1, "Anchor goodix_lockdown_info_read not unique in goodix_ts_core.c"
+        txt = txt.replace(lockdown_old, lockdown_new, 1)
+
+        fwver_old = (
+            "static ssize_t goodix_fw_version_info_read(struct file *file, char __user *buf,\n"
+            "\t\tsize_t count, loff_t *pos)\n"
+            "{\n"
+            "\tstruct goodix_ts_hw_ops *hw_ops = goodix_core_data->hw_ops;\n"
+            "\tstruct goodix_fw_version chip_ver;\n"
+            "\tchar k_buf[100] = {0};\n"
+            "\tint ret = 0;\n"
+            "\tint cnt = -EINVAL;\n\n"
+            "\tif (*pos != 0 || !hw_ops)\n"
+            "\t\treturn 0;\n"
+            "\tif (hw_ops->read_version) {\n"
+            "\t\tret = hw_ops->read_version(goodix_core_data, &chip_ver);\n"
+            "\t\tif (!ret) {\n"
+            "\t\t\tcnt = snprintf(&k_buf[0], sizeof(k_buf),\n"
+            '\t\t\t\t\t"patch_pid:%s\\n",\n'
+            "\t\t\t\t\tchip_ver.patch_pid);\n"
+            "\t\t\tcnt += snprintf(&k_buf[cnt], sizeof(k_buf),\n"
+            '\t\t\t\t\t"patch_vid:%02x%02x%02x%02x\\n",\n'
+            "\t\t\t\t\tchip_ver.patch_vid[0], chip_ver.patch_vid[1],\n"
+            "\t\t\t\t\tchip_ver.patch_vid[2], chip_ver.patch_vid[3]);\n"
+            "\t\t}\n"
+            "\t}\n\n"
+            "\tif (hw_ops->get_ic_info) {\n"
+            "\t\tret = hw_ops->get_ic_info(goodix_core_data, &goodix_core_data->ic_info);\n"
+            "\t\tif (!ret) {\n"
+            "\t\t\tcnt += snprintf(&k_buf[cnt], sizeof(k_buf),\n"
+            '\t\t\t\t\t"config_version:%x\\n", goodix_core_data->ic_info.version.config_version);\n'
+            "\t\t}\n"
+            "\t}\n"
+            "\tcnt = cnt > count ? count : cnt;\n"
+            "\tret = copy_to_user(buf, k_buf, cnt);\n"
+            "\t*pos += cnt;\n"
+            "\tif (ret != 0)\n"
+            "\t\treturn 0;\n"
+            "\telse\n"
+            "\t\treturn cnt;\n"
+            "}"
+        )
+        fwver_new = (
+            "static ssize_t goodix_fw_version_info_read(struct file *file, char __user *buf,\n"
+            "\t\tsize_t count, loff_t *pos)\n"
+            "{\n"
+            "\tstruct goodix_ts_hw_ops *hw_ops;\n"
+            "\tstruct goodix_fw_version chip_ver;\n"
+            "\tchar k_buf[100] = {0};\n"
+            "\tint ret = 0;\n"
+            "\tint cnt = 0;\n"
+            "\tsize_t to_copy;\n\n"
+            "\tif (*pos != 0 || !goodix_core_data || !goodix_core_data->hw_ops)\n"
+            "\t\treturn 0;\n"
+            "\thw_ops = goodix_core_data->hw_ops;\n"
+            "\tif (hw_ops->read_version) {\n"
+            "\t\tret = hw_ops->read_version(goodix_core_data, &chip_ver);\n"
+            "\t\tif (!ret) {\n"
+            "\t\t\tcnt = scnprintf(&k_buf[0], sizeof(k_buf),\n"
+            '\t\t\t\t\t"patch_pid:%s\\n",\n'
+            "\t\t\t\t\tchip_ver.patch_pid);\n"
+            "\t\t\tcnt += scnprintf(&k_buf[cnt], sizeof(k_buf) - cnt,\n"
+            '\t\t\t\t\t"patch_vid:%02x%02x%02x%02x\\n",\n'
+            "\t\t\t\t\tchip_ver.patch_vid[0], chip_ver.patch_vid[1],\n"
+            "\t\t\t\t\tchip_ver.patch_vid[2], chip_ver.patch_vid[3]);\n"
+            "\t\t}\n"
+            "\t}\n\n"
+            "\tif (hw_ops->get_ic_info) {\n"
+            "\t\tret = hw_ops->get_ic_info(goodix_core_data, &goodix_core_data->ic_info);\n"
+            "\t\tif (!ret) {\n"
+            "\t\t\tcnt += scnprintf(&k_buf[cnt], sizeof(k_buf) - cnt,\n"
+            '\t\t\t\t\t"config_version:%x\\n", goodix_core_data->ic_info.version.config_version);\n'
+            "\t\t}\n"
+            "\t}\n"
+            "\tif (cnt <= 0)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tto_copy = min_t(size_t, cnt, count);\n"
+            "\tif (copy_to_user(buf, k_buf, to_copy))\n"
+            "\t\treturn -EFAULT;\n"
+            "\t*pos += to_copy;\n"
+            "\treturn to_copy;\n"
+            "}"
+        )
+        assert txt.count(fwver_old) == 1, "Anchor goodix_fw_version_info_read not unique in goodix_ts_core.c"
+        txt = txt.replace(fwver_old, fwver_new, 1)
+
+        selftest_old = (
+            "static ssize_t goodix_selftest_read(struct file *file, char __user *buf,\n"
+            "\t\tsize_t count, loff_t *pos)\n"
+            "{\n"
+            "\tchar tmp[5] = { 0 };\n"
+            "\tint cnt;\n\n"
+            "\tif (*pos != 0 || !goodix_core_data)\n"
+            "\t\treturn 0;\n"
+            '\tcnt = snprintf(tmp, sizeof(goodix_core_data->result_type), "%d\\n",\n'
+            "\t\t\tgoodix_core_data->result_type);\n"
+            "\tif (copy_to_user(buf, tmp, strlen(tmp))) {\n"
+            "\t\treturn -EFAULT;\n"
+            "\t}\n"
+            "\t*pos += cnt;\n"
+            "\treturn cnt;\n"
+            "}"
+        )
+        selftest_new = (
+            "static ssize_t goodix_selftest_read(struct file *file, char __user *buf,\n"
+            "\t\tsize_t count, loff_t *pos)\n"
+            "{\n"
+            "\tchar tmp[5] = { 0 };\n"
+            "\tint cnt;\n"
+            "\tsize_t to_copy;\n\n"
+            "\tif (*pos != 0 || !goodix_core_data)\n"
+            "\t\treturn 0;\n"
+            '\tcnt = scnprintf(tmp, sizeof(tmp), "%d\\n",\n'
+            "\t\t\tgoodix_core_data->result_type);\n"
+            "\tto_copy = min_t(size_t, cnt, count);\n"
+            "\tif (copy_to_user(buf, tmp, to_copy)) {\n"
+            "\t\treturn -EFAULT;\n"
+            "\t}\n"
+            "\t*pos += to_copy;\n"
+            "\treturn to_copy;\n"
+            "}"
+        )
+        assert txt.count(selftest_old) == 1, "Anchor goodix_selftest_read not unique in goodix_ts_core.c"
+        txt = txt.replace(selftest_old, selftest_new, 1)
+        return txt
+
+    goodix_bounds_path = os.path.join(kroot, "drivers/input/touchscreen/goodix_9916/goodix_ts_core.c")
+    if os.path.exists(goodix_bounds_path):
+        patch_file(goodix_bounds_path, "goodix_ts_core.c procfs/sysfs stack underflow, info leak & copy bounds fix", _goodix_proc_sysfs_bounds)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
