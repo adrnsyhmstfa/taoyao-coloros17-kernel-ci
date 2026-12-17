@@ -299,6 +299,9 @@ jobs:
           if [ -f techpack/display/msm/mi_disp/mi_disp_procfs.c ]; then
             grep -q 'COS17_MIDISP_PROCFS_FIX' techpack/display/msm/mi_disp/mi_disp_procfs.c
             grep -q 'COS17_MIDISP_LOG_FIX' techpack/display/msm/mi_disp/mi_disp_log.c
+            grep -q 'COS17_MIDISP_LOG_READ_FIX' techpack/display/msm/mi_disp/mi_disp_log.c
+            grep -q 'COS17_MIDISP_FILE_FIX' techpack/display/msm/mi_disp/mi_disp_file.c
+            grep -q 'COS17_MIDSI_PANEL_NULL_FIX' techpack/display/msm/mi_disp/mi_dsi_panel.c
           fi
           if [ -f techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c ]; then
             grep -q 'COS17_TFA98XX_MISC_FIX' techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c

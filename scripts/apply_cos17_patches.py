@@ -1230,9 +1230,65 @@ def patch_driver_safety_fixes(kroot: str) -> None:
         assert log_old in txt, "Anchor mi_disp_log_write not found in mi_disp_log.c"
         return txt.replace(log_old, log_new, 1)
 
+    def _midisp_log_read(txt: str) -> str:
+        marker = "/* COS17_MIDISP_LOG_READ_FIX */"
+        if marker in txt:
+            return txt
+        wrap_old = (
+            "\tif (log_buf->pos.wrap) {\n"
+            "\t\tif (log_buf->pos.offset + read_len < log_buf->size) {\n"
+            "\t\t\tif (copy_to_user(buf, &log_buf->buf[log_buf->pos.offset],\n"
+            "\t\t\t\t\tread_len)) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto out;\n"
+            "\t\t\t}\n"
+            "\t\t} else {\n"
+            "\t\t\tif (copy_to_user(buf, &log_buf->buf[log_buf->pos.offset],\n"
+            "\t\t\t\t\tlog_buf->size - log_buf->pos.offset)) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto out;\n"
+            "\t\t\t}\n"
+            "\t\t\tif (copy_to_user(buf + log_buf->size - log_buf->pos.offset,\n"
+            "\t\t\t\t\t&log_buf->buf[log_buf->pos.offset],\n"
+            "\t\t\t\t\tread_len - (log_buf->size - log_buf->pos.offset))) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto out;\n"
+            "\t\t\t}\n"
+            "\t\t}"
+        )
+        wrap_new = (
+            f"\tif (log_buf->pos.wrap) {{ {marker}\n"
+            "\t\tif (log_buf->pos.offset >= log_buf->size) {\n"
+            "\t\t\tret = -EIO;\n"
+            "\t\t\tgoto out;\n"
+            "\t\t}\n"
+            "\t\tif (log_buf->pos.offset + read_len <= log_buf->size) {\n"
+            "\t\t\tif (copy_to_user(buf, &log_buf->buf[log_buf->pos.offset],\n"
+            "\t\t\t\t\tread_len)) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto out;\n"
+            "\t\t\t}\n"
+            "\t\t} else {\n"
+            "\t\t\tif (copy_to_user(buf, &log_buf->buf[log_buf->pos.offset],\n"
+            "\t\t\t\t\tlog_buf->size - log_buf->pos.offset)) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto out;\n"
+            "\t\t\t}\n"
+            "\t\t\tif (copy_to_user(buf + log_buf->size - log_buf->pos.offset,\n"
+            "\t\t\t\t\t&log_buf->buf[0],\n"
+            "\t\t\t\t\tread_len - (log_buf->size - log_buf->pos.offset))) {\n"
+            "\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\tgoto out;\n"
+            "\t\t\t}\n"
+            "\t\t}"
+        )
+        assert wrap_old in txt, "Anchor mi_disp_log_read wrap not found in mi_disp_log.c"
+        return txt.replace(wrap_old, wrap_new, 1)
+
     midisp_log_path = os.path.join(kroot, "techpack/display/msm/mi_disp/mi_disp_log.c")
     if os.path.exists(midisp_log_path):
         patch_file(midisp_log_path, "mi_disp_log.c count bounds & NUL-termination fix", _midisp_log)
+        patch_file(midisp_log_path, "mi_disp_log.c wrap-around read OOB fix", _midisp_log_read)
 
     # 8. techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c:
     #    fix profile_write unbounded stack overflow on char name[100] and
@@ -2016,6 +2072,197 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     ir_spi_path = os.path.join(kroot, "drivers/media/rc/ir-spi-xiaomi.c")
     if os.path.exists(ir_spi_path):
         patch_file(ir_spi_path, "ir-spi-xiaomi.c krealloc UAF, mutex & DMA leak fix", _ir_spi_xiaomi)
+
+    # 11. techpack/display/msm/mi_disp/mi_disp_file.c & mi_dsi_panel.c:
+    #     fix NONBLOCK set_feature UAF, rx/tx length bounds / overflow,
+    #     get_panel_info/get_wp_info negative return comparison, and panel NULL lock
+    def _midisp_file(txt: str) -> str:
+        marker = "/* COS17_MIDISP_FILE_FIX */"
+        if marker in txt:
+            return txt
+
+        sf_old = (
+            "\tmi_dsi_display_set_disp_param(dd_ptr->display, ctl);\n\n"
+            "\tkfree(cur_work);\n"
+            "}"
+        )
+        sf_new = (
+            f"\tmi_dsi_display_set_disp_param(dd_ptr->display, ctl); {marker}\n\n"
+            "\tkfree(ctl->rx_ptr);\n"
+            "\tkfree(ctl->tx_ptr);\n"
+            "\tkfree(cur_work);\n"
+            "}"
+        )
+        assert sf_old in txt, "Anchor mi_disp_set_feature_work_handler not found in mi_disp_file.c"
+        txt = txt.replace(sf_old, sf_new, 1)
+
+        nb_old = (
+            "\t\t\tctl.feature_id = req->feature_id;\n"
+            "\t\t\tctl.feature_val = req->feature_val;\n"
+            "\t\t\tif (req->tx_len) {\n"
+            "\t\t\t\tctl.tx_len = req->tx_len;\n"
+            "\t\t\t\tctl.tx_ptr = kzalloc(ctl.tx_len, GFP_KERNEL);\n"
+            "\t\t\t\tif (!ctl.tx_ptr) {\n"
+            "\t\t\t\t\tret = -ENOMEM;\n"
+            "\t\t\t\t\tgoto exit;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tif (copy_from_user(ctl.tx_ptr, (void __user *)req->tx_ptr, ctl.tx_len) != 0) {\n"
+            "\t\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\t\tgoto err_free_tx;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n"
+            "\t\t\tif (req->rx_len) {\n"
+            "\t\t\t\tctl.rx_len = req->rx_len;\n"
+            "\t\t\t\tctl.rx_ptr = kzalloc(ctl.rx_len, GFP_KERNEL);\n"
+            "\t\t\t\tif (!ctl.rx_ptr) {\n"
+            "\t\t\t\t\tret = -ENOMEM;\n"
+            "\t\t\t\t\tgoto err_free_tx;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n\n"
+            "\t\t\tif (req->base.flag == MI_DISP_FLAG_NONBLOCK) {\n"
+            "\t\t\t\tret = mi_disp_set_feature_queue_work(dd_ptr, &ctl, sizeof(ctl));\n"
+            "\t\t\t} else {\n"
+            "\t\t\t\tret = mi_dsi_display_set_disp_param(dd_ptr->display, &ctl);\n"
+            "\t\t\t}\n\n"
+            "\t\t\tif (req->rx_len && !ret) {"
+        )
+        nb_new = (
+            "\t\t\tctl.feature_id = req->feature_id;\n"
+            "\t\t\tctl.feature_val = req->feature_val;\n"
+            "\t\t\tif (req->tx_len > (64 * 1024) || req->rx_len > (64 * 1024)) {\n"
+            "\t\t\t\tret = -EINVAL;\n"
+            "\t\t\t\tgoto exit;\n"
+            "\t\t\t}\n"
+            "\t\t\tif (req->tx_len) {\n"
+            "\t\t\t\tctl.tx_len = req->tx_len;\n"
+            "\t\t\t\tctl.tx_ptr = kzalloc(ctl.tx_len, GFP_KERNEL);\n"
+            "\t\t\t\tif (!ctl.tx_ptr) {\n"
+            "\t\t\t\t\tret = -ENOMEM;\n"
+            "\t\t\t\t\tgoto exit;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tif (copy_from_user(ctl.tx_ptr, (void __user *)req->tx_ptr, ctl.tx_len) != 0) {\n"
+            "\t\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\t\tgoto err_free_tx;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n"
+            "\t\t\tif (req->rx_len) {\n"
+            "\t\t\t\tctl.rx_len = req->rx_len;\n"
+            "\t\t\t\tctl.rx_ptr = kzalloc(ctl.rx_len, GFP_KERNEL);\n"
+            "\t\t\t\tif (!ctl.rx_ptr) {\n"
+            "\t\t\t\t\tret = -ENOMEM;\n"
+            "\t\t\t\t\tgoto err_free_tx;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n\n"
+            "\t\t\tif (req->base.flag == MI_DISP_FLAG_NONBLOCK) {\n"
+            "\t\t\t\tret = mi_disp_set_feature_queue_work(dd_ptr, &ctl, sizeof(ctl));\n"
+            "\t\t\t\tif (!ret) {\n"
+            "\t\t\t\t\tctl.tx_ptr = NULL;\n"
+            "\t\t\t\t\tctl.rx_ptr = NULL;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t} else {\n"
+            "\t\t\t\tret = mi_dsi_display_set_disp_param(dd_ptr->display, &ctl);\n"
+            "\t\t\t}\n\n"
+            "\t\t\tif (req->rx_len && !ret && ctl.rx_ptr) {"
+        )
+        assert nb_old in txt, "Anchor mi_disp_ioctl_set_feature not found in mi_disp_file.c"
+        txt = txt.replace(nb_old, nb_new, 1)
+
+        panel_old = (
+            "\t\t\tlen = mi_dsi_display_read_panel_info(dd_ptr->display,\n"
+            "\t\t\t\t\tpanel_name, sizeof(panel_name));\n"
+            "\t\t\tif (len > req->info_len)\n"
+            "\t\t\t\tlen = req->info_len;\n"
+            "\t\t\treq->info_len = strlen(panel_name);\n"
+            "\t\t\tif (len && buf) {\n"
+            "\t\t\t\tif (copy_to_user(buf, panel_name, len)) {\n"
+            "\t\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}"
+        )
+        panel_new = (
+            "\t\t\tlen = mi_dsi_display_read_panel_info(dd_ptr->display,\n"
+            "\t\t\t\t\tpanel_name, sizeof(panel_name));\n"
+            "\t\t\tif (len < 0) {\n"
+            "\t\t\t\tret = len;\n"
+            "\t\t\t} else {\n"
+            "\t\t\t\tif ((u32)len > req->info_len)\n"
+            "\t\t\t\t\tlen = req->info_len;\n"
+            "\t\t\t\treq->info_len = strlen(panel_name);\n"
+            "\t\t\t\tif (len && buf) {\n"
+            "\t\t\t\t\tif (copy_to_user(buf, panel_name, len))\n"
+            "\t\t\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}"
+        )
+        assert panel_old in txt, "Anchor mi_disp_ioctl_get_panel_info not found in mi_disp_file.c"
+        txt = txt.replace(panel_old, panel_new, 1)
+
+        wp_old = (
+            "\t\t\tlen = mi_dsi_display_read_wp_info(dd_ptr->display,\n"
+            "\t\t\t\t\twp_info, sizeof(wp_info));\n"
+            "\t\t\tif (len > req->info_len)\n"
+            "\t\t\t\tlen = req->info_len;\n"
+            "\t\t\treq->info_len = strlen(wp_info);\n"
+            "\t\t\tif (len && buf) {\n"
+            "\t\t\t\tif (copy_to_user(buf, wp_info, len)) {\n"
+            "\t\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}"
+        )
+        wp_new = (
+            "\t\t\tlen = mi_dsi_display_read_wp_info(dd_ptr->display,\n"
+            "\t\t\t\t\twp_info, sizeof(wp_info));\n"
+            "\t\t\tif (len < 0) {\n"
+            "\t\t\t\tret = len;\n"
+            "\t\t\t} else {\n"
+            "\t\t\t\tif ((u32)len > req->info_len)\n"
+            "\t\t\t\t\tlen = req->info_len;\n"
+            "\t\t\t\treq->info_len = strlen(wp_info);\n"
+            "\t\t\t\tif (len && buf) {\n"
+            "\t\t\t\t\tif (copy_to_user(buf, wp_info, len))\n"
+            "\t\t\t\t\t\tret = -EFAULT;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}"
+        )
+        assert wp_old in txt, "Anchor mi_disp_ioctl_get_wp_info not found in mi_disp_file.c"
+        txt = txt.replace(wp_old, wp_new, 1)
+
+        wdsi_old = "\t\t\tif (!req->tx_len) {"
+        wdsi_new = "\t\t\tif (!req->tx_len || req->tx_len > (64 * 1024)) {"
+        assert wdsi_old in txt, "Anchor mi_disp_ioctl_write_dsi_cmd not found in mi_disp_file.c"
+        txt = txt.replace(wdsi_old, wdsi_new, 1)
+
+        rdsi_old = "\t\t\tif (!req->tx_len || !req->rx_len) {"
+        rdsi_new = "\t\t\tif (!req->tx_len || !req->rx_len || req->tx_len > (64 * 1024) || req->rx_len > (64 * 1024)) {"
+        assert rdsi_old in txt, "Anchor mi_disp_ioctl_read_dsi_cmd not found in mi_disp_file.c"
+        return txt.replace(rdsi_old, rdsi_new, 1)
+
+    midisp_file_path = os.path.join(kroot, "techpack/display/msm/mi_disp/mi_disp_file.c")
+    if os.path.exists(midisp_file_path):
+        patch_file(midisp_file_path, "mi_disp_file.c nonblock UAF & bounds fix", _midisp_file)
+
+    def _midsi_panel(txt: str) -> str:
+        marker = "/* COS17_MIDSI_PANEL_NULL_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tmutex_lock(&panel->panel_lock);\n\n"
+            "\tif (!panel || !panel->panel_initialized) {"
+        )
+        assert txt.count(old) == 2, f"Expected 2 panel NULL-before-lock anchors in mi_dsi_panel.c, got {txt.count(old)}"
+        new = (
+            f"\tif (!panel) {{ {marker}\n"
+            '\t\tDISP_ERROR("invalid panel\\n");\n'
+            "\t\treturn -EINVAL;\n"
+            "\t}\n\n"
+            "\tmutex_lock(&panel->panel_lock);\n\n"
+            "\tif (!panel->panel_initialized) {"
+        )
+        return txt.replace(old, new)
+
+    midsi_panel_path = os.path.join(kroot, "techpack/display/msm/mi_disp/mi_dsi_panel.c")
+    if os.path.exists(midsi_panel_path):
+        patch_file(midsi_panel_path, "mi_dsi_panel.c NULL check before mutex_lock fix", _midsi_panel)
 
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
