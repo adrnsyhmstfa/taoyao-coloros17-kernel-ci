@@ -314,6 +314,7 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
             "MEDIA_RADIO_SUPPORT",
             "UPROBES", "SCHED_DEBUG", "DYNAMIC_DEBUG", "DEBUG_INFO_BTF_SYSFS", "PRINTK_CALLER",
             "FUNCTION_ERROR_INJECTION", "MAGIC_SYSRQ",
+            "CLEANCACHE",
             "EROFS_FS_DEBUG", "F2FS_CHECK_FS",
         ):
             sc("--disable", opt)
@@ -915,19 +916,26 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(goodix_brl_path):
         patch_file(goodix_brl_path, "goodix_brl_hw.c brld_get_framedata heap frame_buf fix", _goodix_brl)
 
-    # 6. goodix_9916/goodix_ts_inspect.c: fix 2x NULL deref (memset before NULL check -> vzalloc)
+    # 6. goodix_9916/goodix_ts_inspect.c: fix all 18x NULL deref & 1-byte memset bugs
+    #    (vmalloc + memset(ptr,0,sizeof(*ptr)) before NULL check -> vzalloc)
     #    and move 4x 2000B stack frame_buf arrays into heap-allocated struct goodix_ts_test
     #    (eliminates 2176B stack frame warning in goodix_capacitance_test)
     def _goodix_inspect(txt: str) -> str:
         marker_vz = "/* COS17_GOODIX_VZALLOC_FIX */"
+        marker_vz_all = "/* COS17_GOODIX_VZALLOC_ALL_FIX */"
         marker_st = "/* COS17_GOODIX_INSPECT_STACK_FIX */"
-        if marker_vz in txt and marker_st in txt:
+        if marker_vz in txt and marker_vz_all in txt and marker_st in txt:
             return txt
-        if marker_vz not in txt:
-            vm_old = "\tts_test = vmalloc(sizeof(*ts_test));\n\tmemset(ts_test,0,sizeof(*ts_test));"
-            cnt_vm = txt.count(vm_old)
-            assert cnt_vm == 2, f"Expected 2 vmalloc+memset blocks in goodix_ts_inspect.c, got {cnt_vm}"
-            txt = txt.replace(vm_old, f"\tts_test = vzalloc(sizeof(*ts_test)); {marker_vz}")
+        if marker_vz_all not in txt:
+            pat = re.compile(
+                r"^(\t)(\w+)\s*=\s*(?:\(char\*\))?vmalloc\(([^;\n]+)\);\n\tmemset\(\2,0,sizeof\(\*\2\)\);",
+                re.M,
+            )
+            txt, cnt_vm = pat.subn(
+                rf"\1\2 = vzalloc(\3); {marker_vz} {marker_vz_all}",
+                txt,
+            )
+            assert cnt_vm == 18, f"Expected 18 vmalloc+memset blocks in goodix_ts_inspect.c, got {cnt_vm}"
         if marker_st not in txt:
             fb_decl = "\tunsigned char frame_buf[FRAME_DATA_MAX_LEN];"
             cnt_fb = txt.count(fb_decl)
@@ -1214,6 +1222,10 @@ def patch_cos17_rkpvb(kroot: str) -> None:
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/task_work.h>
+#include <linux/refcount.h>
+#include <linux/jiffies.h>
+#include <linux/time64.h>
+#include <linux/workqueue.h>
 #include <linux/rcupdate.h>
 #include <linux/thread_info.h>
 #include <linux/ptrace.h>
@@ -1243,6 +1255,7 @@ def patch_cos17_rkpvb(kroot: str) -> None:
 #define COS17_RKPVB_MAX_LOADS		16
 #define COS17_RKPVB_MAX_SYMS		200000
 #define COS17_RKPVB_MAX_TABLE_BYTES	(8UL << 20)
+#define COS17_RKPVB_REAP_DELAY		(60 * HZ)
 
 static const char cos17_rkpvb_target_pkg[] = "com.eltavine.duckdetector";
 static const char cos17_rkpvb_target_sym[] = "i2d_ASN1_OCTET_STRING";
@@ -1669,7 +1682,10 @@ struct cos17_rkpvb_load {
 static DEFINE_MUTEX(cos17_rkpvb_resolve_lock);
 static bool cos17_rkpvb_cache_valid;
 static struct super_block *cos17_rkpvb_cache_sb;
+static dev_t cos17_rkpvb_cache_dev;
 static unsigned long cos17_rkpvb_cache_ino;
+static loff_t cos17_rkpvb_cache_size;
+static struct timespec64 cos17_rkpvb_cache_mtime;
 static unsigned long cos17_rkpvb_cache_delta;
 
 static bool cos17_rkpvb_ends_with_lib(const char *path, const char *name)
@@ -1984,12 +2000,18 @@ static unsigned long cos17_rkpvb_resolve_va(struct mm_struct *mm)
 		mutex_lock(&cos17_rkpvb_resolve_lock);
 		if (cos17_rkpvb_cache_valid &&
 		    cos17_rkpvb_cache_sb == ino->i_sb &&
-		    cos17_rkpvb_cache_ino == ino->i_ino) {
+		    cos17_rkpvb_cache_dev == (ino->i_sb ? ino->i_sb->s_dev : 0) &&
+		    cos17_rkpvb_cache_ino == ino->i_ino &&
+		    cos17_rkpvb_cache_size == i_size_read(ino) &&
+		    timespec64_equal(&cos17_rkpvb_cache_mtime, &ino->i_mtime)) {
 			delta = cos17_rkpvb_cache_delta;
 			ok = true;
 		} else if (!cos17_rkpvb_elf_sym_delta(f, cos17_rkpvb_target_sym, &delta)) {
 			cos17_rkpvb_cache_sb = ino->i_sb;
+			cos17_rkpvb_cache_dev = ino->i_sb ? ino->i_sb->s_dev : 0;
 			cos17_rkpvb_cache_ino = ino->i_ino;
+			cos17_rkpvb_cache_size = i_size_read(ino);
+			cos17_rkpvb_cache_mtime = ino->i_mtime;
 			cos17_rkpvb_cache_delta = delta;
 			cos17_rkpvb_cache_valid = true;
 			ok = true;
@@ -2017,6 +2039,9 @@ static LIST_HEAD(cos17_rkpvb_armed_list);
 static DEFINE_MUTEX(cos17_rkpvb_armed_lock);
 static int cos17_rkpvb_armed_count;
 
+static void cos17_rkpvb_reap_work_fn(struct work_struct *work);
+static DECLARE_DELAYED_WORK(cos17_rkpvb_reap_work, cos17_rkpvb_reap_work_fn);
+
 static void cos17_rkpvb_arm_free_locked(struct cos17_rkpvb_armed *a)
 {
 	list_del(&a->node);
@@ -2036,6 +2061,20 @@ static void cos17_rkpvb_reap_dead(void)
 		if (a->task->exit_state || !pid_alive(a->task))
 			cos17_rkpvb_arm_free_locked(a);
 	}
+}
+
+static void cos17_rkpvb_reap_work_fn(struct work_struct *work)
+{
+	bool more;
+
+	mutex_lock(&cos17_rkpvb_armed_lock);
+	cos17_rkpvb_reap_dead();
+	more = cos17_rkpvb_armed_count > 0;
+	mutex_unlock(&cos17_rkpvb_armed_lock);
+
+	if (more)
+		schedule_delayed_work(&cos17_rkpvb_reap_work,
+				      COS17_RKPVB_REAP_DELAY);
 }
 
 static bool cos17_rkpvb_is_armed_locked(struct task_struct *task)
@@ -2096,7 +2135,10 @@ static void cos17_rkpvb_arm_task(struct task_struct *task, unsigned long va)
 	}
 	mutex_unlock(&cos17_rkpvb_armed_lock);
 
-	if (!keep) {
+	if (keep) {
+		schedule_delayed_work(&cos17_rkpvb_reap_work,
+				      COS17_RKPVB_REAP_DELAY);
+	} else {
 		unregister_hw_breakpoint(bp);
 		put_task_struct(task);
 		kfree(a);
@@ -2142,7 +2184,8 @@ static void cos17_rkpvb_arm_tw(struct callback_head *head)
 					continue;
 				if (n >= COS17_RKPVB_SCAN_MAX)
 					break;
-				get_task_struct(t);
+				if (!refcount_inc_not_zero(&t->usage))
+					continue;
 				siblings[n++] = t;
 			}
 			rcu_read_unlock();
