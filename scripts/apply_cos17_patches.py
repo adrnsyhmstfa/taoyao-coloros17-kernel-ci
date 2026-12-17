@@ -9460,6 +9460,114 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(snps_hs_path):
         patch_file(snps_hs_path, "phy-msm-snps-hs.c fix devm_ioremap_nocache IS_ERR check", _snps_hs_ioremap)
 
+    def _ufs_crypto_pm_leak(txt: str) -> str:
+        marker = "/* COS17_UFS_CRYPTO_PM_LEAK_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tpm_runtime_get_sync(hba->dev);\n"
+            "\terr = ufshcd_hold(hba, false);\n"
+            "\tif (err) {\n"
+            '\t\tpr_err("%s: failed to enable clocks, err %d\\n", __func__, err);\n'
+            "\t\treturn err;\n"
+            "\t}"
+        )
+        new = (
+            "\tpm_runtime_get_sync(hba->dev);\n"
+            "\terr = ufshcd_hold(hba, false);\n"
+            f"\tif (err) {{ {marker}\n"
+            '\t\tpr_err("%s: failed to enable clocks, err %d\\n", __func__, err);\n'
+            "\t\tpm_runtime_put_sync(hba->dev);\n"
+            "\t\treturn err;\n"
+            "\t}"
+        )
+        assert txt.count(old) == 2, f"ufshcd-crypto-qti.c anchor count={txt.count(old)}"
+        return txt.replace(old, new)
+
+    ufs_crypto_path = os.path.join(kroot, "drivers/scsi/ufs/ufshcd-crypto-qti.c")
+    if os.path.exists(ufs_crypto_path):
+        patch_file(ufs_crypto_path, "ufshcd-crypto-qti.c fix pm_runtime_get_sync leak on ufshcd_hold error", _ufs_crypto_pm_leak)
+
+    def _clk_regmap_pm_leak(txt: str) -> str:
+        marker = "/* COS17_CLK_REGMAP_PM_LEAK_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tif (pm_runtime_enabled(rclk->dev)) {\n"
+            "\t\tret = pm_runtime_get_sync(rclk->dev);\n"
+            "\t\tif (ret < 0)\n"
+            "\t\t\treturn ret;\n"
+            "\t}"
+        )
+        new = (
+            "\tif (pm_runtime_enabled(rclk->dev)) {\n"
+            "\t\tret = pm_runtime_get_sync(rclk->dev);\n"
+            f"\t\tif (ret < 0) {{ {marker}\n"
+            "\t\t\tpm_runtime_put_noidle(rclk->dev);\n"
+            "\t\t\treturn ret;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        assert txt.count(old) == 1, f"clk-regmap.c anchor count={txt.count(old)}"
+        return txt.replace(old, new, 1)
+
+    clk_regmap_path = os.path.join(kroot, "drivers/clk/qcom/clk-regmap.c")
+    if os.path.exists(clk_regmap_path):
+        patch_file(clk_regmap_path, "clk-regmap.c fix pm_runtime_get_sync refcount leak", _clk_regmap_pm_leak)
+
+    def _sde_kms_pd_pm_leak(txt: str) -> str:
+        marker = "/* COS17_SDE_KMS_PD_PM_LEAK_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\trc = pm_runtime_get_sync(sde_kms->dev->dev);\n"
+            "\tif (rc > 0)\n"
+            "\t\trc = 0;\n\n"
+            "\tSDE_EVT32(rc, genpd->device_count);"
+        )
+        new = (
+            "\trc = pm_runtime_get_sync(sde_kms->dev->dev);\n"
+            f"\tif (rc < 0) {marker}\n"
+            "\t\tpm_runtime_put_noidle(sde_kms->dev->dev);\n"
+            "\telse if (rc > 0)\n"
+            "\t\trc = 0;\n\n"
+            "\tSDE_EVT32(rc, genpd->device_count);"
+        )
+        assert txt.count(old) == 1, f"sde_kms.c pd_enable anchor count={txt.count(old)}"
+        return txt.replace(old, new, 1)
+
+    sde_kms_pd_path = os.path.join(kroot, "techpack/display/msm/sde/sde_kms.c")
+    if os.path.exists(sde_kms_pd_path):
+        patch_file(sde_kms_pd_path, "sde_kms.c fix pm_runtime_get_sync leak in sde_kms_pd_enable", _sde_kms_pd_pm_leak)
+
+    def _pcie_qcom_pm_leak(txt: str) -> str:
+        marker = "/* COS17_PCIE_QCOM_PM_LEAK_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tpm_runtime_enable(dev);\n"
+            "\tret = pm_runtime_get_sync(dev);\n"
+            "\tif (ret < 0) {\n"
+            "\t\tpm_runtime_disable(dev);\n"
+            "\t\treturn ret;\n"
+            "\t}"
+        )
+        new = (
+            "\tpm_runtime_enable(dev);\n"
+            "\tret = pm_runtime_get_sync(dev);\n"
+            f"\tif (ret < 0) {{ {marker}\n"
+            "\t\tpm_runtime_put_noidle(dev);\n"
+            "\t\tpm_runtime_disable(dev);\n"
+            "\t\treturn ret;\n"
+            "\t}"
+        )
+        assert txt.count(old) == 1, f"pcie-qcom.c anchor count={txt.count(old)}"
+        return txt.replace(old, new, 1)
+
+    pcie_qcom_path = os.path.join(kroot, "drivers/pci/controller/dwc/pcie-qcom.c")
+    if os.path.exists(pcie_qcom_path):
+        patch_file(pcie_qcom_path, "pcie-qcom.c fix pm_runtime_get_sync refcount leak in probe", _pcie_qcom_pm_leak)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
