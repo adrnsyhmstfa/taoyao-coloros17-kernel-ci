@@ -8771,6 +8771,212 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(rgmu_path):
         patch_file(rgmu_path, "adreno_a6xx_rgmu.c fix devm_ioremap IS_ERR check", _rgmu_ioremap)
 
+    def _ol_tx_hl_scnprintf(txt: str) -> str:
+        marker = "/* COS17_OL_TX_HL_SCNPRINTF_FIX */"
+        if marker in txt:
+            return txt
+        old1 = (
+            "\tTAILQ_FOREACH(vdev, &pdev->vdev_list, vdev_list_elem) {\n"
+            "\t\tbytes_written += snprintf(&comb_log_str[bytes_written],\n"
+            '\t\t\t\tfree_size, "%d (%d,%d)(%d,%d)(%d,%d) |",\n'
+            "\t\t\t\tvdev->vdev_id, vdev->tx_desc_limit,\n"
+            "\t\t\t\tqdf_atomic_read(&vdev->tx_desc_count),\n"
+            "\t\t\t\tqdf_atomic_read(&vdev->os_q_paused),\n"
+            "\t\t\t\tvdev->prio_q_paused, vdev->queue_stop_th,\n"
+            "\t\t\t\tvdev->queue_restart_th);\n"
+            "\t\tfree_size -= bytes_written;\n"
+            "\t}"
+        )
+        new1 = (
+            f"\tTAILQ_FOREACH(vdev, &pdev->vdev_list, vdev_list_elem) {{ {marker}\n"
+            "\t\tbytes_written += scnprintf(&comb_log_str[bytes_written],\n"
+            '\t\t\t\tfree_size - bytes_written, "%d (%d,%d)(%d,%d)(%d,%d) |",\n'
+            "\t\t\t\tvdev->vdev_id, vdev->tx_desc_limit,\n"
+            "\t\t\t\tqdf_atomic_read(&vdev->tx_desc_count),\n"
+            "\t\t\t\tqdf_atomic_read(&vdev->os_q_paused),\n"
+            "\t\t\t\tvdev->prio_q_paused, vdev->queue_stop_th,\n"
+            "\t\t\t\tvdev->queue_restart_th);\n"
+            "\t}"
+        )
+        old2 = (
+            "\tbytes_written = snprintf(&comb_log_str[bytes_written], free_size,\n"
+            '\t\t\t\t "%d ",\n'
+            "\t\t\t\t qdf_atomic_read(&pdev->target_tx_credit));\n"
+            "\tfor (i = 0; i < OL_TX_MAX_TXQ_GROUPS; i++) {\n"
+            "\t\tbytes_written += snprintf(&comb_log_str[bytes_written],\n"
+            '\t\t\t\t\t  free_size, "|%d, (0x%x, %d)", i,\n'
+            "\t\t\t\t\t  OL_TXQ_GROUP_VDEV_ID_MASK_GET(\n"
+            "\t\t\t\t\t  pdev->txq_grps[i].membership),\n"
+            "\t\t\t\t\t  qdf_atomic_read(\n"
+            "\t\t\t\t\t  &pdev->txq_grps[i].credit));\n"
+            "\t       free_size -= bytes_written;\n"
+            "\t}"
+        )
+        new2 = (
+            "\tbytes_written = scnprintf(&comb_log_str[bytes_written], free_size,\n"
+            '\t\t\t\t "%d ",\n'
+            "\t\t\t\t qdf_atomic_read(&pdev->target_tx_credit));\n"
+            "\tfor (i = 0; i < OL_TX_MAX_TXQ_GROUPS; i++) {\n"
+            "\t\tbytes_written += scnprintf(&comb_log_str[bytes_written],\n"
+            '\t\t\t\t\t  free_size - bytes_written, "|%d, (0x%x, %d)", i,\n'
+            "\t\t\t\t\t  OL_TXQ_GROUP_VDEV_ID_MASK_GET(\n"
+            "\t\t\t\t\t  pdev->txq_grps[i].membership),\n"
+            "\t\t\t\t\t  qdf_atomic_read(\n"
+            "\t\t\t\t\t  &pdev->txq_grps[i].credit));\n"
+            "\t}"
+        )
+        assert txt.count(old1) == 1, "Anchor old1 not unique in ol_tx_hl.c"
+        assert txt.count(old2) == 1, "Anchor old2 not unique in ol_tx_hl.c"
+        txt = txt.replace(old1, new1, 1)
+        return txt.replace(old2, new2, 1)
+
+    ol_tx_hl_path = os.path.join(kroot, "drivers/staging/qcacld-3.0/core/dp/txrx/ol_tx_hl.c")
+    if os.path.exists(ol_tx_hl_path):
+        patch_file(ol_tx_hl_path, "ol_tx_hl.c fix free_size underflow via scnprintf", _ol_tx_hl_scnprintf)
+
+    def _sme_api_j_overflow(txt: str) -> str:
+        marker = "/* COS17_SME_API_J_OVERFLOW_FIX */"
+        if marker in txt:
+            return txt
+        pairs = [
+            (
+                "\tuint8_t oldChannelList[CFG_VALID_CHANNEL_LIST_LEN * 5] = { 0 };\n"
+                "\tuint8_t newChannelList[CFG_VALID_CHANNEL_LIST_LEN * 5] = { 0 };\n"
+                "\tuint8_t i = 0, j = 0;\n"
+                "\tenum band_info band = -1;",
+                "\tuint8_t oldChannelList[CFG_VALID_CHANNEL_LIST_LEN * 5] = { 0 };\n"
+                "\tuint8_t newChannelList[CFG_VALID_CHANNEL_LIST_LEN * 5] = { 0 };\n"
+                f"\tuint8_t i = 0;\n\tsize_t j = 0; {marker}\n"
+                "\tenum band_info band = -1;",
+            ),
+            (
+                "\tif (curchnl_list_info->freq_list) {\n"
+                "\t\tfor (i = 0; i < curchnl_list_info->numOfChannels; i++) {\n"
+                "\t\t\tj += snprintf(oldChannelList + j,\n"
+                '\t\t\t\tsizeof(oldChannelList) - j, "%d",\n'
+                "\t\t\t\tcurchnl_list_info->freq_list[i]);\n"
+                "\t\t}\n"
+                "\t}",
+                "\tif (curchnl_list_info->freq_list) {\n"
+                "\t\tfor (i = 0; i < curchnl_list_info->numOfChannels; i++) {\n"
+                "\t\t\tj += scnprintf(oldChannelList + j,\n"
+                '\t\t\t\tsizeof(oldChannelList) - j, "%d",\n'
+                "\t\t\t\tcurchnl_list_info->freq_list[i]);\n"
+                "\t\t}\n"
+                "\t}",
+            ),
+            (
+                "\t\tif (curchnl_list_info->freq_list) {\n"
+                "\t\t\tj = 0;\n"
+                "\t\t\tfor (i = 0; i < curchnl_list_info->numOfChannels; i++) {\n"
+                "\t\t\t\tj += snprintf(newChannelList + j,\n"
+                '\t\t\t\t\tsizeof(newChannelList) - j, "%d",\n'
+                "\t\t\t\t\tcurchnl_list_info->freq_list[i]);\n"
+                "\t\t\t}\n"
+                "\t\t}",
+                "\t\tif (curchnl_list_info->freq_list) {\n"
+                "\t\t\tj = 0;\n"
+                "\t\t\tfor (i = 0; i < curchnl_list_info->numOfChannels; i++) {\n"
+                "\t\t\t\tj += scnprintf(newChannelList + j,\n"
+                '\t\t\t\t\tsizeof(newChannelList) - j, "%d",\n'
+                "\t\t\t\t\tcurchnl_list_info->freq_list[i]);\n"
+                "\t\t\t}\n"
+                "\t\t}",
+            ),
+            (
+                "void sme_dump_freq_list(tCsrChannelInfo *chan_info)\n"
+                "{\n"
+                "\tuint8_t *channel_list;\n"
+                "\tuint8_t i = 0, j = 0;\n"
+                "\tuint32_t buflen = CFG_VALID_CHANNEL_LIST_LEN * 4;\n\n"
+                "\tchannel_list = qdf_mem_malloc(buflen);\n"
+                "\tif (!channel_list)\n"
+                "\t\treturn;\n\n"
+                "\tif (chan_info->freq_list) {\n"
+                "\t\tfor (i = 0; i < chan_info->numOfChannels; i++) {\n"
+                "\t\t\tif (j < buflen)\n"
+                "\t\t\t\tj += snprintf(channel_list + j, buflen - j,\n"
+                '\t\t\t\t\t      "%d ", chan_info->freq_list[i]);\n'
+                "\t\t\telse\n"
+                "\t\t\t\tbreak;\n"
+                "\t\t}\n"
+                "\t}",
+                "void sme_dump_freq_list(tCsrChannelInfo *chan_info)\n"
+                "{\n"
+                "\tuint8_t *channel_list;\n"
+                "\tuint8_t i = 0;\n\tsize_t j = 0;\n"
+                "\tuint32_t buflen = CFG_VALID_CHANNEL_LIST_LEN * 4;\n\n"
+                "\tchannel_list = qdf_mem_malloc(buflen);\n"
+                "\tif (!channel_list)\n"
+                "\t\treturn;\n\n"
+                "\tif (chan_info->freq_list) {\n"
+                "\t\tfor (i = 0; i < chan_info->numOfChannels; i++) {\n"
+                "\t\t\tif (j < buflen)\n"
+                "\t\t\t\tj += scnprintf(channel_list + j, buflen - j,\n"
+                '\t\t\t\t\t      "%d ", chan_info->freq_list[i]);\n'
+                "\t\t\telse\n"
+                "\t\t\t\tbreak;\n"
+                "\t\t}\n"
+                "\t}",
+            ),
+            (
+                "\tuint8_t oldChannelList[CFG_VALID_CHANNEL_LIST_LEN * 5] = { 0 };\n"
+                "\tuint8_t newChannelList[CFG_VALID_CHANNEL_LIST_LEN * 5] = { 0 };\n"
+                "\tuint8_t i = 0, j = 0;\n"
+                "\ttCsrChannelInfo *chan_info;",
+                "\tuint8_t oldChannelList[CFG_VALID_CHANNEL_LIST_LEN * 5] = { 0 };\n"
+                "\tuint8_t newChannelList[CFG_VALID_CHANNEL_LIST_LEN * 5] = { 0 };\n"
+                "\tuint8_t i = 0;\n\tsize_t j = 0;\n"
+                "\ttCsrChannelInfo *chan_info;",
+            ),
+            (
+                "\t\tfor (i = 0; i < chan_info->numOfChannels; i++) {\n"
+                "\t\t\tif (j < sizeof(oldChannelList))\n"
+                "\t\t\t\tj += snprintf(oldChannelList + j,\n"
+                "\t\t\t\t\tsizeof(oldChannelList) -\n"
+                '\t\t\t\t\tj, " %d",\n'
+                "\t\t\t\t\tchan_info->freq_list[i]);\n"
+                "\t\t\telse\n"
+                "\t\t\t\tbreak;\n"
+                "\t\t}",
+                "\t\tfor (i = 0; i < chan_info->numOfChannels; i++) {\n"
+                "\t\t\tif (j < sizeof(oldChannelList))\n"
+                "\t\t\t\tj += scnprintf(oldChannelList + j,\n"
+                "\t\t\t\t\tsizeof(oldChannelList) -\n"
+                '\t\t\t\t\tj, " %d",\n'
+                "\t\t\t\t\tchan_info->freq_list[i]);\n"
+                "\t\t\telse\n"
+                "\t\t\t\tbreak;\n"
+                "\t\t}",
+            ),
+            (
+                "\t\tfor (i = 0; i < chan_info->numOfChannels; i++) {\n"
+                "\t\t\tif (j < sizeof(newChannelList))\n"
+                "\t\t\t\tj += snprintf(newChannelList + j,\n"
+                "\t\t\t\t\tsizeof(newChannelList) -\n"
+                '\t\t\t\t\tj, " %d", chan_info->freq_list[i]);\n'
+                "\t\t\telse\n"
+                "\t\t\t\tbreak;\n"
+                "\t\t}",
+                "\t\tfor (i = 0; i < chan_info->numOfChannels; i++) {\n"
+                "\t\t\tif (j < sizeof(newChannelList))\n"
+                "\t\t\t\tj += scnprintf(newChannelList + j,\n"
+                "\t\t\t\t\tsizeof(newChannelList) -\n"
+                '\t\t\t\t\tj, " %d", chan_info->freq_list[i]);\n'
+                "\t\t\telse\n"
+                "\t\t\t\tbreak;\n"
+                "\t\t}",
+            ),
+        ]
+        for idx, (old, new) in enumerate(pairs, 1):
+            assert txt.count(old) == 1, f"Anchor sme_api pair {idx} not unique (count={txt.count(old)})"
+            txt = txt.replace(old, new, 1)
+        return txt
+
+    sme_api_path = os.path.join(kroot, "drivers/staging/qcacld-3.0/core/sme/src/common/sme_api.c")
+    if os.path.exists(sme_api_path):
+        patch_file(sme_api_path, "sme_api.c fix uint8_t j wrap & snprintf overflow via size_t + scnprintf", _sme_api_j_overflow)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
