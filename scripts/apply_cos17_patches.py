@@ -5462,7 +5462,8 @@ def patch_driver_safety_fixes(kroot: str) -> None:
         marker = "/* COS17_SDE_DBG_MUTEX_FIX */"
         if marker in txt:
             return txt
-        old = (
+        reg_old = (
+            "\tSDE_DBG_LOG_DUMP_ADDR(dump_name, dump_addr, len_padded, (unsigned long)(addr - base_addr));\n\n"
             "\tif (_sde_power_check(sde_dbg_base.dump_mode)) {\n"
             "\t\trc = pm_runtime_get_sync(sde_dbg_base.dev);\n"
             "\t\tif (rc < 0) {\n"
@@ -5471,7 +5472,31 @@ def patch_driver_safety_fixes(kroot: str) -> None:
             "\t\t}\n"
             "\t}"
         )
-        new = (
+        reg_new = (
+            "\tSDE_DBG_LOG_DUMP_ADDR(dump_name, dump_addr, len_padded, (unsigned long)(addr - base_addr));\n\n"
+            "\tif (_sde_power_check(sde_dbg_base.dump_mode)) {\n"
+            "\t\trc = pm_runtime_get_sync(sde_dbg_base.dev);\n"
+            "\t\tif (rc < 0) {\n"
+            '\t\t\tpr_err("failed to enable power %d\\n", rc);\n'
+            "\t\t\tpm_runtime_put_noidle(sde_dbg_base.dev);\n"
+            "\t\t\treturn;\n"
+            "\t\t}\n"
+            "\t}"
+        )
+        assert reg_old in txt, "Anchor _sde_dump_reg not found in sde_dbg.c"
+        txt = txt.replace(reg_old, reg_new, 1)
+
+        arr_old = (
+            "\tif (_sde_power_check(sde_dbg_base.dump_mode)) {\n"
+            "\t\trc = pm_runtime_get_sync(sde_dbg_base.dev);\n"
+            "\t\tif (rc < 0) {\n"
+            '\t\t\tpr_err("failed to enable power %d\\n", rc);\n'
+            "\t\t\treturn;\n"
+            "\t\t}\n"
+            "\t}\n\n"
+            "\tstart = ktime_get();"
+        )
+        arr_new = (
             "\tif (_sde_power_check(sde_dbg_base.dump_mode)) {\n"
             "\t\trc = pm_runtime_get_sync(sde_dbg_base.dev);\n"
             "\t\tif (rc < 0) {\n"
@@ -5480,10 +5505,11 @@ def patch_driver_safety_fixes(kroot: str) -> None:
             "\t\t\tmutex_unlock(&sde_dbg_base.mutex);\n"
             "\t\t\treturn;\n"
             "\t\t}\n"
-            "\t}"
+            "\t}\n\n"
+            "\tstart = ktime_get();"
         )
-        assert old in txt, "Anchor _sde_dump_array not found in sde_dbg.c"
-        return txt.replace(old, new, 1)
+        assert arr_old in txt, "Anchor _sde_dump_array not found in sde_dbg.c"
+        return txt.replace(arr_old, arr_new, 1)
 
     sde_dbg_path = os.path.join(kroot, "techpack/display/msm/sde_dbg.c")
     if os.path.exists(sde_dbg_path):
@@ -5562,12 +5588,14 @@ def patch_driver_safety_fixes(kroot: str) -> None:
         cmd_old = (
             "\trc = cam_packet_util_validate_cmd_desc(cmd_desc);\n"
             "\tif (rc)\n"
-            "\t\treturn rc;"
+            "\t\treturn rc;\n\n"
+            "\tif (!cmd_desc[0].length ||"
         )
         cmd_new = (
             "\trc = cam_packet_util_validate_cmd_desc(cmd_desc);\n"
             "\tif (rc)\n"
-            f"\t\tgoto end; {marker}"
+            f"\t\tgoto end; {marker}\n\n"
+            "\tif (!cmd_desc[0].length ||"
         )
         assert cmd_old in txt, "Anchor cam_packet_util_validate_cmd_desc not found in cam_icp_hw_mgr.c"
         txt = txt.replace(cmd_old, cmd_new, 1)
