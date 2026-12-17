@@ -8004,6 +8004,64 @@ def patch_driver_safety_fixes(kroot: str) -> None:
 
         patch_file(full_path, desc, _make_wlan_xform())
 
+    def _wcd938x_mode(txt: str) -> str:
+        marker = "/* COS17_WCD938X_MODE_SIGNED_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tint ret = 0;\n"
+            "\tu8 mode = 0;\n\n"
+            '\tdev_dbg(component->dev, "%s wname: %s event: %d\\n", __func__,\n'
+            "\t\tw->name, event);\n\n"
+            "\tswitch (event) {\n"
+            "\tcase SND_SOC_DAPM_PRE_PMU:\n"
+            "\t\tsnd_soc_component_update_bits(component,\n"
+            "\t\t\t\tWCD938X_DIGITAL_CDC_ANA_CLK_CTL, 0x08, 0x08);"
+        )
+        new = (
+            "\tint ret = 0;\n"
+            f"\tint mode = 0; {marker}\n\n"
+            '\tdev_dbg(component->dev, "%s wname: %s event: %d\\n", __func__,\n'
+            "\t\tw->name, event);\n\n"
+            "\tswitch (event) {\n"
+            "\tcase SND_SOC_DAPM_PRE_PMU:\n"
+            "\t\tsnd_soc_component_update_bits(component,\n"
+            "\t\t\t\tWCD938X_DIGITAL_CDC_ANA_CLK_CTL, 0x08, 0x08);"
+        )
+        assert txt.count(old) == 1, "Anchor wcd938x_enable_req not unique in wcd938x.c"
+        return txt.replace(old, new, 1)
+
+    wcd938x_path = os.path.join(kroot, "techpack/audio/asoc/codecs/wcd938x/wcd938x.c")
+    if os.path.exists(wcd938x_path):
+        patch_file(wcd938x_path, "wcd938x.c fix u8 mode < 0 check in wcd938x_enable_req", _wcd938x_mode)
+
+    def _tfa98xx_pga(txt: str) -> str:
+        marker = "/* COS17_TFA98XX_PGA_SIGNED_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "static int tfa98xx_dbgfs_pga_gain_get(void *data, u64 *val)\n"
+            "{\n"
+            "\tstruct i2c_client *i2c = (struct i2c_client *)data;\n"
+            "\tstruct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);\n"
+            "\tunsigned int value;\n\n"
+            "\tvalue = tfa_get_pga_gain(tfa98xx->tfa);"
+        )
+        new = (
+            "static int tfa98xx_dbgfs_pga_gain_get(void *data, u64 *val)\n"
+            "{\n"
+            "\tstruct i2c_client *i2c = (struct i2c_client *)data;\n"
+            "\tstruct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);\n"
+            f"\tint value; {marker}\n\n"
+            "\tvalue = tfa_get_pga_gain(tfa98xx->tfa);"
+        )
+        assert txt.count(old) == 1, "Anchor tfa98xx_dbgfs_pga_gain_get not unique in tfa98xx.c"
+        return txt.replace(old, new, 1)
+
+    tfa98xx_pga_path = os.path.join(kroot, "techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c")
+    if os.path.exists(tfa98xx_pga_path):
+        patch_file(tfa98xx_pga_path, "tfa98xx.c fix unsigned int value < 0 check in tfa98xx_dbgfs_pga_gain_get", _tfa98xx_pga)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
