@@ -9903,6 +9903,12 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     if os.path.exists(smp2p_path):
         patch_file(smp2p_path, "smp2p.c clamp valid_entries & NUL-terminate name buffer", _smp2p_bounds)
 
+    _script_dir = os.path.dirname(os.path.abspath(__file__))
+    if _script_dir not in sys.path:
+        sys.path.insert(0, _script_dir)
+    from audit_patches import apply_all_audit_patches
+    apply_all_audit_patches(kroot, patch_file)
+
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
     """Silence all remaining verified Clang 20 compiler warnings cleanly (0 behavior change)."""
