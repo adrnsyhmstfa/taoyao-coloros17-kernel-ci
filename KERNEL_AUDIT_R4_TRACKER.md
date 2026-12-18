@@ -6,10 +6,10 @@
 |---|---|
 | **Source Kernel Tree (Read-Only)** | `adrnsyhmstfa/kernel_xiaomi_taoyao` (`lineage-24.0-arunika` @ `d531f3157`, 5.4.305) |
 | **Locked Round 3 Baseline** | `adrnsyhmstfa/taoyao-coloros17-kernel-ci` `main` @ `010083c` (live-verified CI `#50318595000`, `b9ab02f`, `0` warnings, `0` kernel errors, `0` leaked `kallsyms`, Duck Detector Build 1200 `[✔ CLEAR] OK`) |
-| **Round 4 Branch** | `audit-r4` (isolated branch; pending GitHub Actions CI + live-device verification before touching `main`) |
+| **Round 4 Branch** | `audit-r4` @ `d24ad10` (isolated branch; CI `#50372731330` GREEN, pending live-device verification before touching `main`) |
 | **Round 4 Full Compiled Scope** | **152 / 152** compiled `.o` files across 4 core Android IPC/Memory & Qualcomm Modem/SoC/Wi-Fi platform subsystems (`drivers/android/`, `drivers/staging/android/`, `techpack/dataipa/`, `drivers/soc/qcom/`) |
 | **Round 4 Patch Package** | `scripts/audit_patches/r4_wave1_binder_ion.py`, `r4_wave2_dataipa_part1.py`, `r4_wave2_dataipa_part2.py`, `r4_wave3_soc_qcom_part1.py`, `r4_wave4_soc_qcom_part2.py` (wired into `apply_all_audit_patches()`) |
-| **Local Verification** | `py_compile` PASS · 2× full-stack `apply_cos17_patches.py` idempotency (`696` Pass-1 `[OK]`, `0` `[WARN]`, **0 bytes delta** on Pass 2, full diff `3,190,324 B`, SHA-256 `1b16ba08e95ec0e2f601eb9dfb067c1dd10237d6bb8c89ddef5f4d2c976d51ca`) · Full Clang (`18.1.3`, `LLVM=1 LLVM_IAS=1`) scratch rebuild across all 4 Round 4 subsystems (**`152/152` `.o` rebuilt + `12` `built-in.a` archived, `0` errors & `0` warnings**) · `kernel_xiaomi_taoyao` untouched (`d531f3157`, `0` dirty files) |
+| **Local Verification** | `py_compile` PASS · 2× full-stack `apply_cos17_patches.py` idempotency (`696` Pass-1 `[OK]`, `0` `[WARN]`, **0 bytes delta** on Pass 2, full diff `3,192,125 B`, SHA-256 `e49fbc671541d0a3d8f8d1cc6f1fdac121dfb86ee8db45f2d9d5967497bb443f`) · Full Clang (`18.1.3`, `LLVM=1 LLVM_IAS=1`) scratch rebuild across all 4 Round 4 subsystems (**`152/152` `.o` rebuilt + `12` `built-in.a` archived, `0` errors & `0` warnings**) · `kernel_xiaomi_taoyao` untouched (`d531f3157`, `0` dirty files) |
 
 ## Severity Classification
 - **`P0` (Fatal / Critical):** Kernel panic, NULL/`ERR_PTR` deref, stack/heap/slab OOB, UAF, double-free, AB-BA or recursive deadlock, sleeping in atomic/NAPI/softirq context, IRQ-before-init races, type confusion, or refcount/PM/SMMU corruption.
@@ -22,14 +22,14 @@
 - **Completed Waves:** **4 / 4**
 - **Target Compiled Files Audited:** **152 / 152 (`100%` coverage)**
 - **Round 4 Modified Kernel Source Files:** **128** (`127 .c` + `1 .h`: `drivers/staging/android/ion/ion_private.h`; `25` `.o` verified clean post-Rounds 1–3)
-- **Round 4 Anchor Hunks Applied:** **921**
+- **Round 4 Anchor Hunks Applied:** **922**
 
 | Wave | Target Scope | Compiled `.o` | Status | Files Fixed | Hunks | Patch Module(s) | Verification |
 |---|---|---:|---|---:|---:|---|---|
-| **R4-Wave 1** | Android Binder & ION/Ashmem (`drivers/android/` 4, `drivers/staging/android/` 15) | 19 | `[x]` Done | 14 (`13 .c` + `1 .h`) | 50 | `scripts/audit_patches/r4_wave1_binder_ion.py` | 2× idempotent · Clang PASS (`0` warnings) |
-| **R4-Wave 2** | Qualcomm DataIPA (`techpack/dataipa/`: GSI, IPA clients, IPA RM, IPAv3 core/HAL/dump) | 49 | `[x]` Done | 44 (`24` + `20`) | 449 (`216` + `233`) | `scripts/audit_patches/r4_wave2_dataipa_part1.py` + `r4_wave2_dataipa_part2.py` | 2× idempotent · Clang PASS (`0` warnings) |
-| **R4-Wave 3** | Qualcomm SoC Core Part A (`drivers/soc/qcom/` Part A incl. all 5 `icnss2/*.o` & `qdsp6v2/cdsp-loader.o`) | 43 | `[x]` Done | 34 | 183 | `scripts/audit_patches/r4_wave3_soc_qcom_part1.py` | 2× idempotent · Clang PASS (`0` warnings) |
-| **R4-Wave 4** | Qualcomm SoC Core Part B (`drivers/soc/qcom/` Part B: PIL, SMCInvoke, HWKM, SPCOM, GLINK, Minidump, DCC, Perf/Thermal/WDT) | 41 | `[x]` Done | 36 | 239 | `scripts/audit_patches/r4_wave4_soc_qcom_part2.py` | 2× idempotent · Clang PASS (`0` warnings) |
+| **R4-Wave 1** | Android Binder & ION/Ashmem (`drivers/android/` 4, `drivers/staging/android/` 15) | 19 | `[x]` Done | 14 (`13 .c` + `1 .h`) | 50 | `scripts/audit_patches/r4_wave1_binder_ion.py` | 2× idempotent · Clang 20 CI PASS (`0` warnings) |
+| **R4-Wave 2** | Qualcomm DataIPA (`techpack/dataipa/`: GSI, IPA clients, IPA RM, IPAv3 core/HAL/dump) | 49 | `[x]` Done | 44 (`24` + `20`) | 449 (`216` + `233`) | `scripts/audit_patches/r4_wave2_dataipa_part1.py` + `r4_wave2_dataipa_part2.py` | 2× idempotent · Clang 20 CI PASS (`0` warnings) |
+| **R4-Wave 3** | Qualcomm SoC Core Part A (`drivers/soc/qcom/` Part A incl. all 5 `icnss2/*.o` & `qdsp6v2/cdsp-loader.o`) | 43 | `[x]` Done | 34 | 183 | `scripts/audit_patches/r4_wave3_soc_qcom_part1.py` | 2× idempotent · Clang 20 CI PASS (`0` warnings) |
+| **R4-Wave 4** | Qualcomm SoC Core Part B (`drivers/soc/qcom/` Part B: PIL, SMCInvoke, HWKM, SPCOM, GLINK, Minidump, DCC, Perf/Thermal/WDT) | 41 | `[x]` Done | 36 | 240 | `scripts/audit_patches/r4_wave4_soc_qcom_part2.py` | 2× idempotent · Clang 20 CI PASS (`0` warnings) |
 
 ---
 
@@ -60,12 +60,26 @@
 - **Subsystem Restart, CDSP, QMI, IPC, SMEM, RPMh, Minidump, QBT & Memory (`30` files):**
   - `drivers/soc/qcom/{cdsprm,cmd-db,llcc-slice,mem-offline,mem_buf_dma_buf,msm_minidump,msm_subsystem_restart,pmic_glink,qbt_handler,qcom_ipcc,qmi_encdec,qmi_interface,qsee_ipc_irq,qsee_ipc_irq_bridge,rimps_log,rpmh-rsc,rpmh,rpmhpd,rq_stats,secure_buffer,service-notifier,smem,smp2p,smp2p_sleepstate,soc_sleep_stats,socinfo,spss_utils,subsystem_notif,sysmon_subsystem_stats}.c` + `qdsp6v2/cdsp-loader.c`: fix `qmi_encdec` stale upper bytes & TLV underflow, `qmi_interface` `qmi->sock` UAF/NULL, `msm_minidump` `regno`/strtab/overlap OOB, `msm_subsystem_restart` NULL unregister & `restart_orders` OOB, `cdsprm` VTCM OOB & `IS_ERR tcdev`, `qbt_handler` stack leak & `scratch_buf` race, `pmic_glink` probe/remove UAF & `rpdev` TOCTOU, `spss_utils` ioctl `-EFAULT` / CMAC / timeout overflow, `smem`/`smp2p`/`socinfo`/`llcc-slice`/`mem-offline`/`mem_buf_dma_buf`/`secure_buffer`/`rpmh*`/`sysmon_subsystem_stats` OOB/UAF/div-by-zero/leaks.
 
-### R4-Wave 4 — Qualcomm SoC Core Part B (`r4_wave4_soc_qcom_part2.py`, 41 `.o` audited, 36 files, 239 hunks)
+### R4-Wave 4 — Qualcomm SoC Core Part B (`r4_wave4_soc_qcom_part2.py`, 41 `.o` audited, 36 files, 240 hunks)
 - **Security / Crypto / TEE / PIL / SSR (`8` files):**
   - `drivers/soc/qcom/{smcinvoke,hwkm,crypto-qti-hwkm,spcom,peripheral-loader,subsys-pil-tz,guestvm_loader,sysmon-qmi}.c`: fix `smcinvoke` `dma_buf_fd` UAF, `SMCINVOKE_TZ_MAX_BUF_SIZE` / `context_type` / `PAGE_ALIGN` wrap & probe/exit order, `hwkm`/`crypto-qti-hwkm` global retries race / key bounds / zero-init, `spcom` `shared_sync_lock` deadlock & remove workqueue UAF, `peripheral-loader` minidump TOC `IS_ERR`/OOB & aux unmap, `subsys-pil-tz` `scm_pas_bw` refcount underflow & auth unwind leaks, `guestvm_loader` & `sysmon-qmi` NULL/overflow/init races.
 - **GLINK, Diagnostics, Perf/Memlat, WDT, Power & Platform (`28` files):**
-  - `drivers/soc/qcom/{altmode-glink,boot_stats,core_hang_detect,dcc_v2,ddr_stats,eud,fsa4480-i2c,glink_pkt,glink_probe,hyp_core_ctl,llcc_perfmon,mem-buf,memory_dump_v2,microdump_collector,minidump_log,msm_glink_ssr,msm_performance,pmic-pon-log,qcom_rimps,qcom_wdt_core,qfprom-sys,qpnp-pbs,ramdump,rimps_memlat,sensors_ssc,service-locator,smsm,subsystem_sleep_stats}.c`: fix `rimps_memlat` missing `%s` format crash & cpuhp deadlock, `msm_performance` `strnchr` `0x1` deref / `freq_qos` race / cpuhp deadlock / PMU unwind, `qcom_wdt_core` `kthread_stop` deadlock & remove order, `dcc_v2` `first_crc` OOB MMIO / `loop_cnt` underflow / `dcc_delete_files` unwind, `ddr_stats` residency OOB / `%pa` crash / `MAX_MSG_LEN`, `llcc_perfmon` port OOB fn-ptr call, `hyp_core_ctl` vcpu/cpumask OOB & `strnchr` `0x1` deref, `glink_pkt`/`glink_probe`/`altmode-glink`/`msm_glink_ssr` sentinel OOB & teardown UAF, `minidump_log`/`ramdump`/`memory_dump_v2` NULL/overflow/race fixes, and `boot_stats`/`eud`/`fsa4480-i2c`/`mem-buf`/`qpnp-pbs`/`qfprom-sys`/`sensors_ssc`/`service-locator`/`smsm`/`subsystem_sleep_stats` bounds/UAF/refcount leaks.
+  - `drivers/soc/qcom/{altmode-glink,boot_stats,core_hang_detect,dcc_v2,ddr_stats,eud,fsa4480-i2c,glink_pkt,glink_probe,hyp_core_ctl,llcc_perfmon,mem-buf,memory_dump_v2,microdump_collector,minidump_log,msm_glink_ssr,msm_performance,pmic-pon-log,qcom_rimps,qcom_wdt_core,qfprom-sys,qpnp-pbs,ramdump,rimps_memlat,sensors_ssc,service-locator,smsm,subsystem_sleep_stats}.c`: fix `rimps_memlat` missing `%s` format crash & cpuhp deadlock, `msm_performance` `strnchr` `0x1` deref / shared file-scope `perf_freq_lock` `freq_qos` race / cpuhp deadlock / PMU unwind, `qcom_wdt_core` `kthread_stop` deadlock & remove order, `dcc_v2` `first_crc` OOB MMIO / `loop_cnt` underflow / `dcc_delete_files` unwind, `ddr_stats` residency OOB / `%pa` crash / `MAX_MSG_LEN`, `llcc_perfmon` port OOB fn-ptr call, `hyp_core_ctl` vcpu/cpumask OOB & `strnchr` `0x1` deref, `glink_pkt`/`glink_probe`/`altmode-glink`/`msm_glink_ssr` sentinel OOB & teardown UAF, `minidump_log`/`ramdump`/`memory_dump_v2` NULL/overflow/race fixes, and `boot_stats`/`eud`/`fsa4480-i2c`/`mem-buf`/`qpnp-pbs`/`qfprom-sys`/`sensors_ssc`/`service-locator`/`smsm`/`subsystem_sleep_stats` bounds/UAF/refcount leaks.
+
+### Post-CI & Cross-Audit Review Fixes (Applied Before Live Flash)
+- `9701811` (`drivers/soc/qcom/msm_minidump.c`): pass exact remaining destination buffer size `elfh_size - (strtbl_off + MAX_STRTBL_SIZE)` to `strlcpy` to eliminate the sole Clang 20 `-Wstrlcpy-strlcat-size` warning caught on initial CI `#50346157695`.
+- `5d482ab` (`techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_utils.c`): fix off-by-one `+ 2` → `+ 1` OOB write in `ipa3_alloc_counter_id()` on both upstream `else` branches (`L7147`/`L7192`) and post-loop trailing free-block checks (`allow_less`), plus overflow-safe upper-bound guards before `mark_hw_cnt`/`mark_sw_cnt`.
+- `d24ad10` (`drivers/soc/qcom/msm_performance.c`): replace separate per-function local mutexes (`perf_min_freq_lock`/`perf_max_freq_lock`) with a single shared file-scope `static DEFINE_MUTEX(perf_freq_lock)` serializing concurrent `ready_for_freq_updates` / `freq_qos_request_init()` across `set_cpu_min_freq()` and `set_cpu_max_freq()`.
 
 ## CI & Live Device Verification
-- **GitHub Actions CI (`audit-r4`):** *Pending execution*
-- **Live Device Verification (`taoyao`):** *Pending flash & Termux/Duck Detector check before merging to `main`*
+- **GitHub Actions CI (`audit-r4`, GREEN):** run `#50372731330` (commit `d24ad10`, 2026-12-18, `22m26s`, artifact `taoyao-kernel-20261218-1956`, AOSP Clang 20.0.0 `r547379` ThinLTO + BakaSU + SuSFS v2.4.0 + NoMount + `fgetpriority` + BBG + `cos17_rkpvb`):
+  - **Patch Step:** `711` `[OK]`, **`0` `[WARN]`**, **`0` `[ERR]`**
+  - **Compiler / Linker:** **`0` Clang 20 warnings**, **`0` LLD warnings**, **`0` stack-frame warnings**
+  - **Stealth `kallsyms`:** **`0` leaked add-on/ThinLTO symbols** out of **`80,127`** decoded symbols (checked against all 55 `kallsyms.c` hidden prefixes + broad stealth patterns); key symbols (`cam_sync_free_user_payload`, `target_if_init_spectral_capability`, `init_deinit_populate_mac_phy_cap_ext2`, `ipa3_alloc_counter_id`, `ipa3_cfg_ep_holb`, `ipa3_tx_dp`, `is_ion_dma_buf`, `binder_ioctl`, `icnss_probe`, `smcinvoke_ioctl`, `set_cpu_min_freq`, `set_cpu_max_freq`, `msm_minidump_init`) linked cleanly
+  - **Config & Boot-Only Guard:** `CONFIG_TIPC=y` verified; `config.txt` (`177,399 B`) SHA-256 `eae0ffba0442d15c53d43ee226a01aeadeac1ec71c6fe5c2b440e25198aaf35f` (bit-identical to Rounds 1–3); `unzip -tq` `0` errors (`18` entries, `0` `vendor_boot`/`dtbo`/`dtb`)
+  - **Kernel Banner:** `Linux version 5.10.305-Arunika-COS17 (build-user@build-host) ... #1 SMP PREEMPT Fri Dec 18 19:41:22 UTC 2026`
+  - **Artifact Checksums (`sha256sum -c` PASS):**
+    - AK3 Boot-Only ZIP (`19,568,971 B`): `taoyao-Arunika-COS17_COS17_BootOnly_BakaSU_SuSFS240_NoMount_fgetpriority_20261218-1956.zip` — `b707e9742e185dfb6872cf834913f74c4f4e1b98118a584b4c770b9c0630f864`
+    - `Image` (`41,005,568 B`) — `fb5f99612919916ea3b6db060e0cbe1a0d214f508f99e7379594d95a26e4d6b0`
+    - `config.txt` (`177,399 B`) — `eae0ffba0442d15c53d43ee226a01aeadeac1ec71c6fe5c2b440e25198aaf35f`
+- **Live Device Verification (`taoyao`):** *Pending flash & Termux/Duck Detector check on CI `#50372731330` before merging `audit-r4` into `main`*
