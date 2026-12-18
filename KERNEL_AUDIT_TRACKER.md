@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 124 / 127 (97.6%)
-- **Audited Compiled `.c` Files:** 2,814 / 3,860 (72.9%)
-- **New Bugs Fixed (Post-`199352c`):** 198
+- **Audited Folders:** 125 / 127 (98.4%)
+- **Audited Compiled `.c` Files:** 3,039 / 3,860 (78.7%)
+- **New Bugs Fixed (Post-`199352c`):** 199
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -181,7 +181,7 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `crypto` | 80 | 0 | `[x]` Clean | 0 | `clean_t4b2` | All 40 static scan hits (`algapi`, `algboss`, `api`, `asymmetric_keys/*`, AEAD, `gf128mul`, `rsa-pkcs1pad`, `testmgr`) cleared; Clang extra-AST sweep clean |
 | `fs` | 319 | 5 | `[ ]` Pending | 0 | — | — |
 | `init` | 8 | 1 | `[x]` Clean | 0 | `clean_t4b1` | Preserves COS17 UTS spoof (`init/version.c`); `do_mounts.c`, `initramfs.c`, `main.c` `strcpy`/`sprintf` bounds verified; Clang extra-AST sweep clean |
-| `kernel` | 225 | 2 | `[ ]` Pending | 0 | — | — |
+| `kernel` | 225 | 2 | `[x]` Fixed | 1 | `kernel_t4b3` | `sched/walt/boost.c` release `of_find_node_by_path("/sched-hmp")` DT refcount in `sched_boost_parse_dt` (preserves `configs.c`, `bpf/syscall.c`; 225/225 Clang extra-AST sweep + 1/1 modified `.o` clean) |
 | `lib` | 175 | 1 | `[x]` Clean | 0 | `clean_t4b3_lib` | Preserves `lib/iov_iter.c` fix; all 39 scan hits (`assoc_array`, `idr`, `kobject`, `infutil`, `vsprintf`, `seq_buf`, `dec_and_lock`, `lockref`) cleared; 175/175 Clang extra-AST sweep clean |
 | `mm` | 72 | 3 | `[x]` Clean | 0 | `clean_t4b2` | Preserves RAM/VM/MGLRU patches (`swap.c`, `vmscan.c`, `page_alloc.c`); compiled scan hits cleared (`slub.c` `md_dump_slabowner` is `#ifdef CONFIG_QCOM_MINIDUMP_PANIC_DUMP=n`); Clang extra-AST sweep clean |
 | `net` | 502 | 1 | `[ ]` Pending | 0 | — | — |
