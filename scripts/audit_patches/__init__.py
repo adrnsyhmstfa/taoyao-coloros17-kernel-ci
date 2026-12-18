@@ -9,6 +9,7 @@ from . import (
     drivers_gpu_msm,
     drivers_input_misc,
     drivers_interconnect_qcom,
+    drivers_iommu,
     drivers_media_platform,
     drivers_misc,
     drivers_pci_controller,
@@ -48,3 +49,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_usb_phy.apply(kroot, patch_file)
     drivers_gpu_msm.apply(kroot, patch_file)
     drivers_gpu_drm.apply(kroot, patch_file)
+    drivers_iommu.apply(kroot, patch_file)
