@@ -6,7 +6,7 @@
 |---|---|
 | **Source Kernel Tree (Read-Only)** | `adrnsyhmstfa/kernel_xiaomi_taoyao` (`lineage-24.0-arunika` @ `d531f3157`, 5.4.305) |
 | **Locked Round 3 Baseline** | `adrnsyhmstfa/taoyao-coloros17-kernel-ci` `main` @ `010083c` (live-verified CI `#50318595000`, `b9ab02f`, `0` warnings, `0` kernel errors, `0` leaked `kallsyms`, Duck Detector Build 1200 `[✔ CLEAR] OK`) |
-| **Round 4 Branch** | `audit-r4` @ `d24ad10` (isolated branch; CI `#50372731330` GREEN, pending live-device verification before touching `main`) |
+| **Round 4 Branch** | `audit-r4` → **merged & LOCKED on `main`** (CI `#50372731330` @ `d24ad10`, live-verified on `taoyao`) |
 | **Round 4 Full Compiled Scope** | **152 / 152** compiled `.o` files across 4 core Android IPC/Memory & Qualcomm Modem/SoC/Wi-Fi platform subsystems (`drivers/android/`, `drivers/staging/android/`, `techpack/dataipa/`, `drivers/soc/qcom/`) |
 | **Round 4 Patch Package** | `scripts/audit_patches/r4_wave1_binder_ion.py`, `r4_wave2_dataipa_part1.py`, `r4_wave2_dataipa_part2.py`, `r4_wave3_soc_qcom_part1.py`, `r4_wave4_soc_qcom_part2.py` (wired into `apply_all_audit_patches()`) |
 | **Local Verification** | `py_compile` PASS · 2× full-stack `apply_cos17_patches.py` idempotency (`696` Pass-1 `[OK]`, `0` `[WARN]`, **0 bytes delta** on Pass 2, full diff `3,192,125 B`, SHA-256 `e49fbc671541d0a3d8f8d1cc6f1fdac121dfb86ee8db45f2d9d5967497bb443f`) · Full Clang (`18.1.3`, `LLVM=1 LLVM_IAS=1`) scratch rebuild across all 4 Round 4 subsystems (**`152/152` `.o` rebuilt + `12` `built-in.a` archived, `0` errors & `0` warnings**) · `kernel_xiaomi_taoyao` untouched (`d531f3157`, `0` dirty files) |
@@ -82,4 +82,9 @@
     - AK3 Boot-Only ZIP (`19,568,971 B`): `taoyao-Arunika-COS17_COS17_BootOnly_BakaSU_SuSFS240_NoMount_fgetpriority_20261218-1956.zip` — `b707e9742e185dfb6872cf834913f74c4f4e1b98118a584b4c770b9c0630f864`
     - `Image` (`41,005,568 B`) — `fb5f99612919916ea3b6db060e0cbe1a0d214f508f99e7379594d95a26e4d6b0`
     - `config.txt` (`177,399 B`) — `eae0ffba0442d15c53d43ee226a01aeadeac1ec71c6fe5c2b440e25198aaf35f`
-- **Live Device Verification (`taoyao`):** *Pending flash & Termux/Duck Detector check on CI `#50372731330` before merging `audit-r4` into `main`*
+- **Live Device Verification (`taoyao`, PASSED & LOCKED):**
+  - Kernel: `Linux localhost 5.10.305-Arunika-COS17 #1 SMP PREEMPT Fri Dec 18 19:41:22 UTC 2026 aarch64 Toybox`
+  - SELinux: `Enforcing`
+  - Network Interfaces (`ip -br link`): `wlan0` `UP`, `rmnet_ipa0` `<UP,LOWER_UP>`, `rmnet_data0@rmnet_ipa0` `<UP,LOWER_UP>`, `rmnet_data1@rmnet_ipa0` `<UP,LOWER_UP>`, `r_rmnet_data0@rmnet_ipa0` `<UP,LOWER_UP>` (dual SIM & charging active)
+  - Kernel Fatal / Error Count (`BUG:`/`Oops:`/`Call trace:`/`KFENCE`/`Kernel panic`/`CAM_ERR`/`SDE_ERROR`/`Timed-out`): **`0`**
+  - Round 4 Subsystem Errors (`binder`/`ion`/`ipa`/`gsi`/`icnss`/`smcinvoke`/`minidump`/`msm_perf`): **`0`**
