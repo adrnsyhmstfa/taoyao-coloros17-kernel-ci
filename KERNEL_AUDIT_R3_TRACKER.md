@@ -6,7 +6,7 @@
 |---|---|
 | **Source Kernel Tree (Read-Only)** | `adrnsyhmstfa/kernel_xiaomi_taoyao` (`lineage-24.0-arunika` @ `d531f3157`, 5.4.305) |
 | **Locked Round 2 Baseline** | `adrnsyhmstfa/taoyao-coloros17-kernel-ci` `main` @ `d288641` (live-verified CI `#50277595587`, `0` warnings, `0` kernel crashes, `0` leaked `kallsyms`) |
-| **Round 3 Branch** | `audit-r3` (isolated from `origin/main` until CI + live-device verification pass) |
+| **Round 3 Branch** | `audit-r3` → fast-forward merged & LOCKED in `main` (CI `#50318595000`, `b9ab02f`) |
 | **Round 3 Full Compiled Scope** | **355 / 355** compiled `.o` files across 8 core storage/wireless/modem/security subsystems (post-Round-1+2 in `/tmp/kernel_audit_work`) |
 | **Round 3 Patch Package** | `scripts/audit_patches/r3_*.py` + hardened `COS17_ENFORCE_GATE` in `scripts/apply_cos17_patches.py` (wired into `apply_all_audit_patches()`) |
 | **Local Verification** | `py_compile` PASS · 2× full-stack `apply_cos17_patches.py` idempotency (`567` Pass-1 patches, `0` WARN, **0 bytes diff** on Pass 2, SHA-256 `6d8f2a7e6027967a794861aab7c0b3e743389d09b78508a4103ec64b9fb9dbd1`) · Full Clang (`18.1.3`, `LLVM=1 LLVM_IAS=1`) rebuild across all 8 Round 3 subsystems (**`442` `.o` rebuilt including `136/136` modified `.c` targets + `9` `built-in.a` archived, `0` errors & `0` warnings**) · `kernel_xiaomi_taoyao` untouched (`d531f3157`) |
@@ -85,3 +85,17 @@
   - `scan/` (`7` files): bound vendor IE OUI comparisons in `util_gen_new_ie` (`P0`), widen `extn_rem_len` to `int16_t`, validate `max_bssid <= 8` & adaptive 11r len, free dropped 6GHz beacon `scan_entry`/`scan_node`, bound 6GHz `temp_list`/`rnr_chan_info`/`hint`/`chan_list`, fix `pdev_id >= WLAN_UMAC_MAX_PDEVS`, PNO `list_idx`/`mawc` overwrite, `bool` return, `ucfg_scan_init_chanlist_params` status return, and `event_info` NULL-deref-before-check.
   - `cmn_services/` (`5` files — `wlan_crypto_global_api.c`, `wlan_mgmt_txrx_tgt_api.c`, `wlan_serialization_main.c`, `wlan_sm_engine.c`, `wlan_utility.c`): fix `P0` peer ref UAF across 8 crypto APIs, `req_key->type`/`keyix`/`keyid` OOB & IGTK/BIGTK slot corruption, MMIE underflow, RSN negative cipher shift, WAPI IE `+4` check, mgmt RX `buflen`/HT-ctrl IV/action/`psoc_ctx`/`desc_id` bounds (`P0`), serialization `error_free` OOB `pdev_q[2]` + `ser_pdev_obj` leak (`P0`) + `timer_lock` order + vdev deinit unregister, SM engine `in_state_transition` sticky lockup & `parent_state` bounds (`P0`), and `oui_size <= elem_len`.
   - `cfr/`, `cp_stats/`, `green_ap/`, `dfs/`, `mlme/vdev_mgr/` (`10` files): bound `dfs_get_nol` & PSOC NOL save/reinit to `DFS_CHAN_MAX` (`P0`), guard `nol_completed_ms >= nol_timeout_ms` underflow & `pdev_id`, fix `bangradar` `QDF_STATUS`, `!dfs` `-EINVAL`, `DFS_SET_PRI_MULTIPILER` `indata` check, deferred `radar_params` leak/dangling ptr, CFR `lut`/`cfr_current_sta_count` underflow/errno, `cp_stats_ctx_init` NULL guard, Green AP `bool` returns, `vdev_mgr_ops` `dfs_reg` init, and `peer_flush_tids_send` status propagation.
+
+## CI & Live Device Verification (PASSED & LOCKED)
+- **Live-Device Polish (`b9ab02f`):** Fixed `WCN6750` (`TARGET_TYPE_QCA6750` / `icnss2`) `pdev` init regression where `ext_svc_param->num_chainmask_tables == 0` left `table->cap_list == NULL` in `target_if_init_spectral_capability()`, plus empty-`phy_bit_map` skip in `init_deinit_populate_mac_phy_cap_ext2()` and `num_channels == 0` handling in `reg_cache_channel_freq_state()`.
+- **GitHub Actions CI:** run `#50318595000` (`b9ab02f`, 2026-12-18, `16m15s`, artifact `taoyao-kernel-20261218-1500`):
+  - `601` `[OK]` / **`0` `[WARN]`** in patch step; **`0` Clang 20 compiler warnings**, **`0` LLD warnings**, **`0` stack-frame warnings**.
+  - **`0` leaked add-on/ThinLTO symbols** out of `80,110` decoded `kallsyms` (`cam_sync_free_user_payload` `T`, `target_if_init_spectral_capability` `T`, `init_deinit_populate_mac_phy_cap_ext2` `T`, `CONFIG_TIPC=y`).
+  - **Checksums (SHA-256):**
+    - AK3 Boot-Only ZIP (`19,560,332 B`, `unzip -tq` 0 errors, strictly Boot-Only): `6f23721324a14637e7c0771d8ee802c910c3bc630aa74712c896f04cebc20923`
+    - `Image` (`41,005,568 B`): `9fabaf67ce6dde7f71dfcc4692951c91b463669f172d3f229cc138494d8ed0b7`
+    - `config.txt` (`177,399 B`, bit-identical to Round 2): `eae0ffba0442d15c53d43ee226a01aeadeac1ec71c6fe5c2b440e25198aaf35f`
+- **Live Device (`taoyao`, `#1 SMP PREEMPT Fri Dec 18 14:51:59 UTC 2026`, `Enforcing`):**
+  - Verified via `r3_wifi_ok.txt` + Duck Detector Build 1200 (`duck_detector_report_CPH2691_20261218_153440.txt`): Wi-Fi `wlan0` UP, cellular `rmnet_ipa0`/`rmnet_data0..2`/`r_rmnet_data0` UP, **`0`** kernel errors (`BUG`/`Oops`/`Call trace`/`KFENCE`/`panic`/`CAM_ERR`/`SDE_ERROR`/`Timed-out`), and Duck Detector Build 1200 **`[✔ CLEAR] OK`** (`0 Danger · 0 Warning · 22 Ready`, `cos17_rkpvb` `vb_state="green" (key 8)`).
+  - Fast-forward merged into `main` preserving all atomic Round 3 commits (no squash).
+
