@@ -21,6 +21,7 @@ from . import (
     drivers_scsi_ufs,
     drivers_soc_qcom,
     drivers_staging_android,
+    drivers_staging_qca_wifi_host_cmn,
     drivers_thermal,
     drivers_usb_core,
     drivers_usb_gadget,
@@ -64,3 +65,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_mmc.apply(kroot, patch_file)
     drivers_platform.apply(kroot, patch_file)
     drivers_staging_android.apply(kroot, patch_file)
+    drivers_staging_qca_wifi_host_cmn.apply(kroot, patch_file)
