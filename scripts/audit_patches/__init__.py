@@ -19,6 +19,7 @@ from . import (
     drivers_irqchip,
     drivers_md,
     drivers_media_platform,
+    drivers_mfd,
     drivers_misc,
     drivers_mmc,
     drivers_pci_controller,
@@ -80,3 +81,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_cpuidle.apply(kroot, patch_file)
     drivers_irqchip.apply(kroot, patch_file)
     drivers_md.apply(kroot, patch_file)
+    drivers_mfd.apply(kroot, patch_file)
