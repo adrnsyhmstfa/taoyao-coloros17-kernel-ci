@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 19 / 127 (15.0%)
-- **Audited Compiled `.c` Files:** 550 / 3,860 (14.2%)
-- **New Bugs Fixed (Post-`199352c`):** 75
+- **Audited Folders:** 20 / 127 (15.7%)
+- **Audited Compiled `.c` Files:** 587 / 3,860 (15.2%)
+- **New Bugs Fixed (Post-`199352c`):** 88
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -58,17 +58,17 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 
 | Folder | Compiled `.c` | Pre-`199352c` Patched | Status | Bugs Fixed (New) | Commit | Notes |
 |---|---:|---:|---|---:|---|---|
-| `drivers/nfc/qti` | 2 | 2 | `[x]` Clean | 0 | `clean_t2b1` | Static scan `0` hits + full 2/2 Clang extra AST pass clean |
-| `drivers/slimbus` | 3 | 2 | `[x]` Clean | 0 | `clean_t2b1` | `slimbus.c` `LIST_CURSOR_OOB` cursor unused post-loop + 3/3 Clang extra AST pass clean |
-| `drivers/android` | 4 | 1 | `[x]` Clean | 0 | `clean_t2b1` | `binder`/`binder_alloc`/`binderfs` lock/OOM/`copy_from_user` audited + 4/4 Clang AST pass clean |
+| `drivers/nfc/qti` | 2 | 2 | `[x]` Clean | 0 | `9012d15` | Static scan `0` hits + full 2/2 Clang extra AST pass clean |
+| `drivers/slimbus` | 3 | 2 | `[x]` Clean | 0 | `9012d15` | `slimbus.c` `LIST_CURSOR_OOB` cursor unused post-loop + 3/3 Clang extra AST pass clean |
+| `drivers/android` | 4 | 1 | `[x]` Clean | 0 | `9012d15` | `binder`/`binder_alloc`/`binderfs` lock/OOM/`copy_from_user` audited + 4/4 Clang AST pass clean |
 | `drivers/crypto/msm` | 5 | 1 | `[x]` Fixed | 2 | `70d4653` | `qce50.c` set `*rc = -ENOMEM` on `iovec_vmem` & `dummyreq_in_buf` OOM in `qce_open` (1/1 modified `.o` OK, 5/5 AST pass) |
-| `drivers/power/reset` | 3 | 0 | `[x]` Clean | 0 | `clean_t2b1` | Static scan `0` hits + full 3/3 Clang extra AST pass clean |
-| `drivers/power/supply` | 7 | 1 | `[x]` Clean | 0 | `clean_t2b1` | `power_supply_sysfs.c` bounded `PAGE_SIZE` formatting audited + 7/7 Clang AST pass clean |
+| `drivers/power/reset` | 3 | 0 | `[x]` Clean | 0 | `9012d15` | Static scan `0` hits + full 3/3 Clang extra AST pass clean |
+| `drivers/power/supply` | 7 | 1 | `[x]` Clean | 0 | `9012d15` | `power_supply_sysfs.c` bounded `PAGE_SIZE` formatting audited + 7/7 Clang AST pass clean |
 | `drivers/char` | 8 | 1 | `[x]` Fixed | 1 | `92257d2` | `rdbg.c` `qcom_smem_get()` `ERR_PTR` handled via `IS_ERR_OR_NULL` with `PTR_ERR` propagation (1/1 modified `.o` OK, 8/8 AST pass) |
 | `drivers/misc` | 6 | 1 | `[x]` Fixed | 1 | `ae9ac70` | `qseecom.c` compare `uint32_t clk_access_cnt == UINT_MAX` instead of unreachable `ULONG_MAX` in `__qseecom_enable_clk` (1/1 modified `.o` OK, 6/6 AST pass) |
 | `drivers/interconnect/qcom` | 7 | 1 | `[x]` Fixed | 1 | `980e2fc` | `bcm-voter.c` release `of_parse_phandle` node refcount via `of_node_put(node)` in `of_bcm_voter_get` (1/1 modified `.o` OK, 7/7 AST pass) |
 | `drivers/scsi/ufs` | 10 | 1 | `[x]` Fixed | 2 | `bc5c9cc` | `ufs-qcom.c` `of_node_put(group_node)` on 4 early breaks + `goto out_vote_err` freeing prior `qcg->votes` on error/OOM in `ufs_qcom_qos_init` (1/1 modified `.o` OK, 10/10 AST pass) |
-| `drivers/input/fingerprint` | 3 | 2 | `[x]` Clean | 0 | `clean_t2b1` | `CONFIG_FINGERPRINT_FP_VREG_CONTROL` inactive + `gf_spi.c` audited + 3/3 Clang AST pass clean |
+| `drivers/input/fingerprint` | 3 | 2 | `[x]` Clean | 0 | `9012d15` | `CONFIG_FINGERPRINT_FP_VREG_CONTROL` inactive + `gf_spi.c` audited + 3/3 Clang AST pass clean |
 | `drivers/input/misc` | 5 | 2 | `[x]` Fixed | 1 | `9c34b08` | `aw8624.c` replace tautological `aw8624_ram_data == NULL` array check with `sizeof(aw8624_ram_data) < 4` (1/1 modified `.o` OK, 5/5 AST pass) |
 | `drivers/input/touchscreen` | 23 | 12 | `[ ]` Pending | 0 | — | — |
 | `drivers/input/joystick` | 1 | 0 | `[ ]` Pending | 0 | — | — |
@@ -95,7 +95,7 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/usb/roles` | 1 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/usb/storage` | 9 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/usb/typec` | 7 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/thermal` | 37 | 4 | `[ ]` Pending | 0 | — | — |
+| `drivers/thermal` | 37 | 4 | `[x]` Fixed | 13 | `drivers_thermal` | `adc-tm`/`cpu_hotplug`/`cpu_isolate`/`cpu_voltage_cooling`/`thermal_core` DT `of_node_put` leaks, `sdpm_clk` 2x `csr > CSR_MAX_VAL` + `dev_err` args + `reg = NULL` + `of_node_put`, `msm_lmh_dcvs` probe ioremap/irq error returns (7/7 modified `.o` OK, 37/37 AST pass) |
 | `drivers/gpu/msm` | 51 | 3 | `[ ]` Pending | 0 | — | — |
 | `drivers/gpu/drm` | 80 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/gpu/trace` | 1 | 0 | `[ ]` Pending | 0 | — | — |
