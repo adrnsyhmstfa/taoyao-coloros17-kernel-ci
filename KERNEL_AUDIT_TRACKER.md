@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 55 / 127 (43.3%)
-- **Audited Compiled `.c` Files:** 1,040 / 3,860 (26.9%)
-- **New Bugs Fixed (Post-`199352c`):** 128
+- **Audited Folders:** 56 / 127 (44.1%)
+- **Audited Compiled `.c` Files:** 1,124 / 3,860 (29.1%)
+- **New Bugs Fixed (Post-`199352c`):** 141
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -99,7 +99,7 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/gpu/msm` | 51 | 3 | `[x]` Fixed | 5 | `b7b5397` | `adreno.c` `adreno_of_get_pwrlevels`/`l3_pwrlevel_probe`/`adreno_has_gmu_node` DT `of_node_get`/`of_node_put` leaks, `kgsl_iommu.c` NULL `pdev` guard in `kgsl_iommu_probe_child`, `kgsl_snapshot.c` `-ENOMEM` on OOM (3/3 modified `.o` OK, 51/51 AST pass) |
 | `drivers/gpu/drm` | 80 | 0 | `[x]` Fixed | 2 | `c7e740b` | `drm_sysfs.c` `modes_show` `snprintf`->`scnprintf`, `ttm_page_alloc_dma.c` `ttm_dma_pool_init` `p += snprintf`->`scnprintf` (2/2 modified `.o` OK, 80/80 AST pass) |
 | `drivers/gpu/trace` | 1 | 0 | `[x]` Clean | 0 | `629823f` | 0 scan hits + 1/1 Clang AST pass clean |
-| `drivers/soc/qcom` | 84 | 15 | `[ ]` Pending | 0 | — | — |
+| `drivers/soc/qcom` | 84 | 15 | `[x]` Fixed | 13 | `drivers_soc_qcom` | `icnss2/main.c`/`qmi.c` DT refcounts & `-ENOMEM`, `boot_stats`/`qsee_ipc_irq`/`rimps_memlat` DT leaks, `llcc-slice`/`llcc-tcm` `IS_ERR_OR_NULL`/DT/`-ENOMEM`, `mem-offline` NULL/div-0/DT, `qbt_handler` uninit stack & format fixes (9/9 modified `.o` OK, 84/84 AST pass) |
 | `drivers/clk/qcom` | 35 | 2 | `[x]` Fixed | 1 | `55474ad` | `clk-opp.c` `derive_device_list` `of_node_put(dev_node)` DT refcount fix (1/1 modified `.o` OK, 35/35 AST pass) |
 | `drivers/pinctrl/qcom` | 6 | 0 | `[x]` Clean | 0 | `629823f` | 0 scan hits + 6/6 Clang AST pass clean |
 | `drivers/spmi` | 2 | 0 | `[x]` Clean | 0 | `629823f` | 0 scan hits + 2/2 Clang AST pass clean |
@@ -108,7 +108,7 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/remoteproc` | 5 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/rpmsg` | 5 | 0 | `[x]` Fixed | 1 | `cb7ecdd` | `rpmsg_core.c` `rpmsg_register_device_override` bound `driver_override` copy with `strscpy(..., RPMSG_NAME_SIZE)` (1/1 modified `.o` OK, 5/5 AST pass) |
 | `drivers/mailbox` | 2 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/devfreq` | 15 | 0 | `[x]` Fixed | 8 | `drivers_devfreq` | `arm-memlat-mon.c`/`bimc-bwmon.c`/`governor_cpufreq.c`/`governor_memlat.c` DT `of_node_get`/`of_node_put` leaks, `governor_cpufreq` exit `node->map` NULL deref, `devfreq.c` `trans_stat_show` `scnprintf` (5/5 modified `.o` OK, 15/15 AST pass) |
+| `drivers/devfreq` | 15 | 0 | `[x]` Fixed | 8 | `e433f2c` | `arm-memlat-mon.c`/`bimc-bwmon.c`/`governor_cpufreq.c`/`governor_memlat.c` DT `of_node_get`/`of_node_put` leaks, `governor_cpufreq` exit `node->map` NULL deref, `devfreq.c` `trans_stat_show` `scnprintf` (5/5 modified `.o` OK, 15/15 AST pass) |
 | `drivers/edac` | 10 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/hwspinlock` | 2 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/bluetooth` | 5 | 0 | `[ ]` Pending | 0 | — | — |

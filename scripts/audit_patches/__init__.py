@@ -17,6 +17,7 @@ from . import (
     drivers_pci_controller,
     drivers_rpmsg,
     drivers_scsi_ufs,
+    drivers_soc_qcom,
     drivers_thermal,
     drivers_usb_core,
     drivers_usb_gadget,
@@ -56,3 +57,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_clk_qcom.apply(kroot, patch_file)
     drivers_rpmsg.apply(kroot, patch_file)
     drivers_devfreq.apply(kroot, patch_file)
+    drivers_soc_qcom.apply(kroot, patch_file)
