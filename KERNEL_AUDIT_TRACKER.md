@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 47 / 127 (37.0%)
-- **Audited Compiled `.c` Files:** 944 / 3,860 (24.5%)
-- **New Bugs Fixed (Post-`199352c`):** 112
+- **Audited Folders:** 48 / 127 (37.8%)
+- **Audited Compiled `.c` Files:** 961 / 3,860 (24.9%)
+- **New Bugs Fixed (Post-`199352c`):** 118
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -97,13 +97,13 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/usb/typec` | 7 | 0 | `[x]` Clean | 0 | `3e8219e` | `tcpm`/`bus`/`class` lock, strcpy, and sysfs sprintf bounds audited + 7/7 Clang AST pass clean |
 | `drivers/thermal` | 37 | 4 | `[x]` Fixed | 13 | `8664a02` | `adc-tm`/`cpu_hotplug`/`cpu_isolate`/`cpu_voltage_cooling`/`thermal_core` DT `of_node_put` leaks, `sdpm_clk` 2x `csr > CSR_MAX_VAL` + `dev_err` args + `reg = NULL` + `of_node_put`, `msm_lmh_dcvs` probe ioremap/irq error returns (7/7 modified `.o` OK, 37/37 AST pass) |
 | `drivers/gpu/msm` | 51 | 3 | `[x]` Fixed | 5 | `b7b5397` | `adreno.c` `adreno_of_get_pwrlevels`/`l3_pwrlevel_probe`/`adreno_has_gmu_node` DT `of_node_get`/`of_node_put` leaks, `kgsl_iommu.c` NULL `pdev` guard in `kgsl_iommu_probe_child`, `kgsl_snapshot.c` `-ENOMEM` on OOM (3/3 modified `.o` OK, 51/51 AST pass) |
-| `drivers/gpu/drm` | 80 | 0 | `[x]` Fixed | 2 | `drivers_gpu_drm` | `drm_sysfs.c` `modes_show` `snprintf`->`scnprintf`, `ttm_page_alloc_dma.c` `ttm_dma_pool_init` `p += snprintf`->`scnprintf` (2/2 modified `.o` OK, 80/80 AST pass) |
+| `drivers/gpu/drm` | 80 | 0 | `[x]` Fixed | 2 | `c7e740b` | `drm_sysfs.c` `modes_show` `snprintf`->`scnprintf`, `ttm_page_alloc_dma.c` `ttm_dma_pool_init` `p += snprintf`->`scnprintf` (2/2 modified `.o` OK, 80/80 AST pass) |
 | `drivers/gpu/trace` | 1 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/soc/qcom` | 84 | 15 | `[ ]` Pending | 0 | — | — |
 | `drivers/clk/qcom` | 35 | 2 | `[ ]` Pending | 0 | — | — |
 | `drivers/pinctrl/qcom` | 6 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/spmi` | 2 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/iommu` | 17 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/iommu` | 17 | 0 | `[x]` Fixed | 6 | `drivers_iommu` | `arm-smmu.c` `get_range_prop` format crash & DT `of_node_get`/`of_node_put`, `arm_iommu_get_of_node`/`arm_smmu_setup_default_domain`/`__bus_lookup_iommu_group`/`of_get_device_group` DT leaks, `iommu.c` `scnprintf` (2/2 modified `.o` OK, 17/17 AST pass) |
 | `drivers/regulator` | 15 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/remoteproc` | 5 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/rpmsg` | 5 | 0 | `[ ]` Pending | 0 | — | — |
