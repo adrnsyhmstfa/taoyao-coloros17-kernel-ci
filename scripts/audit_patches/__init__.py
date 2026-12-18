@@ -56,6 +56,11 @@ from . import (
     r4_wave2_dataipa_part2,
     r4_wave3_soc_qcom_part1,
     r4_wave4_soc_qcom_part2,
+    r5_wave1_usb_dwc3_host,
+    r5_wave2a_usb_gadget,
+    r5_wave2b_usb_core,
+    r5_wave3_power_bt_nfc,
+    r5_wave4_iommu_dmabuf_qseecom,
     sound,
     techpack_audio,
     techpack_camera,
@@ -131,3 +136,9 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     r4_wave2_dataipa_part2.apply(kroot, patch_file)
     r4_wave3_soc_qcom_part1.apply(kroot, patch_file)
     r4_wave4_soc_qcom_part2.apply(kroot, patch_file)
+    # Round 5 deep semantic kernel audit patches (Waves 1-4: USB/Power/BT/NFC/IOMMU/DMABUF/DMA/Misc)
+    r5_wave1_usb_dwc3_host.apply(kroot, patch_file)
+    r5_wave2a_usb_gadget.apply(kroot, patch_file)
+    r5_wave2b_usb_core.apply(kroot, patch_file)
+    r5_wave3_power_bt_nfc.apply(kroot, patch_file)
+    r5_wave4_iommu_dmabuf_qseecom.apply(kroot, patch_file)
