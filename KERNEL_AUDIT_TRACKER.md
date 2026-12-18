@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 61 / 127 (48.0%)
-- **Audited Compiled `.c` Files:** 1,168 / 3,860 (30.3%)
-- **New Bugs Fixed (Post-`199352c`):** 142
+- **Audited Folders:** 62 / 127 (48.8%)
+- **Audited Compiled `.c` Files:** 1,179 / 3,860 (30.5%)
+- **New Bugs Fixed (Post-`199352c`):** 145
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -116,9 +116,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/dma-buf` | 7 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/i2c` | 8 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/spi` | 3 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/mmc` | 25 | 0 | `[x]` Fixed | 1 | `drivers_mmc` | `host/sdhci-msm.c` `sdhci_msm_qos_init` release `group_node` DT refcounts across 4 `goto out_vote_err` paths (1/1 modified `.o` OK, Clang AST pass clean) |
+| `drivers/mmc` | 25 | 0 | `[x]` Fixed | 1 | `21bd0c1` | `host/sdhci-msm.c` `sdhci_msm_qos_init` release `group_node` DT refcounts across 4 `goto out_vote_err` paths (1/1 modified `.o` OK, Clang AST pass clean) |
 | `drivers/phy` | 9 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/platform` | 11 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/platform` | 11 | 0 | `[x]` Fixed | 3 | `drivers_platform` | `msm/sps/sps.c` double `mutex_unlock` on `-EEXIST` & `virt_addr` `ioremap` leak on OOM, `msm/msm-geni-se.c` `geni_se_remove_earlycon_icc_vote` NULL drvdata guard + `put_device` leak (2/2 modified `.o` OK, Clang AST pass clean) |
 | `drivers/leds` | 8 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/extcon` | 3 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/firmware/arm_scmi` | 10 | 0 | `[ ]` Pending | 0 | — | — |
