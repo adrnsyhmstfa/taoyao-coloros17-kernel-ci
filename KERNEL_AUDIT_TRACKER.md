@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 10 / 127 (7.9%)
-- **Audited Compiled `.c` Files:** 507 / 3,860 (13.1%)
-- **New Bugs Fixed (Post-`199352c`):** 71
+- **Audited Folders:** 11 / 127 (8.7%)
+- **Audited Compiled `.c` Files:** 517 / 3,860 (13.4%)
+- **New Bugs Fixed (Post-`199352c`):** 73
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -66,8 +66,8 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/power/supply` | 7 | 1 | `[ ]` Pending | 0 | — | — |
 | `drivers/char` | 8 | 1 | `[x]` Fixed | 1 | `92257d2` | `rdbg.c` `qcom_smem_get()` `ERR_PTR` handled via `IS_ERR_OR_NULL` with `PTR_ERR` propagation (1/1 modified `.o` OK, 8/8 AST pass) |
 | `drivers/misc` | 6 | 1 | `[ ]` Pending | 0 | — | — |
-| `drivers/interconnect/qcom` | 7 | 1 | `[x]` Fixed | 1 | `drivers_interconnect_qcom` | `bcm-voter.c` release `of_parse_phandle` node refcount via `of_node_put(node)` in `of_bcm_voter_get` (1/1 modified `.o` OK, 7/7 AST pass) |
-| `drivers/scsi/ufs` | 10 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/interconnect/qcom` | 7 | 1 | `[x]` Fixed | 1 | `980e2fc` | `bcm-voter.c` release `of_parse_phandle` node refcount via `of_node_put(node)` in `of_bcm_voter_get` (1/1 modified `.o` OK, 7/7 AST pass) |
+| `drivers/scsi/ufs` | 10 | 1 | `[x]` Fixed | 2 | `drivers_scsi_ufs` | `ufs-qcom.c` `of_node_put(group_node)` on 4 early breaks + `goto out_vote_err` freeing prior `qcg->votes` on error/OOM in `ufs_qcom_qos_init` (1/1 modified `.o` OK, 10/10 AST pass) |
 | `drivers/input/fingerprint` | 3 | 2 | `[ ]` Pending | 0 | — | — |
 | `drivers/input/misc` | 5 | 2 | `[ ]` Pending | 0 | — | — |
 | `drivers/input/touchscreen` | 23 | 12 | `[ ]` Pending | 0 | — | — |
