@@ -38,8 +38,8 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 116 / 127 (91.3%)
-- **Audited Compiled `.c` Files:** 2,366 / 3,860 (61.3%)
+- **Audited Folders:** 120 / 127 (94.5%)
+- **Audited Compiled `.c` Files:** 2,415 / 3,860 (62.6%)
 - **New Bugs Fixed (Post-`199352c`):** 198
 
 ### Tier 1 — `techpack/*` (Wave 1)
@@ -177,16 +177,16 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 |---|---:|---:|---|---:|---|---|
 | `arch` | 72 | 0 | `[ ]` Pending | 0 | — | — |
 | `block` | 46 | 0 | `[x]` Fixed | 1 | `block_t4b1` | `badblocks.c` use `scnprintf` in `badblocks_show` to prevent sysfs return `> PAGE_SIZE` (1/1 modified `.o` OK, Clang extra-AST pass clean) |
-| `certs` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+| `certs` | 2 | 0 | `[x]` Clean | 0 | `clean_t4b1` | `0` scanner hits; Clang extra-AST sweep clean |
 | `crypto` | 80 | 0 | `[ ]` Pending | 0 | — | — |
 | `fs` | 319 | 5 | `[ ]` Pending | 0 | — | — |
-| `init` | 8 | 1 | `[ ]` Pending | 0 | — | — |
+| `init` | 8 | 1 | `[x]` Clean | 0 | `clean_t4b1` | Preserves COS17 UTS spoof (`init/version.c`); `do_mounts.c`, `initramfs.c`, `main.c` `strcpy`/`sprintf` bounds verified; Clang extra-AST sweep clean |
 | `kernel` | 225 | 2 | `[ ]` Pending | 0 | — | — |
 | `lib` | 175 | 1 | `[ ]` Pending | 0 | — | — |
 | `mm` | 72 | 3 | `[ ]` Pending | 0 | — | — |
 | `net` | 502 | 1 | `[ ]` Pending | 0 | — | — |
-| `scripts` | 1 | 0 | `[ ]` Pending | 0 | — | — |
-| `security` | 38 | 3 | `[ ]` Pending | 0 | — | — |
+| `scripts` | 1 | 0 | `[x]` Clean | 0 | `clean_t4b1` | `scripts/mod/empty.c` (`0` scanner hits); Clang extra-AST sweep clean |
+| `security` | 38 | 3 | `[x]` Clean | 0 | `clean_t4b1` | Preserves COS17 SELinux gates; `keys/*` & `selinux/*` OOM/lock/buffer candidates verified clean; Clang extra-AST sweep clean |
 | `sound` | 60 | 0 | `[x]` Fixed | 8 | `sound_t4b1` | `usb_audio_qmi_svc.c` (5 bugs): check `dma_get_sgtable`/unmap `MEM_XFER_BUF`/free `sgt` on `prepare_qmi_response` errors, guard `card_num < 0` in `uaudio_disconnect_cb`, require `in_use` in `!enable` `info_idx_from_ifnum`, reject `info_idx < 0` on disable in `handle_uaudio_stream_req` (+ bounds guard on unlock/cleanup), reset/guard `chip` in `uaudio_qmi_disconnect_work`; `soc-ops.c` (3 bugs): validate 64-bit `long` `ucontrol` integer values before 32-bit narrowing in `snd_soc_put_volsw`, `snd_soc_put_volsw_sx`, `snd_soc_put_volsw_range` and drop dead `unsigned int < 0` checks (2/2 modified `.o` OK, Clang extra-AST pass clean) |
 
 ---
