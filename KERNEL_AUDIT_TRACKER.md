@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 37 / 127 (29.1%)
-- **Audited Compiled `.c` Files:** 725 / 3,860 (18.8%)
-- **New Bugs Fixed (Post-`199352c`):** 100
+- **Audited Folders:** 38 / 127 (29.9%)
+- **Audited Compiled `.c` Files:** 745 / 3,860 (19.3%)
+- **New Bugs Fixed (Post-`199352c`):** 101
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -75,18 +75,18 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/input/keyboard` | 1 | 0 | `[x]` Clean | 0 | `3e8219e` | Static scan `0` hits + 1/1 Clang extra AST pass clean |
 | `drivers/input/serio` | 3 | 0 | `[x]` Clean | 0 | `3e8219e` | `serio.c` mutex lock return & bounded `PAGE_SIZE` sysfs audited + 3/3 Clang AST pass clean |
 | `drivers/media/platform` | 21 | 3 | `[x]` Fixed | 8 | `32669b1` | `cvp_fw_load` DT put, `msm_cvp_res_parse` `IS_ERR_OR_NULL`+DT put, `cvp_hfi` ioremap `-ENOMEM`, `msm_smem` 64-bit `DMA_MAPPING_ERROR`, `synx_util` OOM `kfree`, `synx_debugfs` array check, `synx` `= {0}` stack leak (7/7 modified `.o` OK, 21/21 AST pass) |
-| `drivers/media/rc` | 5 | 1 | `[x]` Clean | 0 | `clean_t2b2b` | `rc-ir-raw`/`lirc_dev`/`rc-main` audited + `ir-spi-xiaomi.c` `0666` HAL perm preserved + 5/5 AST clean |
-| `drivers/media/cec` | 5 | 0 | `[x]` Clean | 0 | `clean_t2b2b` | `cec-adap`/`cec-notifier`/`cec-api` (`memcpy`/`={}`) audited + 5/5 AST clean |
-| `drivers/media/common` | 6 | 0 | `[x]` Clean | 0 | `clean_t2b2b` | `videobuf2-v4l2.c` lock/reverse cursor audited + 6/6 AST clean |
-| `drivers/media/i2c` | 1 | 0 | `[x]` Clean | 0 | `clean_t2b2b` | `ir-kbd-i2c.c` mutex_lock_interruptible audited + 1/1 AST clean |
-| `drivers/media/mc` | 5 | 0 | `[x]` Clean | 0 | `clean_t2b2b` | `mc-device.c` ioctl user copies & bounds audited + 5/5 AST clean |
-| `drivers/media/usb` | 10 | 0 | `[x]` Clean | 0 | `clean_t2b2b` | `uvc_ctrl`/`uvc_v4l2`/`uvc_driver` list teardown & user copies audited + 10/10 AST clean |
-| `drivers/media/v4l2-core` | 16 | 0 | `[x]` Clean | 0 | `clean_t2b2b` | `v4l2-ctrls`/`v4l2-device`/`v4l2-ioctl` lock & cursor checks audited + 16/16 AST clean |
+| `drivers/media/rc` | 5 | 1 | `[x]` Clean | 0 | `0311c0f` | `rc-ir-raw`/`lirc_dev`/`rc-main` audited + `ir-spi-xiaomi.c` `0666` HAL perm preserved + 5/5 AST clean |
+| `drivers/media/cec` | 5 | 0 | `[x]` Clean | 0 | `0311c0f` | `cec-adap`/`cec-notifier`/`cec-api` (`memcpy`/`={}`) audited + 5/5 AST clean |
+| `drivers/media/common` | 6 | 0 | `[x]` Clean | 0 | `0311c0f` | `videobuf2-v4l2.c` lock/reverse cursor audited + 6/6 AST clean |
+| `drivers/media/i2c` | 1 | 0 | `[x]` Clean | 0 | `0311c0f` | `ir-kbd-i2c.c` mutex_lock_interruptible audited + 1/1 AST clean |
+| `drivers/media/mc` | 5 | 0 | `[x]` Clean | 0 | `0311c0f` | `mc-device.c` ioctl user copies & bounds audited + 5/5 AST clean |
+| `drivers/media/usb` | 10 | 0 | `[x]` Clean | 0 | `0311c0f` | `uvc_ctrl`/`uvc_v4l2`/`uvc_driver` list teardown & user copies audited + 10/10 AST clean |
+| `drivers/media/v4l2-core` | 16 | 0 | `[x]` Clean | 0 | `0311c0f` | `v4l2-ctrls`/`v4l2-device`/`v4l2-ioctl` lock & cursor checks audited + 16/16 AST clean |
 | `drivers/pci/controller` | 14 | 2 | `[x]` Fixed | 4 | `75665c5` | `pci-msm.c` `of_node`/`i2c_client_node` DT refcount leaks & `rc_idx`/`rc_index` `< 0` bounds, `pcie-al.c` `%px`->`%p` (2/2 modified `.o` OK, 14/14 AST pass) |
-| `drivers/pci/endpoint` | 3 | 0 | `[x]` Clean | 0 | `clean_t2b2b` | Static scan `0` hits + full 3/3 Clang extra AST pass clean |
-| `drivers/pci/pcie` | 6 | 0 | `[x]` Clean | 0 | `clean_t2b2b` | `aspm.c`/`aer.c` list cursor & sysfs bounds audited + 6/6 AST clean |
+| `drivers/pci/endpoint` | 3 | 0 | `[x]` Clean | 0 | `0311c0f` | Static scan `0` hits + full 3/3 Clang extra AST pass clean |
+| `drivers/pci/pcie` | 6 | 0 | `[x]` Clean | 0 | `0311c0f` | `aspm.c`/`aer.c` list cursor & sysfs bounds audited + 6/6 AST clean |
 | `drivers/usb/common` | 2 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/usb/core` | 20 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/usb/core` | 20 | 0 | `[x]` Fixed | 1 | `drivers_usb_core` | `port.c` `usb_port_runtime_resume` release `pm_runtime_put(&peer->dev)` when `usb_autopm_get_interface` fails (1/1 modified `.o` OK, 20/20 AST pass) |
 | `drivers/usb/dwc3` | 11 | 1 | `[x]` Clean | 0 | `3e8219e` | `gadget.c` cursor & `ep0.c` temporary unlock audited + 11/11 Clang AST pass clean |
 | `drivers/usb/gadget` | 36 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/usb/host` | 13 | 0 | `[ ]` Pending | 0 | — | — |
