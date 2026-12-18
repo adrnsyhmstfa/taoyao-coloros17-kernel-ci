@@ -42,6 +42,7 @@ from . import (
     drivers_virt,
     fs,
     kernel,
+    net,
     sound,
     techpack_audio,
     techpack_camera,
@@ -99,4 +100,5 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     block.apply(kroot, patch_file)
     fs.apply(kroot, patch_file)
     kernel.apply(kroot, patch_file)
+    net.apply(kroot, patch_file)
     sound.apply(kroot, patch_file)

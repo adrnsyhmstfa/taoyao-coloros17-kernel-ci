@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 126 / 127 (99.2%)
-- **Audited Compiled `.c` Files:** 3,358 / 3,860 (87.0%)
-- **New Bugs Fixed (Post-`199352c`):** 200
+- **Audited Folders:** 127 / 127 (100.0%)
+- **Audited Compiled `.c` Files:** 3,860 / 3,860 (100.0%)
+- **New Bugs Fixed (Post-`199352c`):** 220
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -184,7 +184,7 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `kernel` | 225 | 2 | `[x]` Fixed | 1 | `kernel_t4b3` | `sched/walt/boost.c` release `of_find_node_by_path("/sched-hmp")` DT refcount in `sched_boost_parse_dt` (preserves `configs.c`, `bpf/syscall.c`; 225/225 Clang extra-AST sweep + 1/1 modified `.o` clean) |
 | `lib` | 175 | 1 | `[x]` Clean | 0 | `clean_t4b3_lib` | Preserves `lib/iov_iter.c` fix; all 39 scan hits (`assoc_array`, `idr`, `kobject`, `infutil`, `vsprintf`, `seq_buf`, `dec_and_lock`, `lockref`) cleared; 175/175 Clang extra-AST sweep clean |
 | `mm` | 72 | 3 | `[x]` Clean | 0 | `clean_t4b2` | Preserves RAM/VM/MGLRU patches (`swap.c`, `vmscan.c`, `page_alloc.c`); compiled scan hits cleared (`slub.c` `md_dump_slabowner` is `#ifdef CONFIG_QCOM_MINIDUMP_PANIC_DUMP=n`); Clang extra-AST sweep clean |
-| `net` | 502 | 1 | `[ ]` Pending | 0 | — | — |
+| `net` | 502 | 1 | `[x]` Fixed | 20 | `net_t4b3` | `ipv4/arp_scan.c` (5 bugs: `tmp`/`uid_tmp`/`msg` OOM NULL checks, `user_pid < 0` `nlmsg_free`+return, bounded `nl_data_ready` log, `milink_srv_exit` double `sock_release`/NULL); `ipv4/tcp_cong.c` (2) & `tcp_ulp.c` (1) `scnprintf` `maxlen` guard; `neuron/protocol_bus.c` (2: `-ENOMEM` on `processes` OOM & `release` NULL/app `put_device`), `application_bus.c` (1: `app_dev->protocol` NULL guard), `channel_bus.c` (2: `channel_dev->protocol` NULL guard & remove double `kfree`), `neuron_service.c` (1: probe unwind order, partial channel loop & `of_node_put`), `prot_block_server.c` (2: `alloc_skb(size+1)`/`skb_put_zero`/`strlcpy`/move `-EPROTO` check & `kthread_run` `IS_ERR`), `ch_haven_recv.c` (1) & `ch_haven_send.c` (1: `kthread_run` `IS_ERR` & `hh_rm_unregister_notifier`); `qrtr/mhi.c` (1: `!qdev` guard in `status_callback`) & `qrtr/haven.c` (1: `rm_nb`/`ep` cleanup on probe fail/remove). Preserves `CONFIG_TIPC=y` + pre-`199352c` patches; 502/502 Clang extra-AST sweep + 12/12 modified `.o` clean |
 | `scripts` | 1 | 0 | `[x]` Clean | 0 | `clean_t4b1` | `scripts/mod/empty.c` (`0` scanner hits); Clang extra-AST sweep clean |
 | `security` | 38 | 3 | `[x]` Clean | 0 | `clean_t4b1` | Preserves COS17 SELinux gates; `keys/*` & `selinux/*` OOM/lock/buffer candidates verified clean; Clang extra-AST sweep clean |
 | `sound` | 60 | 0 | `[x]` Fixed | 8 | `sound_t4b1` | `usb_audio_qmi_svc.c` (5 bugs): check `dma_get_sgtable`/unmap `MEM_XFER_BUF`/free `sgt` on `prepare_qmi_response` errors, guard `card_num < 0` in `uaudio_disconnect_cb`, require `in_use` in `!enable` `info_idx_from_ifnum`, reject `info_idx < 0` on disable in `handle_uaudio_stream_req` (+ bounds guard on unlock/cleanup), reset/guard `chip` in `uaudio_qmi_disconnect_work`; `soc-ops.c` (3 bugs): validate 64-bit `long` `ucontrol` integer values before 32-bit narrowing in `snd_soc_put_volsw`, `snd_soc_put_volsw_sx`, `snd_soc_put_volsw_range` and drop dead `unsigned int < 0` checks (2/2 modified `.o` OK, Clang extra-AST pass clean) |
