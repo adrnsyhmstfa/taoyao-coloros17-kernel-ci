@@ -6,6 +6,7 @@ from . import (
     drivers_char,
     drivers_clk_qcom,
     drivers_crypto_msm,
+    drivers_devfreq,
     drivers_gpu_drm,
     drivers_gpu_msm,
     drivers_input_misc,
@@ -54,3 +55,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_iommu.apply(kroot, patch_file)
     drivers_clk_qcom.apply(kroot, patch_file)
     drivers_rpmsg.apply(kroot, patch_file)
+    drivers_devfreq.apply(kroot, patch_file)
