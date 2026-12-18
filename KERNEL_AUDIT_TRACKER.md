@@ -38,8 +38,8 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 103 / 127 (81.1%)
-- **Audited Compiled `.c` Files:** 2,179 / 3,860 (56.5%)
+- **Audited Folders:** 114 / 127 (89.8%)
+- **Audited Compiled `.c` Files:** 2,260 / 3,860 (58.5%)
 - **New Bugs Fixed (Post-`199352c`):** 189
 
 ### Tier 1 — `techpack/*` (Wave 1)
@@ -157,19 +157,19 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/of` | 12 | 0 | `[x]` Clean | 0 | `be7ea46` | Static scan hits cleared (`base.c`, `irq.c`); Clang extra-AST sweep clean |
 | `drivers/opp` | 3 | 0 | `[x]` Fixed | 3 | `6586c9b` | `core.c` set `-ENOMEM` on `genpd_virt_devs` OOM; `of.c` check `count <= 0` on `of_count_phandle_with_args` & avoid `%pOF` use-after-`of_node_put` on `required_np` (2/2 modified `.o` OK, Clang AST pass clean) |
 | `drivers/pci` | 24 | 0 | `[x]` Clean | 0 | `be7ea46` | Excl. `controller`/`endpoint`/`pcie`; static scan hits cleared (`bus`, `ecam`, `msi`, `pci`, `pci-sysfs`, `quirks`, `rom`, `setup-bus`); Clang extra-AST sweep clean |
-| `drivers/perf` | 3 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/pinctrl` | 7 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/pwm` | 3 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/ras` | 1 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/reset` | 2 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/rtc` | 12 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/scsi` | 17 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/tty` | 30 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/uio` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/perf` | 3 | 0 | `[x]` Clean | 0 | `clean_t3b3` | `arm_pmu.c` OOM path verified clean; Clang extra-AST sweep clean |
+| `drivers/pinctrl` | 7 | 0 | `[x]` Clean | 0 | `clean_t3b3` | Excl. `qcom`; `core.c`, `devicetree.c`, `pinctrl-single.c` scan hits cleared; Clang extra-AST sweep clean |
+| `drivers/pwm` | 3 | 0 | `[x]` Clean | 0 | `clean_t3b3` | `core.c` & `sysfs.c` lock/sysfs hits cleared; Clang extra-AST sweep clean |
+| `drivers/ras` | 1 | 0 | `[x]` Clean | 0 | `clean_t3b3` | 0 scanner hits; Clang extra-AST sweep clean |
+| `drivers/reset` | 2 | 0 | `[x]` Clean | 0 | `clean_t3b3` | 0 scanner hits; DT/`IS_ERR` checks verified; Clang extra-AST sweep clean |
+| `drivers/rtc` | 12 | 0 | `[x]` Clean | 0 | `clean_t3b3` | `dev.c` & `interface.c` locks & zeroed structs cleared; Clang extra-AST sweep clean |
+| `drivers/scsi` | 17 | 0 | `[x]` Clean | 0 | `clean_t3b3` | Excl. `ufs`; `scsi_error.c`, `scsi_scan.c`, `sd.c`, `sg.c` scan hits cleared; Clang extra-AST sweep clean |
+| `drivers/tty` | 30 | 0 | `[x]` Clean | 0 | `clean_t3b3` | `msm_geni_serial.c`, `serial_core.c`, `8250_of.c`, `tty_*.c` scan hits cleared; Clang extra-AST sweep clean |
+| `drivers/uio` | 2 | 0 | `[x]` Clean | 0 | `clean_t3b3` | Static scan hits cleared; Clang extra-AST sweep clean |
 | `drivers/video` | 8 | 0 | `[x]` Fixed | 2 | `ee759aa` | `of_display_timing.c` release `native_mode` on `entryfail` and `entry` on `timingfail` in `of_get_display_timings` (1/1 modified `.o` OK, Clang AST pass clean) |
-| `drivers/virt` | 8 | 0 | `[x]` Fixed | 7 | `drivers_virt` | `haven/hh_ctrl.c` release `/hypervisor` DT refcount; `hh_irq_lend.c` signed `int ret` for `hh_rm_vm_irq_accept`; `hh_rm_core.c` `IS_ERR` on `hh_rm_alloc_connection`, free fragmented notif, clear `curr_connection` on abort/init-fail, check `idr_alloc_cyclic` & remove IDR on `hh_rm_call` error (3/3 modified `.o` OK, Clang AST pass clean) |
-| `drivers/virtio` | 2 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/watchdog` | 2 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/virt` | 8 | 0 | `[x]` Fixed | 7 | `4568e4c` | `haven/hh_ctrl.c` release `/hypervisor` DT refcount; `hh_irq_lend.c` signed `int ret` for `hh_rm_vm_irq_accept`; `hh_rm_core.c` `IS_ERR` on `hh_rm_alloc_connection`, free fragmented notif, clear `curr_connection` on abort/init-fail, check `idr_alloc_cyclic` & remove IDR on `hh_rm_call` error (3/3 modified `.o` OK, Clang AST pass clean) |
+| `drivers/virtio` | 2 | 0 | `[x]` Clean | 0 | `clean_t3b3` | `virtio_ring.c` OOM & `virtio.c` sysfs hits cleared; Clang extra-AST sweep clean |
+| `drivers/watchdog` | 2 | 0 | `[x]` Clean | 0 | `clean_t3b3` | `watchdog_dev.c` sysfs hits cleared; Clang extra-AST sweep clean |
 
 ### Tier 4 — Core Kernel (Wave 5)
 
