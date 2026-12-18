@@ -537,17 +537,19 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "}\n",
                 "void cnss_pci_lock_reg_window(struct device *dev, unsigned long *flags)\n"
                 "{\n"
-                "\tunsigned long local_flags;\n"
-                "\n"
-                "\tspin_lock_irqsave(&pci_reg_window_lock, local_flags);\n"
                 "\tif (flags)\n"
-                "\t\t*flags = local_flags;\n"
+                "\t\tspin_lock_irqsave(&pci_reg_window_lock, *flags);\n"
+                "\telse\n"
+                "\t\tspin_lock(&pci_reg_window_lock);\n"
                 "}\n"
                 "EXPORT_SYMBOL(cnss_pci_lock_reg_window);\n"
                 "\n"
                 "void cnss_pci_unlock_reg_window(struct device *dev, unsigned long *flags)\n"
                 "{\n"
-                "\tspin_unlock_irqrestore(&pci_reg_window_lock, flags ? *flags : 0);\n"
+                "\tif (flags)\n"
+                "\t\tspin_unlock_irqrestore(&pci_reg_window_lock, *flags);\n"
+                "\telse\n"
+                "\t\tspin_unlock(&pci_reg_window_lock);\n"
                 "}\n",
             ),
             (
