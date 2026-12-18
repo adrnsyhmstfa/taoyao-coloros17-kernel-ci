@@ -40,6 +40,7 @@ from . import (
     drivers_usb_phy,
     drivers_video,
     drivers_virt,
+    sound,
     techpack_audio,
     techpack_camera,
     techpack_dataipa,
@@ -94,3 +95,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_video.apply(kroot, patch_file)
     drivers_virt.apply(kroot, patch_file)
     block.apply(kroot, patch_file)
+    sound.apply(kroot, patch_file)

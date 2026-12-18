@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 115 / 127 (90.6%)
-- **Audited Compiled `.c` Files:** 2,306 / 3,860 (59.7%)
-- **New Bugs Fixed (Post-`199352c`):** 190
+- **Audited Folders:** 116 / 127 (91.3%)
+- **Audited Compiled `.c` Files:** 2,366 / 3,860 (61.3%)
+- **New Bugs Fixed (Post-`199352c`):** 198
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -187,7 +187,7 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `net` | 502 | 1 | `[ ]` Pending | 0 | — | — |
 | `scripts` | 1 | 0 | `[ ]` Pending | 0 | — | — |
 | `security` | 38 | 3 | `[ ]` Pending | 0 | — | — |
-| `sound` | 60 | 0 | `[ ]` Pending | 0 | — | — |
+| `sound` | 60 | 0 | `[x]` Fixed | 8 | `sound_t4b1` | `usb_audio_qmi_svc.c` (5 bugs): check `dma_get_sgtable`/unmap `MEM_XFER_BUF`/free `sgt` on `prepare_qmi_response` errors, guard `card_num < 0` in `uaudio_disconnect_cb`, require `in_use` in `!enable` `info_idx_from_ifnum`, reject `info_idx < 0` on disable in `handle_uaudio_stream_req` (+ bounds guard on unlock/cleanup), reset/guard `chip` in `uaudio_qmi_disconnect_work`; `soc-ops.c` (3 bugs): validate 64-bit `long` `ucontrol` integer values before 32-bit narrowing in `snd_soc_put_volsw`, `snd_soc_put_volsw_sx`, `snd_soc_put_volsw_range` and drop dead `unsigned int < 0` checks (2/2 modified `.o` OK, Clang extra-AST pass clean) |
 
 ---
 
