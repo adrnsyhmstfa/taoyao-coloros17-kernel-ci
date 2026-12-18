@@ -38,8 +38,8 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 120 / 127 (94.5%)
-- **Audited Compiled `.c` Files:** 2,415 / 3,860 (62.6%)
+- **Audited Folders:** 123 / 127 (96.9%)
+- **Audited Compiled `.c` Files:** 2,639 / 3,860 (68.4%)
 - **New Bugs Fixed (Post-`199352c`):** 198
 
 ### Tier 1 — `techpack/*` (Wave 1)
@@ -175,15 +175,15 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 
 | Folder | Compiled `.c` | Pre-`199352c` Patched | Status | Bugs Fixed (New) | Commit | Notes |
 |---|---:|---:|---|---:|---|---|
-| `arch` | 72 | 0 | `[ ]` Pending | 0 | — | — |
+| `arch` | 72 | 0 | `[x]` Clean | 0 | `clean_t4b2` | Static scan hits (`perf_trace_*`, `bpf_jit_comp.c`, `cpu_errata.c`, `cpufeature.c`, `cpuinfo.c`, `traps.c`) cleared (`CONFIG_DEBUG_FS=n`); Clang extra-AST sweep clean (224/224 Batch 2 `.o`) |
 | `block` | 46 | 0 | `[x]` Fixed | 1 | `block_t4b1` | `badblocks.c` use `scnprintf` in `badblocks_show` to prevent sysfs return `> PAGE_SIZE` (1/1 modified `.o` OK, Clang extra-AST pass clean) |
 | `certs` | 2 | 0 | `[x]` Clean | 0 | `clean_t4b1` | `0` scanner hits; Clang extra-AST sweep clean |
-| `crypto` | 80 | 0 | `[ ]` Pending | 0 | — | — |
+| `crypto` | 80 | 0 | `[x]` Clean | 0 | `clean_t4b2` | All 40 static scan hits (`algapi`, `algboss`, `api`, `asymmetric_keys/*`, AEAD, `gf128mul`, `rsa-pkcs1pad`, `testmgr`) cleared; Clang extra-AST sweep clean |
 | `fs` | 319 | 5 | `[ ]` Pending | 0 | — | — |
 | `init` | 8 | 1 | `[x]` Clean | 0 | `clean_t4b1` | Preserves COS17 UTS spoof (`init/version.c`); `do_mounts.c`, `initramfs.c`, `main.c` `strcpy`/`sprintf` bounds verified; Clang extra-AST sweep clean |
 | `kernel` | 225 | 2 | `[ ]` Pending | 0 | — | — |
 | `lib` | 175 | 1 | `[ ]` Pending | 0 | — | — |
-| `mm` | 72 | 3 | `[ ]` Pending | 0 | — | — |
+| `mm` | 72 | 3 | `[x]` Clean | 0 | `clean_t4b2` | Preserves RAM/VM/MGLRU patches (`swap.c`, `vmscan.c`, `page_alloc.c`); compiled scan hits cleared (`slub.c` `md_dump_slabowner` is `#ifdef CONFIG_QCOM_MINIDUMP_PANIC_DUMP=n`); Clang extra-AST sweep clean |
 | `net` | 502 | 1 | `[ ]` Pending | 0 | — | — |
 | `scripts` | 1 | 0 | `[x]` Clean | 0 | `clean_t4b1` | `scripts/mod/empty.c` (`0` scanner hits); Clang extra-AST sweep clean |
 | `security` | 38 | 3 | `[x]` Clean | 0 | `clean_t4b1` | Preserves COS17 SELinux gates; `keys/*` & `selinux/*` OOM/lock/buffer candidates verified clean; Clang extra-AST sweep clean |
