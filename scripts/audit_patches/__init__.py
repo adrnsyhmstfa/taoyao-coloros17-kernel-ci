@@ -43,6 +43,10 @@ from . import (
     fs,
     kernel,
     net,
+    r2_wave2_xiaomi,
+    r2_wave3_multimedia_gpu,
+    r2_wave4_connectivity_ipc,
+    r2_wave5_core,
     sound,
     techpack_audio,
     techpack_camera,
@@ -102,3 +106,8 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     kernel.apply(kroot, patch_file)
     net.apply(kroot, patch_file)
     sound.apply(kroot, patch_file)
+    # Round 2 deep semantic kernel audit patches (Waves 2-5)
+    r2_wave2_xiaomi.apply(kroot, patch_file)
+    r2_wave3_multimedia_gpu.apply(kroot, patch_file)
+    r2_wave4_connectivity_ipc.apply(kroot, patch_file)
+    r2_wave5_core.apply(kroot, patch_file)
