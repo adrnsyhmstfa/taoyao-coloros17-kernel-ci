@@ -51,6 +51,11 @@ from . import (
     r3_wave2_cnss_rmnet_selinux,
     r3_wave3_qcawifi_core,
     r3_wave4_qcawifi_umac,
+    r4_wave1_binder_ion,
+    r4_wave2_dataipa_part1,
+    r4_wave2_dataipa_part2,
+    r4_wave3_soc_qcom_part1,
+    r4_wave4_soc_qcom_part2,
     sound,
     techpack_audio,
     techpack_camera,
@@ -120,3 +125,9 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     r3_wave2_cnss_rmnet_selinux.apply(kroot, patch_file)
     r3_wave3_qcawifi_core.apply(kroot, patch_file)
     r3_wave4_qcawifi_umac.apply(kroot, patch_file)
+    # Round 4 deep semantic kernel audit patches (Waves 1-4)
+    r4_wave1_binder_ion.apply(kroot, patch_file)
+    r4_wave2_dataipa_part1.apply(kroot, patch_file)
+    r4_wave2_dataipa_part2.apply(kroot, patch_file)
+    r4_wave3_soc_qcom_part1.apply(kroot, patch_file)
+    r4_wave4_soc_qcom_part2.apply(kroot, patch_file)
