@@ -70,16 +70,71 @@ def patch_coloros17_selinux_gate(kroot: str) -> None:
     def _sfs(txt: str) -> str:
         if "COS17_ENFORCE_GATE" in txt:
             return txt
-        # Inject right after `if (sscanf(page, "%d", &new_value) != 1)` block
-        m = re.search(r'(if\s*\(sscanf\(page,\s*"%d",\s*&new_value\)\s*!=\s*1\)\s*\n\s*goto out;)', txt)
-        assert m, "Anchor sscanf new_value not found in security/selinux/selinuxfs.c"
-        inject = (
-            m.group(1)
-            + "\n\n\t/* COS17_ENFORCE_GATE: keep second_stage init permissive; userspace setenforce 1 enforces */\n"
-            + '\tif (new_value && current && !strcmp(current->comm, "init"))\n'
-            + "\t\tnew_value = 0;"
+        inc_anchor = "#include <linux/string.h>"
+        assert inc_anchor in txt, "Anchor string.h not found in security/selinux/selinuxfs.c"
+        if "#include <linux/cred.h>" not in txt:
+            txt = txt.replace(inc_anchor, inc_anchor + "\n#include <linux/cred.h>", 1)
+        old_block = (
+            '\tif (sscanf(page, "%d", &new_value) != 1)\n'
+            "\t\tgoto out;\n"
+            "\n"
+            "\tnew_value = !!new_value;\n"
+            "\n"
+            "\told_value = enforcing_enabled(state);\n"
+            "\tif (new_value != old_value) {\n"
+            "\t\tlength = avc_has_perm(&selinux_state,\n"
+            "\t\t\t\t      current_sid(), SECINITSID_SECURITY,\n"
+            "\t\t\t\t      SECCLASS_SECURITY, SECURITY__SETENFORCE,\n"
+            "\t\t\t\t      NULL);\n"
+            "\t\tif (length)\n"
+            "\t\t\tgoto out;\n"
         )
-        return txt[: m.start()] + inject + txt[m.end() :]
+        new_block = (
+            '\tif (sscanf(page, "%d", &new_value) != 1)\n'
+            "\t\tgoto out;\n"
+            "\n"
+            "\tnew_value = !!new_value;\n"
+            "\n"
+            "\tmutex_lock(&fsi->mutex);\n"
+            "\told_value = enforcing_enabled(state);\n"
+            "\t/* COS17_ENFORCE_GATE: keep second_stage init permissive; userspace setenforce 1 enforces */\n"
+            "\tif (new_value && !old_value && current &&\n"
+            "\t    uid_eq(current_uid(), GLOBAL_ROOT_UID) &&\n"
+            '\t    !strcmp(current->comm, "init"))\n'
+            "\t\tnew_value = 0;\n"
+            "\n"
+            "\tif (new_value != old_value) {\n"
+            "\t\tlength = avc_has_perm(&selinux_state,\n"
+            "\t\t\t\t      current_sid(), SECINITSID_SECURITY,\n"
+            "\t\t\t\t      SECCLASS_SECURITY, SECURITY__SETENFORCE,\n"
+            "\t\t\t\t      NULL);\n"
+            "\t\tif (length)\n"
+            "\t\t\tgoto out_unlock;\n"
+        )
+        assert txt.count(old_block) == 1, "Anchor sel_write_enforce block not found in security/selinux/selinuxfs.c"
+        txt = txt.replace(old_block, new_block, 1)
+        old_tail = (
+            "\tlength = count;\n"
+            "out:\n"
+            "\tkfree(page);\n"
+            "\treturn length;\n"
+            "}\n"
+            "#else\n"
+            "#define sel_write_enforce NULL\n"
+        )
+        new_tail = (
+            "\tlength = count;\n"
+            "out_unlock:\n"
+            "\tmutex_unlock(&fsi->mutex);\n"
+            "out:\n"
+            "\tkfree(page);\n"
+            "\treturn length;\n"
+            "}\n"
+            "#else\n"
+            "#define sel_write_enforce NULL\n"
+        )
+        assert txt.count(old_tail) == 1, "Anchor sel_write_enforce out tail not found in security/selinux/selinuxfs.c"
+        return txt.replace(old_tail, new_tail, 1)
 
     patch_file(os.path.join(kroot, "security/selinux/selinuxfs.c"), "sel_write_enforce ColorOS17 gate", _sfs)
 
