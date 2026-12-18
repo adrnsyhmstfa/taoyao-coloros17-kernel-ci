@@ -16,6 +16,7 @@ from . import (
     drivers_input_misc,
     drivers_interconnect_qcom,
     drivers_iommu,
+    drivers_irqchip,
     drivers_media_platform,
     drivers_misc,
     drivers_mmc,
@@ -76,3 +77,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_bus.apply(kroot, patch_file)
     drivers_cpufreq.apply(kroot, patch_file)
     drivers_cpuidle.apply(kroot, patch_file)
+    drivers_irqchip.apply(kroot, patch_file)

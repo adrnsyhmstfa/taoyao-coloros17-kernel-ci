@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 88 / 127 (69.3%)
-- **Audited Compiled `.c` Files:** 1,957 / 3,860 (50.7%)
-- **New Bugs Fixed (Post-`199352c`):** 169
+- **Audited Folders:** 89 / 127 (70.1%)
+- **Audited Compiled `.c` Files:** 1,970 / 3,860 (51.0%)
+- **New Bugs Fixed (Post-`199352c`):** 172
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -132,24 +132,24 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 
 | Folder | Compiled `.c` | Pre-`199352c` Patched | Status | Bugs Fixed (New) | Commit | Notes |
 |---|---:|---:|---|---:|---|---|
-| `drivers/amba` | 1 | 0 | `[x]` Clean | 0 | `clean_t3b1` | Static scan hits cleared; Clang extra-AST sweep clean (0 warnings) |
-| `drivers/base` | 51 | 0 | `[x]` Clean | 0 | `clean_t3b1` | 51 `.c` files audited (`regmap`, `power`, `firmware_loader`, `core`, etc.); all static scan hits cleared; Clang extra-AST sweep clean |
+| `drivers/amba` | 1 | 0 | `[x]` Clean | 0 | `d536b00` | Static scan hits cleared; Clang extra-AST sweep clean (0 warnings) |
+| `drivers/base` | 51 | 0 | `[x]` Clean | 0 | `d536b00` | 51 `.c` files audited (`regmap`, `power`, `firmware_loader`, `core`, etc.); all static scan hits cleared; Clang extra-AST sweep clean |
 | `drivers/block` | 5 | 1 | `[x]` Fixed | 1 | `c5859c5` | `loop.c` `loop_get_status` release `loop_ctl_mutex` before `-EOVERFLOW` return (1/1 modified `.o` OK, Clang AST pass clean) |
 | `drivers/bus` | 7 | 0 | `[x]` Fixed | 4 | `b6cbcd9` | `mhi_boot.c` `kfree(img_info->mhi_buf)` on `error_alloc_segment`; `mhi_init.c` (`of_parse_ev_cfg`/`of_parse_ch_cfg`) & `mhi_main.c` (`mhi_assign_of_node`) DT node refcount balance (3/3 modified `.o` OK, Clang AST pass clean) |
-| `drivers/clk` | 15 | 0 | `[x]` Clean | 0 | `clean_t3b1` | Excl. `qcom`; static scan hits cleared; Clang extra-AST sweep clean |
-| `drivers/clocksource` | 6 | 0 | `[x]` Clean | 0 | `clean_t3b1` | Static scan hits cleared; Clang extra-AST sweep clean |
+| `drivers/clk` | 15 | 0 | `[x]` Clean | 0 | `d536b00` | Excl. `qcom`; static scan hits cleared; Clang extra-AST sweep clean |
+| `drivers/clocksource` | 6 | 0 | `[x]` Clean | 0 | `d536b00` | Static scan hits cleared; Clang extra-AST sweep clean |
 | `drivers/cpufreq` | 9 | 0 | `[x]` Fixed | 3 | `f2986f3` | `qcom-cpufreq-hw.c` check `!base` (`-ENOMEM`) instead of `IS_ERR(base)` on `devm_ioremap`; `cpufreq.c` `cpufreq_online` set `ret = -ENOMEM` / `-EINVAL` before `goto out_destroy_policy` (2/2 modified `.o` OK, Clang AST pass clean) |
 | `drivers/cpuidle` | 7 | 0 | `[x]` Fixed | 2 | `57ab0ed` | `lpm-levels-of.c` release `of_get_cpu_node` refcount in cluster mask loop & use signed `int index` for `of_property_match_string` error check (1/1 modified `.o` OK, Clang AST pass clean) |
-| `drivers/dax` | 2 | 0 | `[x]` Clean | 0 | `clean_t3b1` | `CONFIG_DAX` disabled in stripped `.config`; both files audited directly via source (all scan hits clean) |
-| `drivers/firmware` | 4 | 0 | `[x]` Clean | 0 | `clean_t3b1` | Excl. `arm_scmi`/`efi`/`psci`; static scan hits cleared; Clang extra-AST sweep clean |
-| `drivers/gnss` | 1 | 0 | `[x]` Clean | 0 | `clean_t3b1` | Static scan hits cleared; Clang extra-AST sweep clean |
-| `drivers/gpio` | 6 | 0 | `[x]` Clean | 0 | `clean_t3b1` | `gpiolib-of.c:762` `&mm_gc->gc` address-only check before `!mm_gc` verified safe; static scan hits cleared; Clang extra-AST sweep clean |
+| `drivers/dax` | 2 | 0 | `[x]` Clean | 0 | `d536b00` | `CONFIG_DAX` disabled in stripped `.config`; both files audited directly via source (all scan hits clean) |
+| `drivers/firmware` | 4 | 0 | `[x]` Clean | 0 | `d536b00` | Excl. `arm_scmi`/`efi`/`psci`; static scan hits cleared; Clang extra-AST sweep clean |
+| `drivers/gnss` | 1 | 0 | `[x]` Clean | 0 | `d536b00` | Static scan hits cleared; Clang extra-AST sweep clean |
+| `drivers/gpio` | 6 | 0 | `[x]` Clean | 0 | `d536b00` | `gpiolib-of.c:762` `&mm_gc->gc` address-only check before `!mm_gc` verified safe; static scan hits cleared; Clang extra-AST sweep clean |
 | `drivers/hid` | 41 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/hwmon` | 2 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/iio` | 7 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/input` | 8 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/interconnect` | 1 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/irqchip` | 13 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/irqchip` | 13 | 0 | `[x]` Fixed | 3 | `drivers_irqchip` | `irq-gic-v3.c` release `of_find_node_by_phandle` refcount in `partition_domain_translate`; `irq-gic-v3-its.c` free LPI range on OOM in `its_lpi_alloc` & `its_create_device` (2/2 modified `.o` OK, Clang AST pass clean) |
 | `drivers/md` | 24 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/mfd` | 5 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/net` | 63 | 0 | `[ ]` Pending | 0 | — | — |
