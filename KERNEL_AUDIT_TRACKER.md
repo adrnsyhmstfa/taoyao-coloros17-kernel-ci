@@ -38,8 +38,8 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 62 / 127 (48.8%)
-- **Audited Compiled `.c` Files:** 1,179 / 3,860 (30.5%)
+- **Audited Folders:** 73 / 127 (57.5%)
+- **Audited Compiled `.c` Files:** 1,258 / 3,860 (32.6%)
 - **New Bugs Fixed (Post-`199352c`):** 145
 
 ### Tier 1 — `techpack/*` (Wave 1)
@@ -111,19 +111,19 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/devfreq` | 15 | 0 | `[x]` Fixed | 8 | `e433f2c` | `arm-memlat-mon.c`/`bimc-bwmon.c`/`governor_cpufreq.c`/`governor_memlat.c` DT `of_node_get`/`of_node_put` leaks, `governor_cpufreq` exit `node->map` NULL deref, `devfreq.c` `trans_stat_show` `scnprintf` (5/5 modified `.o` OK, 15/15 AST pass) |
 | `drivers/edac` | 10 | 0 | `[x]` Clean | 0 | `ee670b4` | Bounded sysfs `sprintf`, `edac_mc_alloc` NULL unwind, and `EDAC_MC_LABEL_LEN`/`EDAC_MAX_LABELS` audited + 10/10 Clang AST pass clean |
 | `drivers/hwspinlock` | 2 | 0 | `[x]` Clean | 0 | `ee670b4` | 0 scan hits + 2/2 Clang AST pass clean |
-| `drivers/bluetooth` | 5 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/dma` | 4 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/dma-buf` | 7 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/i2c` | 8 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/spi` | 3 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/bluetooth` | 5 | 0 | `[x]` Clean | 0 | `clean_t2b5` | 0 scan hits + 5/5 Clang AST pass clean |
+| `drivers/dma` | 4 | 0 | `[x]` Clean | 0 | `clean_t2b5` | `dmaengine.c` unwind & list locks audited + 4/4 Clang AST pass clean |
+| `drivers/dma-buf` | 7 | 0 | `[x]` Clean | 0 | `clean_t2b5` | `dma-buf.c`/`sync_file.c` fence & fd error paths audited + 7/7 Clang AST pass clean |
+| `drivers/i2c` | 8 | 0 | `[x]` Clean | 0 | `clean_t2b5` | `i2c-core-base.c` DT refcounts & probe/remove unwinds audited + 8/8 Clang AST pass clean |
+| `drivers/spi` | 3 | 0 | `[x]` Clean | 0 | `clean_t2b5` | `spidev.c` mutex/ioctl bounds audited + 3/3 Clang AST pass clean |
 | `drivers/mmc` | 25 | 0 | `[x]` Fixed | 1 | `21bd0c1` | `host/sdhci-msm.c` `sdhci_msm_qos_init` release `group_node` DT refcounts across 4 `goto out_vote_err` paths (1/1 modified `.o` OK, Clang AST pass clean) |
-| `drivers/phy` | 9 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/platform` | 11 | 0 | `[x]` Fixed | 3 | `drivers_platform` | `msm/sps/sps.c` double `mutex_unlock` on `-EEXIST` & `virt_addr` `ioremap` leak on OOM, `msm/msm-geni-se.c` `geni_se_remove_earlycon_icc_vote` NULL drvdata guard + `put_device` leak (2/2 modified `.o` OK, Clang AST pass clean) |
-| `drivers/leds` | 8 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/extcon` | 3 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/firmware/arm_scmi` | 10 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/firmware/efi` | 21 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/firmware/psci` | 1 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/phy` | 9 | 0 | `[x]` Clean | 0 | `clean_t2b5` | `phy-core.c` `of_node_get`/`of_node_put` & lock unwinds audited + 9/9 Clang AST pass clean |
+| `drivers/platform` | 11 | 0 | `[x]` Fixed | 3 | `61b4ba1` | `msm/sps/sps.c` double `mutex_unlock` on `-EEXIST` & `virt_addr` `ioremap` leak on OOM, `msm/msm-geni-se.c` `geni_se_remove_earlycon_icc_vote` NULL drvdata guard + `put_device` leak (2/2 modified `.o` OK, Clang AST pass clean) |
+| `drivers/leds` | 8 | 0 | `[x]` Clean | 0 | `clean_t2b5` | `led-triggers.c`/`led-class-multicolor.c` sysfs/lock paths audited + 8/8 Clang AST pass clean |
+| `drivers/extcon` | 3 | 0 | `[x]` Clean | 0 | `clean_t2b5` | `extcon.c` lock/refcount paths audited + 3/3 Clang AST pass clean |
+| `drivers/firmware/arm_scmi` | 10 | 0 | `[x]` Clean | 0 | `clean_t2b5` | `perf.c` xfer lifetime & cleanup audited + 10/10 Clang AST pass clean |
+| `drivers/firmware/efi` | 21 | 0 | `[x]` Clean | 0 | `clean_t2b5` | `efi.c`/`esrt.c` DT/kobject & error paths audited + 21/21 Clang AST pass clean |
+| `drivers/firmware/psci` | 1 | 0 | `[x]` Clean | 0 | `clean_t2b5` | 0 scan hits + 1/1 Clang AST pass clean |
 | `drivers/staging/android` | 15 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/staging/qca-wifi-host-cmn` | 257 | 6 | `[ ]` Pending | 0 | — | — |
 | `drivers/staging/qcacld-3.0` | 313 | 5 | `[ ]` Pending | 0 | — | — |
