@@ -47,6 +47,10 @@ from . import (
     r2_wave3_multimedia_gpu,
     r2_wave4_connectivity_ipc,
     r2_wave5_core,
+    r3_wave1_storage_fs,
+    r3_wave2_cnss_rmnet_selinux,
+    r3_wave3_qcawifi_core,
+    r3_wave4_qcawifi_umac,
     sound,
     techpack_audio,
     techpack_camera,
@@ -111,3 +115,8 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     r2_wave3_multimedia_gpu.apply(kroot, patch_file)
     r2_wave4_connectivity_ipc.apply(kroot, patch_file)
     r2_wave5_core.apply(kroot, patch_file)
+    # Round 3 deep semantic kernel audit patches (Waves 1-4)
+    r3_wave1_storage_fs.apply(kroot, patch_file)
+    r3_wave2_cnss_rmnet_selinux.apply(kroot, patch_file)
+    r3_wave3_qcawifi_core.apply(kroot, patch_file)
+    r3_wave4_qcawifi_umac.apply(kroot, patch_file)
