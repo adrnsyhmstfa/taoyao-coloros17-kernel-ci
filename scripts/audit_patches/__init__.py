@@ -13,6 +13,7 @@ from . import (
     drivers_scsi_ufs,
     drivers_thermal,
     drivers_usb_core,
+    drivers_usb_phy,
     techpack_audio,
     techpack_camera,
     techpack_dataipa,
@@ -40,3 +41,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_media_platform.apply(kroot, patch_file)
     drivers_pci_controller.apply(kroot, patch_file)
     drivers_usb_core.apply(kroot, patch_file)
+    drivers_usb_phy.apply(kroot, patch_file)
