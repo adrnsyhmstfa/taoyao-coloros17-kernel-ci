@@ -4,6 +4,7 @@ from typing import Callable
 
 from . import (
     drivers_char,
+    drivers_clk_qcom,
     drivers_crypto_msm,
     drivers_gpu_drm,
     drivers_gpu_msm,
@@ -50,3 +51,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_gpu_msm.apply(kroot, patch_file)
     drivers_gpu_drm.apply(kroot, patch_file)
     drivers_iommu.apply(kroot, patch_file)
+    drivers_clk_qcom.apply(kroot, patch_file)
