@@ -9,7 +9,7 @@
 | **Round 3 Branch** | `audit-r3` (isolated from `origin/main` until CI + live-device verification pass) |
 | **Round 3 Full Compiled Scope** | **355 / 355** compiled `.o` files across 8 core storage/wireless/modem/security subsystems (post-Round-1+2 in `/tmp/kernel_audit_work`) |
 | **Round 3 Patch Package** | `scripts/audit_patches/r3_*.py` + hardened `COS17_ENFORCE_GATE` in `scripts/apply_cos17_patches.py` (wired into `apply_all_audit_patches()`) |
-| **Local Verification** | `py_compile` PASS · 2× full-stack `apply_cos17_patches.py` idempotency (`567` Pass-1 patches, `0` WARN, **0 bytes diff** on Pass 2, SHA-256 `0bdce2ec7cc48f882bbefb9b671f85a9ab88239281f6fd716cb505e02f449e8b`) · Full Clang (`18.1.3`, `LLVM=1 LLVM_IAS=1`) rebuild across all 8 Round 3 subsystems (**`442` `.o` rebuilt including `136/136` modified `.c` targets + `9` `built-in.a` archived, `0` errors & `0` warnings**) · `kernel_xiaomi_taoyao` untouched (`d531f3157`) |
+| **Local Verification** | `py_compile` PASS · 2× full-stack `apply_cos17_patches.py` idempotency (`567` Pass-1 patches, `0` WARN, **0 bytes diff** on Pass 2, SHA-256 `6d8f2a7e6027967a794861aab7c0b3e743389d09b78508a4103ec64b9fb9dbd1`) · Full Clang (`18.1.3`, `LLVM=1 LLVM_IAS=1`) rebuild across all 8 Round 3 subsystems (**`442` `.o` rebuilt including `136/136` modified `.c` targets + `9` `built-in.a` archived, `0` errors & `0` warnings**) · `kernel_xiaomi_taoyao` untouched (`d531f3157`) |
 
 ## Severity Classification
 - **`P0` (Fatal / Critical):** Kernel panic, NULL/ERR_PTR deref, stack/heap/slab OOB, UAF, double-free, AB-BA or recursive deadlock, sleeping in atomic context, IRQ lockup, hot-path resource/refcount exhaustion, or filesystem data corruption.
