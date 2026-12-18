@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 8 / 127 (6.3%)
-- **Audited Compiled `.c` Files:** 492 / 3,860 (12.7%)
-- **New Bugs Fixed (Post-`199352c`):** 69
+- **Audited Folders:** 9 / 127 (7.1%)
+- **Audited Compiled `.c` Files:** 500 / 3,860 (13.0%)
+- **New Bugs Fixed (Post-`199352c`):** 70
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -61,10 +61,10 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/nfc/qti` | 2 | 2 | `[ ]` Pending | 0 | — | — |
 | `drivers/slimbus` | 3 | 2 | `[ ]` Pending | 0 | — | — |
 | `drivers/android` | 4 | 1 | `[ ]` Pending | 0 | — | — |
-| `drivers/crypto/msm` | 5 | 1 | `[x]` Fixed | 2 | `drivers_crypto_msm` | `qce50.c` set `*rc = -ENOMEM` on `iovec_vmem` & `dummyreq_in_buf` OOM in `qce_open` (1/1 modified `.o` OK, 5/5 AST pass) |
+| `drivers/crypto/msm` | 5 | 1 | `[x]` Fixed | 2 | `70d4653` | `qce50.c` set `*rc = -ENOMEM` on `iovec_vmem` & `dummyreq_in_buf` OOM in `qce_open` (1/1 modified `.o` OK, 5/5 AST pass) |
 | `drivers/power/reset` | 3 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/power/supply` | 7 | 1 | `[ ]` Pending | 0 | — | — |
-| `drivers/char` | 8 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/char` | 8 | 1 | `[x]` Fixed | 1 | `drivers_char` | `rdbg.c` `qcom_smem_get()` `ERR_PTR` handled via `IS_ERR_OR_NULL` with `PTR_ERR` propagation (1/1 modified `.o` OK, 8/8 AST pass) |
 | `drivers/misc` | 6 | 1 | `[ ]` Pending | 0 | — | — |
 | `drivers/interconnect/qcom` | 7 | 1 | `[ ]` Pending | 0 | — | — |
 | `drivers/scsi/ufs` | 10 | 1 | `[ ]` Pending | 0 | — | — |
