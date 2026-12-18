@@ -9,6 +9,7 @@ from . import (
     drivers_interconnect_qcom,
     drivers_media_platform,
     drivers_misc,
+    drivers_pci_controller,
     drivers_scsi_ufs,
     drivers_thermal,
     techpack_audio,
@@ -36,3 +37,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_input_misc.apply(kroot, patch_file)
     drivers_thermal.apply(kroot, patch_file)
     drivers_media_platform.apply(kroot, patch_file)
+    drivers_pci_controller.apply(kroot, patch_file)

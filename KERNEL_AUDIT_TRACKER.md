@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 27 / 127 (21.3%)
-- **Audited Compiled `.c` Files:** 654 / 3,860 (16.9%)
-- **New Bugs Fixed (Post-`199352c`):** 96
+- **Audited Folders:** 28 / 127 (22.0%)
+- **Audited Compiled `.c` Files:** 668 / 3,860 (17.3%)
+- **New Bugs Fixed (Post-`199352c`):** 100
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -74,7 +74,7 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/input/joystick` | 1 | 0 | `[x]` Clean | 0 | `3e8219e` | Static scan `0` hits + 1/1 Clang extra AST pass clean |
 | `drivers/input/keyboard` | 1 | 0 | `[x]` Clean | 0 | `3e8219e` | Static scan `0` hits + 1/1 Clang extra AST pass clean |
 | `drivers/input/serio` | 3 | 0 | `[x]` Clean | 0 | `3e8219e` | `serio.c` mutex lock return & bounded `PAGE_SIZE` sysfs audited + 3/3 Clang AST pass clean |
-| `drivers/media/platform` | 21 | 3 | `[x]` Fixed | 8 | `drivers_media_platform` | `cvp_fw_load` DT put, `msm_cvp_res_parse` `IS_ERR_OR_NULL`+DT put, `cvp_hfi` ioremap `-ENOMEM`, `msm_smem` 64-bit `DMA_MAPPING_ERROR`, `synx_util` OOM `kfree`, `synx_debugfs` array check, `synx` `= {0}` stack leak (7/7 modified `.o` OK, 21/21 AST pass) |
+| `drivers/media/platform` | 21 | 3 | `[x]` Fixed | 8 | `32669b1` | `cvp_fw_load` DT put, `msm_cvp_res_parse` `IS_ERR_OR_NULL`+DT put, `cvp_hfi` ioremap `-ENOMEM`, `msm_smem` 64-bit `DMA_MAPPING_ERROR`, `synx_util` OOM `kfree`, `synx_debugfs` array check, `synx` `= {0}` stack leak (7/7 modified `.o` OK, 21/21 AST pass) |
 | `drivers/media/rc` | 5 | 1 | `[ ]` Pending | 0 | — | — |
 | `drivers/media/cec` | 5 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/media/common` | 6 | 0 | `[ ]` Pending | 0 | — | — |
@@ -82,7 +82,7 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/media/mc` | 5 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/media/usb` | 10 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/media/v4l2-core` | 16 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/pci/controller` | 14 | 2 | `[ ]` Pending | 0 | — | — |
+| `drivers/pci/controller` | 14 | 2 | `[x]` Fixed | 4 | `drivers_pci_controller` | `pci-msm.c` `of_node`/`i2c_client_node` DT refcount leaks & `rc_idx`/`rc_index` `< 0` bounds, `pcie-al.c` `%px`->`%p` (2/2 modified `.o` OK, 14/14 AST pass) |
 | `drivers/pci/endpoint` | 3 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/pci/pcie` | 6 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/usb/common` | 2 | 0 | `[ ]` Pending | 0 | — | — |
