@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 7 / 127 (5.5%)
-- **Audited Compiled `.c` Files:** 487 / 3,860 (12.6%)
-- **New Bugs Fixed (Post-`199352c`):** 67
+- **Audited Folders:** 8 / 127 (6.3%)
+- **Audited Compiled `.c` Files:** 492 / 3,860 (12.7%)
+- **New Bugs Fixed (Post-`199352c`):** 69
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -52,7 +52,7 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `techpack/dataipa` | 49 | 1 | `[x]` Fixed | 10 | `619baff` | `ipa_wdi3_i` ioremap NULL+leak, `ipa.c` `log_buffer[0]` OOM/RM ioctl refcount leak/compat copy, `ipa_odl` & `rmnet_ipa` stack leaks/copy_to_user, `ipa_gsb` skb bounds, `ipa_flt`/`ipa_wigig_i` neg index, `ipa_qmi_service` OOM leak (8/8 modified `.o` OK, 49/49 AST pass) |
 | `techpack/audio` | 128 | 23 | `[x]` Fixed | 6 | `34dc96d` | `msm-cdc-supply` `of_node_put(regulator_node)`, `lahaina` `int dev_num` check, `q6lsm` deref before NULL check, `audio_wmapro` `\|\|`->`&&` `asfpacketlength`, `q6afe` 2x `clk_src_name` empty checks (5/5 modified `.o` OK, 128/128 AST pass) |
 | `techpack/display` | 137 | 23 | `[x]` Fixed | 18 | `45ad5e5` | `dsi_panel` DSC overlap & `!panel` order, `sde_hw_intf`/`pingpong`/`vdc` NULL order, `sde_vm_common` `ERR_PTR(-ENOMEM)`, `sde_hw_reg_dma_v1` `ctl->idx`, `sde_kms` bool check & DT puts, `dp_debug`/`sde_dbg_evtlog` `scnprintf`, `dp_audio`/`dsi_display`/`dsi_pwr`/`msm_drv` DT/dev refcount fixes (13/13 modified `.o` OK, 137/137 AST pass) |
-| `techpack/camera` | 140 | 15 | `[x]` Fixed | 18 | `techpack_camera` | `cam_actuator`/`ois`/`sensor` NULL order, `cam_ife_csid_core` VC/DT overlap, `cam_isp_dev`/`sfe_top`/`ois_dev`/`soc_util` `-ENOMEM` + cleanup, `cam_cpas_soc` `of_node_put` + `cell-index` bounds, `cam_smmu_api` OOB cursor, `cam_ife_hw_mgr` `deinit`, bus signed `rm/wm_idx` (14/14 modified `.o` OK, 140/140 AST pass) |
+| `techpack/camera` | 140 | 15 | `[x]` Fixed | 18 | `7e91bdc` | `cam_actuator`/`ois`/`sensor` NULL order, `cam_ife_csid_core` VC/DT overlap, `cam_isp_dev`/`sfe_top`/`ois_dev`/`soc_util` `-ENOMEM` + cleanup, `cam_cpas_soc` `of_node_put` + `cell-index` bounds, `cam_smmu_api` OOB cursor, `cam_ife_hw_mgr` `deinit`, bus signed `rm/wm_idx` (14/14 modified `.o` OK, 140/140 AST pass) |
 
 ### Tier 2 — Qualcomm / Xiaomi / Android / Staging Drivers (Waves 2–3)
 
@@ -61,7 +61,7 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/nfc/qti` | 2 | 2 | `[ ]` Pending | 0 | — | — |
 | `drivers/slimbus` | 3 | 2 | `[ ]` Pending | 0 | — | — |
 | `drivers/android` | 4 | 1 | `[ ]` Pending | 0 | — | — |
-| `drivers/crypto/msm` | 5 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/crypto/msm` | 5 | 1 | `[x]` Fixed | 2 | `drivers_crypto_msm` | `qce50.c` set `*rc = -ENOMEM` on `iovec_vmem` & `dummyreq_in_buf` OOM in `qce_open` (1/1 modified `.o` OK, 5/5 AST pass) |
 | `drivers/power/reset` | 3 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/power/supply` | 7 | 1 | `[ ]` Pending | 0 | — | — |
 | `drivers/char` | 8 | 1 | `[ ]` Pending | 0 | — | — |

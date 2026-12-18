@@ -3,6 +3,7 @@
 from typing import Callable
 
 from . import (
+    drivers_crypto_msm,
     techpack_audio,
     techpack_camera,
     techpack_dataipa,
@@ -20,3 +21,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     techpack_audio.apply(kroot, patch_file)
     techpack_display.apply(kroot, patch_file)
     techpack_camera.apply(kroot, patch_file)
+    drivers_crypto_msm.apply(kroot, patch_file)
