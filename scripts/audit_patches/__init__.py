@@ -3,6 +3,7 @@
 from typing import Callable
 
 from . import (
+    block,
     drivers_block,
     drivers_bus,
     drivers_char,
@@ -92,3 +93,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_opp.apply(kroot, patch_file)
     drivers_video.apply(kroot, patch_file)
     drivers_virt.apply(kroot, patch_file)
+    block.apply(kroot, patch_file)

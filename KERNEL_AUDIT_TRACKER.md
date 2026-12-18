@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 114 / 127 (89.8%)
-- **Audited Compiled `.c` Files:** 2,260 / 3,860 (58.5%)
-- **New Bugs Fixed (Post-`199352c`):** 189
+- **Audited Folders:** 115 / 127 (90.6%)
+- **Audited Compiled `.c` Files:** 2,306 / 3,860 (59.7%)
+- **New Bugs Fixed (Post-`199352c`):** 190
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -176,7 +176,7 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | Folder | Compiled `.c` | Pre-`199352c` Patched | Status | Bugs Fixed (New) | Commit | Notes |
 |---|---:|---:|---|---:|---|---|
 | `arch` | 72 | 0 | `[ ]` Pending | 0 | — | — |
-| `block` | 46 | 0 | `[ ]` Pending | 0 | — | — |
+| `block` | 46 | 0 | `[x]` Fixed | 1 | `block_t4b1` | `badblocks.c` use `scnprintf` in `badblocks_show` to prevent sysfs return `> PAGE_SIZE` (1/1 modified `.o` OK, Clang extra-AST pass clean) |
 | `certs` | 2 | 0 | `[ ]` Pending | 0 | — | — |
 | `crypto` | 80 | 0 | `[ ]` Pending | 0 | — | — |
 | `fs` | 319 | 5 | `[ ]` Pending | 0 | — | — |
