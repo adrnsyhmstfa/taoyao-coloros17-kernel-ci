@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 79 / 127 (62.2%)
-- **Audited Compiled `.c` Files:** 1,864 / 3,860 (48.3%)
-- **New Bugs Fixed (Post-`199352c`):** 167
+- **Audited Folders:** 80 / 127 (63.0%)
+- **Audited Compiled `.c` Files:** 1,871 / 3,860 (48.5%)
+- **New Bugs Fixed (Post-`199352c`):** 169
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -138,8 +138,8 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/bus` | 7 | 0 | `[x]` Fixed | 4 | `b6cbcd9` | `mhi_boot.c` `kfree(img_info->mhi_buf)` on `error_alloc_segment`; `mhi_init.c` (`of_parse_ev_cfg`/`of_parse_ch_cfg`) & `mhi_main.c` (`mhi_assign_of_node`) DT node refcount balance (3/3 modified `.o` OK, Clang AST pass clean) |
 | `drivers/clk` | 15 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/clocksource` | 6 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/cpufreq` | 9 | 0 | `[x]` Fixed | 3 | `drivers_cpufreq` | `qcom-cpufreq-hw.c` check `!base` (`-ENOMEM`) instead of `IS_ERR(base)` on `devm_ioremap`; `cpufreq.c` `cpufreq_online` set `ret = -ENOMEM` / `-EINVAL` before `goto out_destroy_policy` (2/2 modified `.o` OK, Clang AST pass clean) |
-| `drivers/cpuidle` | 7 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/cpufreq` | 9 | 0 | `[x]` Fixed | 3 | `f2986f3` | `qcom-cpufreq-hw.c` check `!base` (`-ENOMEM`) instead of `IS_ERR(base)` on `devm_ioremap`; `cpufreq.c` `cpufreq_online` set `ret = -ENOMEM` / `-EINVAL` before `goto out_destroy_policy` (2/2 modified `.o` OK, Clang AST pass clean) |
+| `drivers/cpuidle` | 7 | 0 | `[x]` Fixed | 2 | `drivers_cpuidle` | `lpm-levels-of.c` release `of_get_cpu_node` refcount in cluster mask loop & use signed `int index` for `of_property_match_string` error check (1/1 modified `.o` OK, Clang AST pass clean) |
 | `drivers/dax` | 2 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/firmware` | 4 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/gnss` | 1 | 0 | `[ ]` Pending | 0 | — | — |
