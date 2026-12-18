@@ -6,6 +6,7 @@ from . import (
     drivers_char,
     drivers_crypto_msm,
     drivers_interconnect_qcom,
+    drivers_misc,
     drivers_scsi_ufs,
     techpack_audio,
     techpack_camera,
@@ -28,3 +29,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_char.apply(kroot, patch_file)
     drivers_interconnect_qcom.apply(kroot, patch_file)
     drivers_scsi_ufs.apply(kroot, patch_file)
+    drivers_misc.apply(kroot, patch_file)
