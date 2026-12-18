@@ -5,6 +5,7 @@ from typing import Callable
 from . import (
     drivers_char,
     drivers_crypto_msm,
+    drivers_input_misc,
     drivers_interconnect_qcom,
     drivers_misc,
     drivers_scsi_ufs,
@@ -30,3 +31,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_interconnect_qcom.apply(kroot, patch_file)
     drivers_scsi_ufs.apply(kroot, patch_file)
     drivers_misc.apply(kroot, patch_file)
+    drivers_input_misc.apply(kroot, patch_file)
