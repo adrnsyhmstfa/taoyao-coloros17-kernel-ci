@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 93 / 127 (73.2%)
-- **Audited Compiled `.c` Files:** 2,065 / 3,860 (53.5%)
-- **New Bugs Fixed (Post-`199352c`):** 177
+- **Audited Folders:** 94 / 127 (74.0%)
+- **Audited Compiled `.c` Files:** 2,068 / 3,860 (53.6%)
+- **New Bugs Fixed (Post-`199352c`):** 180
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -153,9 +153,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/md` | 24 | 0 | `[x]` Fixed | 1 | `ff0d21c` | `dm-bow.c` set `ret = -ENOMEM` on `bc->log_sector` OOM before `goto bad` in `dm_bow_ctr` (1/1 modified `.o` OK, Clang AST pass clean) |
 | `drivers/mfd` | 5 | 0 | `[x]` Fixed | 1 | `f0350dc` | `qcom-i2c-pmic.c` check `IS_ERR(chip->regmap)` instead of `!chip->regmap` on `devm_regmap_init_i2c` (1/1 modified `.o` OK, Clang AST pass clean) |
 | `drivers/net` | 63 | 0 | `[x]` Fixed | 2 | `1ddd405` | `cnss2/qmi.c` return `-ENOMEM` instead of `+ENOMEM` on `p_qdss_trace_data` OOM; `cnss2/pci.c` guard NULL `iommu_domain` before `iommu_set_fault_handler` `BUG_ON` in `cnss_pci_init_smmu` (2/2 modified `.o` OK, Clang AST pass clean) |
-| `drivers/nvmem` | 3 | 0 | `[x]` Fixed | 1 | `drivers_nvmem` | `core.c` release `of_parse_phandle` `nvmem_np` refcount in `of_nvmem_device_get` (1/1 modified `.o` OK, Clang AST pass clean) |
+| `drivers/nvmem` | 3 | 0 | `[x]` Fixed | 1 | `1d00d63` | `core.c` release `of_parse_phandle` `nvmem_np` refcount in `of_nvmem_device_get` (1/1 modified `.o` OK, Clang AST pass clean) |
 | `drivers/of` | 12 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/opp` | 3 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/opp` | 3 | 0 | `[x]` Fixed | 3 | `drivers_opp` | `core.c` set `-ENOMEM` on `genpd_virt_devs` OOM; `of.c` check `count <= 0` on `of_count_phandle_with_args` & avoid `%pOF` use-after-`of_node_put` on `required_np` (2/2 modified `.o` OK, Clang AST pass clean) |
 | `drivers/pci` | 24 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/perf` | 3 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/pinctrl` | 7 | 0 | `[ ]` Pending | 0 | — | — |
