@@ -1681,7 +1681,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tbanner = (char *)ehdr + strtbl_off + MAX_STRTBL_SIZE;\n"
                 "\tstrlcpy(banner, linux_banner, MAX_STRTBL_SIZE);\n",
                 "\tbanner = (char *)ehdr + strtbl_off + MAX_STRTBL_SIZE;\n"
-                "\tstrlcpy(banner, linux_banner, strlen(linux_banner) + 1);\n",
+                "\tstrlcpy(banner, linux_banner, elfh_size - (strtbl_off + MAX_STRTBL_SIZE));\n",
             ),
             (
                 "\t/* First entry would be ELF header */\n"
