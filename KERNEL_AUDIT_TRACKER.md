@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 75 / 127 (59.1%)
-- **Audited Compiled `.c` Files:** 1,530 / 3,860 (39.6%)
-- **New Bugs Fixed (Post-`199352c`):** 153
+- **Audited Folders:** 76 / 127 (59.8%)
+- **Audited Compiled `.c` Files:** 1,843 / 3,860 (47.7%)
+- **New Bugs Fixed (Post-`199352c`):** 159
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -125,8 +125,8 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/firmware/efi` | 21 | 0 | `[x]` Clean | 0 | `68c3d05` | `efi.c`/`esrt.c` DT/kobject & error paths audited + 21/21 Clang AST pass clean |
 | `drivers/firmware/psci` | 1 | 0 | `[x]` Clean | 0 | `68c3d05` | 0 scan hits + 1/1 Clang AST pass clean |
 | `drivers/staging/android` | 15 | 0 | `[x]` Fixed | 1 | `7d42343` | `ion/heaps/ion_cma_heap.c` `ion_cma_has_kernel_mapping` release `mem_region` DT refcount from `of_parse_phandle` (1/1 modified `.o` OK, 15/15 AST pass clean) |
-| `drivers/staging/qca-wifi-host-cmn` | 257 | 6 | `[x]` Fixed | 7 | `drivers_staging_qca_wifi_host_cmn` | `dp_rx_mon_status.c` 2x `>= OFDMA_NUM_USERS` OOB, `dp_rx_err.c` `return false` after invalid `sa_idx`, `ce_main.c` `ce_init` NULL `attr` guard, `ce_service.c` `hif_dump_desc_data_buf` heap OOB read + `scnprintf`, `wlan_serialization_{non_scan,scan}.c` pre-deref NULL checks (6/6 modified `.o` OK, 257/257 AST pass clean) |
-| `drivers/staging/qcacld-3.0` | 313 | 5 | `[ ]` Pending | 0 | — | — |
+| `drivers/staging/qca-wifi-host-cmn` | 257 | 6 | `[x]` Fixed | 7 | `92e1da0` | `dp_rx_mon_status.c` 2x `>= OFDMA_NUM_USERS` OOB, `dp_rx_err.c` `return false` after invalid `sa_idx`, `ce_main.c` `ce_init` NULL `attr` guard, `ce_service.c` `hif_dump_desc_data_buf` heap OOB read + `scnprintf`, `wlan_serialization_{non_scan,scan}.c` pre-deref NULL checks (6/6 modified `.o` OK, 257/257 AST pass clean) |
+| `drivers/staging/qcacld-3.0` | 313 | 5 | `[x]` Fixed | 6 | `drivers_staging_qcacld_3_0` | `sap_module.c` OWE IE `uint8_t` wraparound + DH IE 3-byte OOB guard, `sap_fsm.c` NULL `sap_ctx` order, `wlan_hdd_ioctl.c` neighbor refresh ms bounds, `wlan_hdd_stats.c` `WLAN_INVALID_VDEV_ID` + CPU loop reset, `csr_api_roam.c` `uint32_t opr_freq`, `wma_dev_if.c` `uint8_t maxTxPower` (6/6 modified `.o` OK, AST warnings cleared) |
 
 ### Tier 3 — Remaining `drivers/*` (Wave 4)
 
