@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 39 / 127 (30.7%)
-- **Audited Compiled `.c` Files:** 751 / 3,860 (19.5%)
-- **New Bugs Fixed (Post-`199352c`):** 102
+- **Audited Folders:** 40 / 127 (31.5%)
+- **Audited Compiled `.c` Files:** 787 / 3,860 (20.4%)
+- **New Bugs Fixed (Post-`199352c`):** 105
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -88,10 +88,10 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/usb/common` | 2 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/usb/core` | 20 | 0 | `[x]` Fixed | 1 | `c584b85` | `port.c` `usb_port_runtime_resume` release `pm_runtime_put(&peer->dev)` when `usb_autopm_get_interface` fails (1/1 modified `.o` OK, 20/20 AST pass) |
 | `drivers/usb/dwc3` | 11 | 1 | `[x]` Clean | 0 | `3e8219e` | `gadget.c` cursor & `ep0.c` temporary unlock audited + 11/11 Clang AST pass clean |
-| `drivers/usb/gadget` | 36 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/usb/gadget` | 36 | 0 | `[x]` Fixed | 3 | `drivers_usb_gadget` | `f_ncm.c` clear `skb_tx_data`/`skb_tx_ndp = NULL` on `err:`, `configfs.c` clear dangling `android_device` & `kfree(gadget_driver.function)` on `gadgets_make` err (2/2 modified `.o` OK, 36/36 AST pass) |
 | `drivers/usb/host` | 13 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/usb/misc` | 1 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/usb/phy` | 6 | 1 | `[x]` Fixed | 1 | `drivers_usb_phy` | `phy-qcom-emu.c` check `!qphy->qscratch_base` instead of dead `IS_ERR` after `devm_ioremap_nocache` (1/1 modified `.o` OK, 6/6 AST pass) |
+| `drivers/usb/phy` | 6 | 1 | `[x]` Fixed | 1 | `6e238ae` | `phy-qcom-emu.c` check `!qphy->qscratch_base` instead of dead `IS_ERR` after `devm_ioremap_nocache` (1/1 modified `.o` OK, 6/6 AST pass) |
 | `drivers/usb/roles` | 1 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/usb/storage` | 9 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/usb/typec` | 7 | 0 | `[x]` Clean | 0 | `3e8219e` | `tcpm`/`bus`/`class` lock, strcpy, and sysfs sprintf bounds audited + 7/7 Clang AST pass clean |
