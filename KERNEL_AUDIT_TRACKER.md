@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 60 / 127 (47.2%)
-- **Audited Compiled `.c` Files:** 1,143 / 3,860 (29.6%)
-- **New Bugs Fixed (Post-`199352c`):** 141
+- **Audited Folders:** 61 / 127 (48.0%)
+- **Audited Compiled `.c` Files:** 1,168 / 3,860 (30.3%)
+- **New Bugs Fixed (Post-`199352c`):** 142
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -105,18 +105,18 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/spmi` | 2 | 0 | `[x]` Clean | 0 | `629823f` | 0 scan hits + 2/2 Clang AST pass clean |
 | `drivers/iommu` | 17 | 0 | `[x]` Fixed | 6 | `7d91317` | `arm-smmu.c` `get_range_prop` format crash & DT `of_node_get`/`of_node_put`, `arm_iommu_get_of_node`/`arm_smmu_setup_default_domain`/`__bus_lookup_iommu_group`/`of_get_device_group` DT leaks, `iommu.c` `scnprintf` (2/2 modified `.o` OK, 17/17 AST pass) |
 | `drivers/regulator` | 15 | 0 | `[x]` Clean | 0 | `629823f` | Bounded single-value sysfs `sprintf`, `of_get_regulator` put by caller, `constraints` checked + 15/15 Clang AST pass clean |
-| `drivers/remoteproc` | 5 | 0 | `[x]` Clean | 0 | `clean_t2b4` | `remoteproc_core`/`sysfs`/`debugfs` locks, unwinds, and `sprintf` audited + 5/5 Clang AST pass clean |
+| `drivers/remoteproc` | 5 | 0 | `[x]` Clean | 0 | `ee670b4` | `remoteproc_core`/`sysfs`/`debugfs` locks, unwinds, and `sprintf` audited + 5/5 Clang AST pass clean |
 | `drivers/rpmsg` | 5 | 0 | `[x]` Fixed | 1 | `cb7ecdd` | `rpmsg_core.c` `rpmsg_register_device_override` bound `driver_override` copy with `strscpy(..., RPMSG_NAME_SIZE)` (1/1 modified `.o` OK, 5/5 AST pass) |
-| `drivers/mailbox` | 2 | 0 | `[x]` Clean | 0 | `clean_t2b4` | `mailbox.c`/`msm_qmp.c` list loops audited + 2/2 Clang AST pass clean |
+| `drivers/mailbox` | 2 | 0 | `[x]` Clean | 0 | `ee670b4` | `mailbox.c`/`msm_qmp.c` list loops audited + 2/2 Clang AST pass clean |
 | `drivers/devfreq` | 15 | 0 | `[x]` Fixed | 8 | `e433f2c` | `arm-memlat-mon.c`/`bimc-bwmon.c`/`governor_cpufreq.c`/`governor_memlat.c` DT `of_node_get`/`of_node_put` leaks, `governor_cpufreq` exit `node->map` NULL deref, `devfreq.c` `trans_stat_show` `scnprintf` (5/5 modified `.o` OK, 15/15 AST pass) |
-| `drivers/edac` | 10 | 0 | `[x]` Clean | 0 | `clean_t2b4` | Bounded sysfs `sprintf`, `edac_mc_alloc` NULL unwind, and `EDAC_MC_LABEL_LEN`/`EDAC_MAX_LABELS` audited + 10/10 Clang AST pass clean |
-| `drivers/hwspinlock` | 2 | 0 | `[x]` Clean | 0 | `clean_t2b4` | 0 scan hits + 2/2 Clang AST pass clean |
+| `drivers/edac` | 10 | 0 | `[x]` Clean | 0 | `ee670b4` | Bounded sysfs `sprintf`, `edac_mc_alloc` NULL unwind, and `EDAC_MC_LABEL_LEN`/`EDAC_MAX_LABELS` audited + 10/10 Clang AST pass clean |
+| `drivers/hwspinlock` | 2 | 0 | `[x]` Clean | 0 | `ee670b4` | 0 scan hits + 2/2 Clang AST pass clean |
 | `drivers/bluetooth` | 5 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/dma` | 4 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/dma-buf` | 7 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/i2c` | 8 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/spi` | 3 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/mmc` | 25 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/mmc` | 25 | 0 | `[x]` Fixed | 1 | `drivers_mmc` | `host/sdhci-msm.c` `sdhci_msm_qos_init` release `group_node` DT refcounts across 4 `goto out_vote_err` paths (1/1 modified `.o` OK, Clang AST pass clean) |
 | `drivers/phy` | 9 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/platform` | 11 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/leds` | 8 | 0 | `[ ]` Pending | 0 | — | — |
