@@ -7796,8 +7796,10 @@ def patch_driver_safety_fixes(kroot: str) -> None:
         h2_new = (
             "\t\tsize = iommu_map_sg(domain, iova, table->sgl, table->nents,\n"
             "\t\t\t\tprot);\n\n"
-            "\t\tif (size != *len_ptr) {\n"
+            "\t\tif (!size || IS_ERR_VALUE(size) || size < *len_ptr) {\n"
             '\t\t\tCAM_ERR(CAM_SMMU, "IOMMU mapping failed");\n'
+            "\t\t\tif (size && !IS_ERR_VALUE(size))\n"
+            "\t\t\t\tiommu_unmap(domain, iova, size);\n"
             "\t\t\trc = cam_smmu_free_iova(iova,\n"
             "\t\t\t\t*len_ptr, iommu_cb_set.cb_info[idx].handle);\n"
             "\t\t\tif (rc)\n"
@@ -9913,6 +9915,12 @@ def patch_driver_safety_fixes(kroot: str) -> None:
     smp2p_path = os.path.join(kroot, "drivers/soc/qcom/smp2p.c")
     if os.path.exists(smp2p_path):
         patch_file(smp2p_path, "smp2p.c clamp valid_entries & NUL-terminate name buffer", _smp2p_bounds)
+
+    _script_dir = os.path.dirname(os.path.abspath(__file__))
+    if _script_dir not in sys.path:
+        sys.path.insert(0, _script_dir)
+    from audit_patches import apply_all_audit_patches
+    apply_all_audit_patches(kroot, patch_file)
 
 
 def patch_compiler_warning_fixes(kroot: str) -> None:
