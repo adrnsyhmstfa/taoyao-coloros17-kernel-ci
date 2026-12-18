@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 101 / 127 (79.5%)
-- **Audited Compiled `.c` Files:** 2,163 / 3,860 (56.0%)
-- **New Bugs Fixed (Post-`199352c`):** 180
+- **Audited Folders:** 102 / 127 (80.3%)
+- **Audited Compiled `.c` Files:** 2,171 / 3,860 (56.2%)
+- **New Bugs Fixed (Post-`199352c`):** 182
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -144,19 +144,19 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/firmware` | 4 | 0 | `[x]` Clean | 0 | `d536b00` | Excl. `arm_scmi`/`efi`/`psci`; static scan hits cleared; Clang extra-AST sweep clean |
 | `drivers/gnss` | 1 | 0 | `[x]` Clean | 0 | `d536b00` | Static scan hits cleared; Clang extra-AST sweep clean |
 | `drivers/gpio` | 6 | 0 | `[x]` Clean | 0 | `d536b00` | `gpiolib-of.c:762` `&mm_gc->gc` address-only check before `!mm_gc` verified safe; static scan hits cleared; Clang extra-AST sweep clean |
-| `drivers/hid` | 41 | 0 | `[x]` Clean | 0 | `clean_t3b2` | All static scan hits cleared (`hidraw`, `hiddev`, `uhid`, `usbhid`, `hid-logitech-dj`, `wacom_sys`); Clang extra-AST sweep clean |
-| `drivers/hwmon` | 2 | 0 | `[x]` Clean | 0 | `clean_t3b2` | Static scan hits cleared; Clang extra-AST sweep clean |
-| `drivers/iio` | 7 | 0 | `[x]` Clean | 0 | `clean_t3b2` | Static scan hits cleared (`industrialio-*`); Clang extra-AST sweep clean |
-| `drivers/input` | 8 | 0 | `[x]` Clean | 0 | `clean_t3b2` | Excl. Tier 2 subdirs; static scan hits cleared (`evdev`, `input`, `input-mt`, `input-compat`); Clang extra-AST sweep clean |
-| `drivers/interconnect` | 1 | 0 | `[x]` Clean | 0 | `clean_t3b2` | Excl. `qcom`; `core.c` static scan hits cleared; Clang extra-AST sweep clean |
+| `drivers/hid` | 41 | 0 | `[x]` Clean | 0 | `be7ea46` | All static scan hits cleared (`hidraw`, `hiddev`, `uhid`, `usbhid`, `hid-logitech-dj`, `wacom_sys`); Clang extra-AST sweep clean |
+| `drivers/hwmon` | 2 | 0 | `[x]` Clean | 0 | `be7ea46` | Static scan hits cleared; Clang extra-AST sweep clean |
+| `drivers/iio` | 7 | 0 | `[x]` Clean | 0 | `be7ea46` | Static scan hits cleared (`industrialio-*`); Clang extra-AST sweep clean |
+| `drivers/input` | 8 | 0 | `[x]` Clean | 0 | `be7ea46` | Excl. Tier 2 subdirs; static scan hits cleared (`evdev`, `input`, `input-mt`, `input-compat`); Clang extra-AST sweep clean |
+| `drivers/interconnect` | 1 | 0 | `[x]` Clean | 0 | `be7ea46` | Excl. `qcom`; `core.c` static scan hits cleared; Clang extra-AST sweep clean |
 | `drivers/irqchip` | 13 | 0 | `[x]` Fixed | 3 | `7b94c0a` | `irq-gic-v3.c` release `of_find_node_by_phandle` refcount in `partition_domain_translate`; `irq-gic-v3-its.c` free LPI range on OOM in `its_lpi_alloc` & `its_create_device` (2/2 modified `.o` OK, Clang AST pass clean) |
 | `drivers/md` | 24 | 0 | `[x]` Fixed | 1 | `ff0d21c` | `dm-bow.c` set `ret = -ENOMEM` on `bc->log_sector` OOM before `goto bad` in `dm_bow_ctr` (1/1 modified `.o` OK, Clang AST pass clean) |
 | `drivers/mfd` | 5 | 0 | `[x]` Fixed | 1 | `f0350dc` | `qcom-i2c-pmic.c` check `IS_ERR(chip->regmap)` instead of `!chip->regmap` on `devm_regmap_init_i2c` (1/1 modified `.o` OK, Clang AST pass clean) |
 | `drivers/net` | 63 | 0 | `[x]` Fixed | 2 | `1ddd405` | `cnss2/qmi.c` return `-ENOMEM` instead of `+ENOMEM` on `p_qdss_trace_data` OOM; `cnss2/pci.c` guard NULL `iommu_domain` before `iommu_set_fault_handler` `BUG_ON` in `cnss_pci_init_smmu` (2/2 modified `.o` OK, Clang AST pass clean) |
 | `drivers/nvmem` | 3 | 0 | `[x]` Fixed | 1 | `1d00d63` | `core.c` release `of_parse_phandle` `nvmem_np` refcount in `of_nvmem_device_get` (1/1 modified `.o` OK, Clang AST pass clean) |
-| `drivers/of` | 12 | 0 | `[x]` Clean | 0 | `clean_t3b2` | Static scan hits cleared (`base.c`, `irq.c`); Clang extra-AST sweep clean |
+| `drivers/of` | 12 | 0 | `[x]` Clean | 0 | `be7ea46` | Static scan hits cleared (`base.c`, `irq.c`); Clang extra-AST sweep clean |
 | `drivers/opp` | 3 | 0 | `[x]` Fixed | 3 | `6586c9b` | `core.c` set `-ENOMEM` on `genpd_virt_devs` OOM; `of.c` check `count <= 0` on `of_count_phandle_with_args` & avoid `%pOF` use-after-`of_node_put` on `required_np` (2/2 modified `.o` OK, Clang AST pass clean) |
-| `drivers/pci` | 24 | 0 | `[x]` Clean | 0 | `clean_t3b2` | Excl. `controller`/`endpoint`/`pcie`; static scan hits cleared (`bus`, `ecam`, `msi`, `pci`, `pci-sysfs`, `quirks`, `rom`, `setup-bus`); Clang extra-AST sweep clean |
+| `drivers/pci` | 24 | 0 | `[x]` Clean | 0 | `be7ea46` | Excl. `controller`/`endpoint`/`pcie`; static scan hits cleared (`bus`, `ecam`, `msi`, `pci`, `pci-sysfs`, `quirks`, `rom`, `setup-bus`); Clang extra-AST sweep clean |
 | `drivers/perf` | 3 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/pinctrl` | 7 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/pwm` | 3 | 0 | `[ ]` Pending | 0 | — | — |
@@ -166,7 +166,7 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/scsi` | 17 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/tty` | 30 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/uio` | 2 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/video` | 8 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/video` | 8 | 0 | `[x]` Fixed | 2 | `drivers_video` | `of_display_timing.c` release `native_mode` on `entryfail` and `entry` on `timingfail` in `of_get_display_timings` (1/1 modified `.o` OK, Clang AST pass clean) |
 | `drivers/virt` | 8 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/virtio` | 2 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/watchdog` | 2 | 0 | `[ ]` Pending | 0 | — | — |
