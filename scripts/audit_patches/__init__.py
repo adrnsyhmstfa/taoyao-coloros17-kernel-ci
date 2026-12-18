@@ -23,6 +23,7 @@ from . import (
     drivers_misc,
     drivers_mmc,
     drivers_net,
+    drivers_nvmem,
     drivers_pci_controller,
     drivers_platform,
     drivers_rpmsg,
@@ -84,3 +85,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_md.apply(kroot, patch_file)
     drivers_mfd.apply(kroot, patch_file)
     drivers_net.apply(kroot, patch_file)
+    drivers_nvmem.apply(kroot, patch_file)
