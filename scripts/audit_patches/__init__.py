@@ -7,6 +7,7 @@ from . import (
     drivers_bus,
     drivers_char,
     drivers_clk_qcom,
+    drivers_cpufreq,
     drivers_crypto_msm,
     drivers_devfreq,
     drivers_gpu_drm,
@@ -72,3 +73,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_staging_qcacld_3_0.apply(kroot, patch_file)
     drivers_block.apply(kroot, patch_file)
     drivers_bus.apply(kroot, patch_file)
+    drivers_cpufreq.apply(kroot, patch_file)

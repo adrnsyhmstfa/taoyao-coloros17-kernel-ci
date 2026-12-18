@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 78 / 127 (61.4%)
-- **Audited Compiled `.c` Files:** 1,855 / 3,860 (48.1%)
-- **New Bugs Fixed (Post-`199352c`):** 164
+- **Audited Folders:** 79 / 127 (62.2%)
+- **Audited Compiled `.c` Files:** 1,864 / 3,860 (48.3%)
+- **New Bugs Fixed (Post-`199352c`):** 167
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -135,10 +135,10 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/amba` | 1 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/base` | 51 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/block` | 5 | 1 | `[x]` Fixed | 1 | `c5859c5` | `loop.c` `loop_get_status` release `loop_ctl_mutex` before `-EOVERFLOW` return (1/1 modified `.o` OK, Clang AST pass clean) |
-| `drivers/bus` | 7 | 0 | `[x]` Fixed | 4 | `drivers_bus` | `mhi_boot.c` `kfree(img_info->mhi_buf)` on `error_alloc_segment`; `mhi_init.c` (`of_parse_ev_cfg`/`of_parse_ch_cfg`) & `mhi_main.c` (`mhi_assign_of_node`) DT node refcount balance (3/3 modified `.o` OK, Clang AST pass clean) |
+| `drivers/bus` | 7 | 0 | `[x]` Fixed | 4 | `b6cbcd9` | `mhi_boot.c` `kfree(img_info->mhi_buf)` on `error_alloc_segment`; `mhi_init.c` (`of_parse_ev_cfg`/`of_parse_ch_cfg`) & `mhi_main.c` (`mhi_assign_of_node`) DT node refcount balance (3/3 modified `.o` OK, Clang AST pass clean) |
 | `drivers/clk` | 15 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/clocksource` | 6 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/cpufreq` | 9 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/cpufreq` | 9 | 0 | `[x]` Fixed | 3 | `drivers_cpufreq` | `qcom-cpufreq-hw.c` check `!base` (`-ENOMEM`) instead of `IS_ERR(base)` on `devm_ioremap`; `cpufreq.c` `cpufreq_online` set `ret = -ENOMEM` / `-EINVAL` before `goto out_destroy_policy` (2/2 modified `.o` OK, Clang AST pass clean) |
 | `drivers/cpuidle` | 7 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/dax` | 2 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/firmware` | 4 | 0 | `[ ]` Pending | 0 | — | — |
