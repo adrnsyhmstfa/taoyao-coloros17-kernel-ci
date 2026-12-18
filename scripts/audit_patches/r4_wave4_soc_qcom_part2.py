@@ -2844,6 +2844,15 @@ def apply(kroot: str, patch_file: Callable) -> None:
         "msm_performance.c fix strnchr 0x1 deref, freq_qos mutex race, cpuhp deadlock, kobj/pmu leaks, game_pid return",
         [
             (
+                "static bool ready_for_freq_updates;\n"
+                "\n"
+                "static int freq_qos_request_init(void)\n",
+                "static bool ready_for_freq_updates;\n"
+                "static DEFINE_MUTEX(perf_freq_lock); /* COS17_R4_MSM_PERF_FIX */\n"
+                "\n"
+                "static int freq_qos_request_init(void)\n",
+            ),
+            (
                 "\tif (!ready_for_freq_updates) {\n"
                 "\t\tret = freq_qos_request_init();\n"
                 "\t\tif (ret) {\n"
@@ -2879,15 +2888,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tcp = strnchr(cp, strlen(cp), ' ');\n"
                 "\t\tcp++;\n"
                 "\t}\n",
-                "\tstatic DEFINE_MUTEX(perf_min_freq_lock); /* COS17_R4_MSM_PERF_FIX */\n"
-                "\n"
                 "\tif (!*cp)\n"
                 "\t\treturn -EINVAL;\n"
-                "\tmutex_lock(&perf_min_freq_lock);\n"
+                "\tmutex_lock(&perf_freq_lock);\n"
                 "\tif (!ready_for_freq_updates) {\n"
                 "\t\tret = freq_qos_request_init();\n"
                 "\t\tif (ret) {\n"
-                "\t\t\tmutex_unlock(&perf_min_freq_lock);\n"
+                "\t\t\tmutex_unlock(&perf_freq_lock);\n"
                 "\t\t\tpr_err(\"%s: Failed to init qos requests policy for ret=%d\\n\",\n"
                 "\t\t\t\t__func__, ret);\n"
                 "\t\t\treturn ret;\n"
@@ -2900,7 +2907,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\n"
                 "\t/* CPU:value pair */\n"
                 "\tif (!(ntokens % 2)) {\n"
-                "\t\tmutex_unlock(&perf_min_freq_lock);\n"
+                "\t\tmutex_unlock(&perf_freq_lock);\n"
                 "\t\treturn -EINVAL;\n"
                 "\t}\n"
                 "\n"
@@ -2908,7 +2915,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tcpumask_clear(limit_mask_min);\n"
                 "\tfor (i = 0; i < ntokens; i += 2) {\n"
                 "\t\tif (sscanf(cp, \"%u:%u\", &cpu, &val) != 2) {\n"
-                "\t\t\tmutex_unlock(&perf_min_freq_lock);\n"
+                "\t\t\tmutex_unlock(&perf_freq_lock);\n"
                 "\t\t\treturn -EINVAL;\n"
                 "\t\t}\n"
                 "\t\tif (cpu >= nr_cpu_ids)\n"
@@ -2938,7 +2945,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tcpumask_clear_cpu(j, limit_mask_min);\n"
                 "\t}\n"
                 "\tput_online_cpus();\n"
-                "\tmutex_unlock(&perf_min_freq_lock);\n"
+                "\tmutex_unlock(&perf_freq_lock);\n"
                 "\n"
                 "\treturn 0;\n",
             ),
@@ -2978,15 +2985,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tcp = strnchr(cp, strlen(cp), ' ');\n"
                 "\t\tcp++;\n"
                 "\t}\n",
-                "\tstatic DEFINE_MUTEX(perf_max_freq_lock);\n"
-                "\n"
                 "\tif (!*cp)\n"
                 "\t\treturn -EINVAL;\n"
-                "\tmutex_lock(&perf_max_freq_lock);\n"
+                "\tmutex_lock(&perf_freq_lock);\n"
                 "\tif (!ready_for_freq_updates) {\n"
                 "\t\tret = freq_qos_request_init();\n"
                 "\t\tif (ret) {\n"
-                "\t\t\tmutex_unlock(&perf_max_freq_lock);\n"
+                "\t\t\tmutex_unlock(&perf_freq_lock);\n"
                 "\t\t\tpr_err(\"%s: Failed to init qos requests policy for ret=%d\\n\",\n"
                 "\t\t\t\t__func__, ret);\n"
                 "\t\t\treturn ret;\n"
@@ -2999,7 +3004,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\n"
                 "\t/* CPU:value pair */\n"
                 "\tif (!(ntokens % 2)) {\n"
-                "\t\tmutex_unlock(&perf_max_freq_lock);\n"
+                "\t\tmutex_unlock(&perf_freq_lock);\n"
                 "\t\treturn -EINVAL;\n"
                 "\t}\n"
                 "\n"
@@ -3007,7 +3012,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tcpumask_clear(limit_mask_max);\n"
                 "\tfor (i = 0; i < ntokens; i += 2) {\n"
                 "\t\tif (sscanf(cp, \"%u:%u\", &cpu, &val) != 2) {\n"
-                "\t\t\tmutex_unlock(&perf_max_freq_lock);\n"
+                "\t\t\tmutex_unlock(&perf_freq_lock);\n"
                 "\t\t\treturn -EINVAL;\n"
                 "\t\t}\n"
                 "\t\tif (cpu >= nr_cpu_ids)\n"
@@ -3037,7 +3042,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tcpumask_clear_cpu(j, limit_mask_max);\n"
                 "\t}\n"
                 "\tput_online_cpus();\n"
-                "\tmutex_unlock(&perf_max_freq_lock);\n"
+                "\tmutex_unlock(&perf_freq_lock);\n"
                 "\n"
                 "\treturn 0;\n",
             ),
