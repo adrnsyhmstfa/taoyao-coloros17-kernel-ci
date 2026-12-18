@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 90 / 127 (70.9%)
-- **Audited Compiled `.c` Files:** 1,994 / 3,860 (51.7%)
-- **New Bugs Fixed (Post-`199352c`):** 173
+- **Audited Folders:** 91 / 127 (71.7%)
+- **Audited Compiled `.c` Files:** 1,999 / 3,860 (51.8%)
+- **New Bugs Fixed (Post-`199352c`):** 174
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -150,8 +150,8 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/input` | 8 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/interconnect` | 1 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/irqchip` | 13 | 0 | `[x]` Fixed | 3 | `7b94c0a` | `irq-gic-v3.c` release `of_find_node_by_phandle` refcount in `partition_domain_translate`; `irq-gic-v3-its.c` free LPI range on OOM in `its_lpi_alloc` & `its_create_device` (2/2 modified `.o` OK, Clang AST pass clean) |
-| `drivers/md` | 24 | 0 | `[x]` Fixed | 1 | `drivers_md` | `dm-bow.c` set `ret = -ENOMEM` on `bc->log_sector` OOM before `goto bad` in `dm_bow_ctr` (1/1 modified `.o` OK, Clang AST pass clean) |
-| `drivers/mfd` | 5 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/md` | 24 | 0 | `[x]` Fixed | 1 | `ff0d21c` | `dm-bow.c` set `ret = -ENOMEM` on `bc->log_sector` OOM before `goto bad` in `dm_bow_ctr` (1/1 modified `.o` OK, Clang AST pass clean) |
+| `drivers/mfd` | 5 | 0 | `[x]` Fixed | 1 | `drivers_mfd` | `qcom-i2c-pmic.c` check `IS_ERR(chip->regmap)` instead of `!chip->regmap` on `devm_regmap_init_i2c` (1/1 modified `.o` OK, Clang AST pass clean) |
 | `drivers/net` | 63 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/nvmem` | 3 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/of` | 12 | 0 | `[ ]` Pending | 0 | — | — |
