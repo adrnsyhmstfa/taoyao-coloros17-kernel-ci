@@ -7796,8 +7796,10 @@ def patch_driver_safety_fixes(kroot: str) -> None:
         h2_new = (
             "\t\tsize = iommu_map_sg(domain, iova, table->sgl, table->nents,\n"
             "\t\t\t\tprot);\n\n"
-            "\t\tif (size != *len_ptr) {\n"
+            "\t\tif (!size || IS_ERR_VALUE(size) || size < *len_ptr) {\n"
             '\t\t\tCAM_ERR(CAM_SMMU, "IOMMU mapping failed");\n'
+            "\t\t\tif (size && !IS_ERR_VALUE(size))\n"
+            "\t\t\t\tiommu_unmap(domain, iova, size);\n"
             "\t\t\trc = cam_smmu_free_iova(iova,\n"
             "\t\t\t\t*len_ptr, iommu_cb_set.cb_info[idx].handle);\n"
             "\t\t\tif (rc)\n"
