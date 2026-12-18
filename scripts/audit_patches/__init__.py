@@ -14,6 +14,7 @@ from . import (
     drivers_media_platform,
     drivers_misc,
     drivers_pci_controller,
+    drivers_rpmsg,
     drivers_scsi_ufs,
     drivers_thermal,
     drivers_usb_core,
@@ -52,3 +53,4 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     drivers_gpu_drm.apply(kroot, patch_file)
     drivers_iommu.apply(kroot, patch_file)
     drivers_clk_qcom.apply(kroot, patch_file)
+    drivers_rpmsg.apply(kroot, patch_file)
