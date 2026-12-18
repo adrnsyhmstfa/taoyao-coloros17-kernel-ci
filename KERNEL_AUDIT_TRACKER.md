@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 53 / 127 (41.7%)
-- **Audited Compiled `.c` Files:** 1,020 / 3,860 (26.4%)
-- **New Bugs Fixed (Post-`199352c`):** 119
+- **Audited Folders:** 54 / 127 (42.5%)
+- **Audited Compiled `.c` Files:** 1,025 / 3,860 (26.6%)
+- **New Bugs Fixed (Post-`199352c`):** 120
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -100,13 +100,13 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/gpu/drm` | 80 | 0 | `[x]` Fixed | 2 | `c7e740b` | `drm_sysfs.c` `modes_show` `snprintf`->`scnprintf`, `ttm_page_alloc_dma.c` `ttm_dma_pool_init` `p += snprintf`->`scnprintf` (2/2 modified `.o` OK, 80/80 AST pass) |
 | `drivers/gpu/trace` | 1 | 0 | `[x]` Clean | 0 | `629823f` | 0 scan hits + 1/1 Clang AST pass clean |
 | `drivers/soc/qcom` | 84 | 15 | `[ ]` Pending | 0 | — | — |
-| `drivers/clk/qcom` | 35 | 2 | `[x]` Fixed | 1 | `drivers_clk_qcom` | `clk-opp.c` `derive_device_list` `of_node_put(dev_node)` DT refcount fix (1/1 modified `.o` OK, 35/35 AST pass) |
+| `drivers/clk/qcom` | 35 | 2 | `[x]` Fixed | 1 | `55474ad` | `clk-opp.c` `derive_device_list` `of_node_put(dev_node)` DT refcount fix (1/1 modified `.o` OK, 35/35 AST pass) |
 | `drivers/pinctrl/qcom` | 6 | 0 | `[x]` Clean | 0 | `629823f` | 0 scan hits + 6/6 Clang AST pass clean |
 | `drivers/spmi` | 2 | 0 | `[x]` Clean | 0 | `629823f` | 0 scan hits + 2/2 Clang AST pass clean |
 | `drivers/iommu` | 17 | 0 | `[x]` Fixed | 6 | `7d91317` | `arm-smmu.c` `get_range_prop` format crash & DT `of_node_get`/`of_node_put`, `arm_iommu_get_of_node`/`arm_smmu_setup_default_domain`/`__bus_lookup_iommu_group`/`of_get_device_group` DT leaks, `iommu.c` `scnprintf` (2/2 modified `.o` OK, 17/17 AST pass) |
 | `drivers/regulator` | 15 | 0 | `[x]` Clean | 0 | `629823f` | Bounded single-value sysfs `sprintf`, `of_get_regulator` put by caller, `constraints` checked + 15/15 Clang AST pass clean |
 | `drivers/remoteproc` | 5 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/rpmsg` | 5 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/rpmsg` | 5 | 0 | `[x]` Fixed | 1 | `drivers_rpmsg` | `rpmsg_core.c` `rpmsg_register_device_override` bound `driver_override` copy with `strscpy(..., RPMSG_NAME_SIZE)` (1/1 modified `.o` OK, 5/5 AST pass) |
 | `drivers/mailbox` | 2 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/devfreq` | 15 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/edac` | 10 | 0 | `[ ]` Pending | 0 | — | — |
