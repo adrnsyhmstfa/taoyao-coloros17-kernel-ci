@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 45 / 127 (35.4%)
-- **Audited Compiled `.c` Files:** 813 / 3,860 (21.1%)
-- **New Bugs Fixed (Post-`199352c`):** 105
+- **Audited Folders:** 46 / 127 (36.2%)
+- **Audited Compiled `.c` Files:** 864 / 3,860 (22.4%)
+- **New Bugs Fixed (Post-`199352c`):** 110
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -85,18 +85,18 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/pci/controller` | 14 | 2 | `[x]` Fixed | 4 | `75665c5` | `pci-msm.c` `of_node`/`i2c_client_node` DT refcount leaks & `rc_idx`/`rc_index` `< 0` bounds, `pcie-al.c` `%px`->`%p` (2/2 modified `.o` OK, 14/14 AST pass) |
 | `drivers/pci/endpoint` | 3 | 0 | `[x]` Clean | 0 | `0311c0f` | Static scan `0` hits + full 3/3 Clang extra AST pass clean |
 | `drivers/pci/pcie` | 6 | 0 | `[x]` Clean | 0 | `0311c0f` | `aspm.c`/`aer.c` list cursor & sysfs bounds audited + 6/6 AST clean |
-| `drivers/usb/common` | 2 | 0 | `[x]` Clean | 0 | `clean_t2b2c` | 2/2 audited + Clang AST pass clean |
+| `drivers/usb/common` | 2 | 0 | `[x]` Clean | 0 | `882169f` | 2/2 audited + Clang AST pass clean |
 | `drivers/usb/core` | 20 | 0 | `[x]` Fixed | 1 | `c584b85` | `port.c` `usb_port_runtime_resume` release `pm_runtime_put(&peer->dev)` when `usb_autopm_get_interface` fails (1/1 modified `.o` OK, 20/20 AST pass) |
 | `drivers/usb/dwc3` | 11 | 1 | `[x]` Clean | 0 | `3e8219e` | `gadget.c` cursor & `ep0.c` temporary unlock audited + 11/11 Clang AST pass clean |
 | `drivers/usb/gadget` | 36 | 0 | `[x]` Fixed | 3 | `7496b1c` | `f_ncm.c` clear `skb_tx_data`/`skb_tx_ndp = NULL` on `err:`, `configfs.c` clear dangling `android_device` & `kfree(gadget_driver.function)` on `gadgets_make` err (2/2 modified `.o` OK, 36/36 AST pass) |
-| `drivers/usb/host` | 13 | 0 | `[x]` Clean | 0 | `clean_t2b2c` | `xhci-hub`/`xhci-ring` locks & cursors audited + 13/13 Clang AST pass clean |
-| `drivers/usb/misc` | 1 | 0 | `[x]` Clean | 0 | `clean_t2b2c` | 1/1 audited + Clang AST pass clean |
+| `drivers/usb/host` | 13 | 0 | `[x]` Clean | 0 | `882169f` | `xhci-hub`/`xhci-ring` locks & cursors audited + 13/13 Clang AST pass clean |
+| `drivers/usb/misc` | 1 | 0 | `[x]` Clean | 0 | `882169f` | 1/1 audited + Clang AST pass clean |
 | `drivers/usb/phy` | 6 | 1 | `[x]` Fixed | 1 | `6e238ae` | `phy-qcom-emu.c` check `!qphy->qscratch_base` instead of dead `IS_ERR` after `devm_ioremap_nocache` (1/1 modified `.o` OK, 6/6 AST pass) |
-| `drivers/usb/roles` | 1 | 0 | `[x]` Clean | 0 | `clean_t2b2c` | `roles/class.c` audited + 1/1 Clang AST pass clean |
-| `drivers/usb/storage` | 9 | 0 | `[x]` Clean | 0 | `clean_t2b2c` | `uas.c`/`usb.c` audited + 9/9 Clang AST pass clean |
+| `drivers/usb/roles` | 1 | 0 | `[x]` Clean | 0 | `882169f` | `roles/class.c` audited + 1/1 Clang AST pass clean |
+| `drivers/usb/storage` | 9 | 0 | `[x]` Clean | 0 | `882169f` | `uas.c`/`usb.c` audited + 9/9 Clang AST pass clean |
 | `drivers/usb/typec` | 7 | 0 | `[x]` Clean | 0 | `3e8219e` | `tcpm`/`bus`/`class` lock, strcpy, and sysfs sprintf bounds audited + 7/7 Clang AST pass clean |
 | `drivers/thermal` | 37 | 4 | `[x]` Fixed | 13 | `8664a02` | `adc-tm`/`cpu_hotplug`/`cpu_isolate`/`cpu_voltage_cooling`/`thermal_core` DT `of_node_put` leaks, `sdpm_clk` 2x `csr > CSR_MAX_VAL` + `dev_err` args + `reg = NULL` + `of_node_put`, `msm_lmh_dcvs` probe ioremap/irq error returns (7/7 modified `.o` OK, 37/37 AST pass) |
-| `drivers/gpu/msm` | 51 | 3 | `[ ]` Pending | 0 | — | — |
+| `drivers/gpu/msm` | 51 | 3 | `[x]` Fixed | 5 | `drivers_gpu_msm` | `adreno.c` `adreno_of_get_pwrlevels`/`l3_pwrlevel_probe`/`adreno_has_gmu_node` DT `of_node_get`/`of_node_put` leaks, `kgsl_iommu.c` NULL `pdev` guard in `kgsl_iommu_probe_child`, `kgsl_snapshot.c` `-ENOMEM` on OOM (3/3 modified `.o` OK, 51/51 AST pass) |
 | `drivers/gpu/drm` | 80 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/gpu/trace` | 1 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/soc/qcom` | 84 | 15 | `[ ]` Pending | 0 | — | — |
