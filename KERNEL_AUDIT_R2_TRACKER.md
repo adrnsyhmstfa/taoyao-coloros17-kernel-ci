@@ -121,7 +121,14 @@
 - `drivers/thermal/qcom/cpu_hotplug.c`: splice list and run `cancel_work_sync(&cpu_hot_cdev->reg_work)` before unregistering cdev in `cpu_hot_remove()`.
 - `sound/soc/soc-topology.c`: free `dvalues` / `dtexts` via `soc_tplg_denum_remove_values`/`texts` on all 4 error exits in `soc_tplg_denum_create()`.
 
-## Next Gate (CI & Live Device)
-1. Push isolated branch `audit-r2` and trigger GitHub Actions CI (`build-taoyao-cos17-kernel.yml`, full ThinLTO + AOSP Clang 20 `r547379` + BakaSU + SuSFS + NoMount + `fgetpriority` + BBG + `cos17_rkpvb`).
-2. Confirm `0` Clang 20 warnings, `0` LLD stack-frame warnings, `0` leaked `kallsyms` symbols, `4/4` `fgetpriority` `BL find_user`, and `CONFIG_TIPC=y`.
-3. Flash Boot-Only AK3 ZIP on `taoyao`, perform **FULL REBOOT**, and verify boot/runtime `dmesg` + camera/touch/display/audio/cellular/charging/Duck Detector before merging `audit-r2` into `main`.
+## CI & Live Device Verification (PASSED & LOCKED)
+- **GitHub Actions CI:** run `#50277595587` (`d8a21ea`, 2026-12-18, `21m08s`, artifact `taoyao-kernel-20261218-1057`):
+  - **`0` Clang 20 warnings**, **`0` LLD stack-frame warnings**, **`0` patch warnings**.
+  - **`0` leaked add-on/ThinLTO symbols** out of `80,120` decoded `kallsyms` (`cam_sync_free_user_payload` `T`, `find_user` `T`, `__arm64_sys_getpriority` `T`, `CONFIG_TIPC=y`).
+  - **Checksums (SHA-256):**
+    - AK3 Boot-Only ZIP (`19,553,193 B`, `unzip -tq` 0 errors): `625f9cf367e63d819a6af2b439cdb256d64133e11feab2e8e891e9a14a698687`
+    - `Image` (`41,005,568 B`): `961cca7d1d33e8f4cb69b2ce96582ce2be97054f2bc5b3772e43192c848ea5e3`
+    - `config.txt` (`177,399 B`): `eae0ffba0442d15c53d43ee226a01aeadeac1ec71c6fe5c2b440e25198aaf35f`
+- **Live Device (`taoyao`, `#1 SMP PREEMPT Fri Dec 18 10:45:33 UTC 2026`, `Enforcing`):**
+  - Verified via `r2_live_audit.txt` + user live check: **`0`** `BUG`/`Oops`/`WARNING`/`Call trace`/`KFENCE`/`Bad of_node_put`/`refcount_t`/`deadlock`/`CAM_ERR`/`SDE_ERROR`/`pstore` errors; camera, touch/Control Center 60↔120Hz, cellular/VoLTE (`rmnet_data0..1`), Wi-Fi (`wlan0`), stereo TFA9874 96kHz/24-bit, `PD_PPS`/`ffc`, and Duck Detector 100% clean.
+  - Fast-forward merged into `main` preserving all 5 atomic wave commits.
