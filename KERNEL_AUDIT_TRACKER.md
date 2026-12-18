@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 9 / 127 (7.1%)
-- **Audited Compiled `.c` Files:** 500 / 3,860 (13.0%)
-- **New Bugs Fixed (Post-`199352c`):** 70
+- **Audited Folders:** 10 / 127 (7.9%)
+- **Audited Compiled `.c` Files:** 507 / 3,860 (13.1%)
+- **New Bugs Fixed (Post-`199352c`):** 71
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -64,9 +64,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/crypto/msm` | 5 | 1 | `[x]` Fixed | 2 | `70d4653` | `qce50.c` set `*rc = -ENOMEM` on `iovec_vmem` & `dummyreq_in_buf` OOM in `qce_open` (1/1 modified `.o` OK, 5/5 AST pass) |
 | `drivers/power/reset` | 3 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/power/supply` | 7 | 1 | `[ ]` Pending | 0 | — | — |
-| `drivers/char` | 8 | 1 | `[x]` Fixed | 1 | `drivers_char` | `rdbg.c` `qcom_smem_get()` `ERR_PTR` handled via `IS_ERR_OR_NULL` with `PTR_ERR` propagation (1/1 modified `.o` OK, 8/8 AST pass) |
+| `drivers/char` | 8 | 1 | `[x]` Fixed | 1 | `92257d2` | `rdbg.c` `qcom_smem_get()` `ERR_PTR` handled via `IS_ERR_OR_NULL` with `PTR_ERR` propagation (1/1 modified `.o` OK, 8/8 AST pass) |
 | `drivers/misc` | 6 | 1 | `[ ]` Pending | 0 | — | — |
-| `drivers/interconnect/qcom` | 7 | 1 | `[ ]` Pending | 0 | — | — |
+| `drivers/interconnect/qcom` | 7 | 1 | `[x]` Fixed | 1 | `drivers_interconnect_qcom` | `bcm-voter.c` release `of_parse_phandle` node refcount via `of_node_put(node)` in `of_bcm_voter_get` (1/1 modified `.o` OK, 7/7 AST pass) |
 | `drivers/scsi/ufs` | 10 | 1 | `[ ]` Pending | 0 | — | — |
 | `drivers/input/fingerprint` | 3 | 2 | `[ ]` Pending | 0 | — | — |
 | `drivers/input/misc` | 5 | 2 | `[ ]` Pending | 0 | — | — |
