@@ -648,12 +648,23 @@ def patch_nomount_stealth(kroot: str) -> None:
             )
         if marker_key not in txt:
             key_old = "    if (!capable(CAP_SYS_ADMIN)) return -EPERM;"
-            assert key_old in txt, "Anchor nm_key_preparse CAP_SYS_ADMIN check not found in fs/nomount/nomount.c"
-            txt = txt.replace(
-                key_old,
-                f"    if (!capable(CAP_SYS_ADMIN)) return -ENODEV; /* {marker_key} */",
-                1,
-            )
+            key_already = "    if (!capable(CAP_SYS_ADMIN)) return -ENODEV;"
+            if key_old in txt:
+                txt = txt.replace(
+                    key_old,
+                    f"    if (!capable(CAP_SYS_ADMIN)) return -ENODEV; /* {marker_key} */",
+                    1,
+                )
+            elif key_already in txt:
+                txt = txt.replace(
+                    key_already,
+                    f"    if (!capable(CAP_SYS_ADMIN)) return -ENODEV; /* {marker_key} */",
+                    1,
+                )
+            else:
+                raise AssertionError(
+                    "Anchor nm_key_preparse CAP_SYS_ADMIN check not found in fs/nomount/nomount.c"
+                )
         return txt
 
     patch_file(os.path.join(kroot, "fs/nomount/nomount.c"), "NoMount sysfs modver strip & add_key oracle stealth fix", _nomount)
