@@ -1,0 +1,104 @@
+"""Modular per-folder kernel audit patches (post-199352c)."""
+
+from typing import Callable
+
+from . import (
+    block,
+    drivers_block,
+    drivers_bus,
+    drivers_char,
+    drivers_clk_qcom,
+    drivers_cpufreq,
+    drivers_cpuidle,
+    drivers_crypto_msm,
+    drivers_devfreq,
+    drivers_gpu_drm,
+    drivers_gpu_msm,
+    drivers_input_misc,
+    drivers_interconnect_qcom,
+    drivers_iommu,
+    drivers_irqchip,
+    drivers_md,
+    drivers_media_platform,
+    drivers_mfd,
+    drivers_misc,
+    drivers_mmc,
+    drivers_net,
+    drivers_nvmem,
+    drivers_opp,
+    drivers_pci_controller,
+    drivers_platform,
+    drivers_rpmsg,
+    drivers_scsi_ufs,
+    drivers_soc_qcom,
+    drivers_staging_android,
+    drivers_staging_qca_wifi_host_cmn,
+    drivers_staging_qcacld_3_0,
+    drivers_thermal,
+    drivers_usb_core,
+    drivers_usb_gadget,
+    drivers_usb_phy,
+    drivers_video,
+    drivers_virt,
+    fs,
+    kernel,
+    net,
+    sound,
+    techpack_audio,
+    techpack_camera,
+    techpack_dataipa,
+    techpack_datarmnet,
+    techpack_display,
+    techpack_video,
+)
+
+
+def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
+    """Apply all systematic per-folder kernel audit fixes in order."""
+    techpack_datarmnet.apply(kroot, patch_file)
+    techpack_video.apply(kroot, patch_file)
+    techpack_dataipa.apply(kroot, patch_file)
+    techpack_audio.apply(kroot, patch_file)
+    techpack_display.apply(kroot, patch_file)
+    techpack_camera.apply(kroot, patch_file)
+    drivers_crypto_msm.apply(kroot, patch_file)
+    drivers_char.apply(kroot, patch_file)
+    drivers_interconnect_qcom.apply(kroot, patch_file)
+    drivers_scsi_ufs.apply(kroot, patch_file)
+    drivers_misc.apply(kroot, patch_file)
+    drivers_input_misc.apply(kroot, patch_file)
+    drivers_thermal.apply(kroot, patch_file)
+    drivers_media_platform.apply(kroot, patch_file)
+    drivers_pci_controller.apply(kroot, patch_file)
+    drivers_usb_core.apply(kroot, patch_file)
+    drivers_usb_gadget.apply(kroot, patch_file)
+    drivers_usb_phy.apply(kroot, patch_file)
+    drivers_gpu_msm.apply(kroot, patch_file)
+    drivers_gpu_drm.apply(kroot, patch_file)
+    drivers_iommu.apply(kroot, patch_file)
+    drivers_clk_qcom.apply(kroot, patch_file)
+    drivers_rpmsg.apply(kroot, patch_file)
+    drivers_devfreq.apply(kroot, patch_file)
+    drivers_soc_qcom.apply(kroot, patch_file)
+    drivers_mmc.apply(kroot, patch_file)
+    drivers_platform.apply(kroot, patch_file)
+    drivers_staging_android.apply(kroot, patch_file)
+    drivers_staging_qca_wifi_host_cmn.apply(kroot, patch_file)
+    drivers_staging_qcacld_3_0.apply(kroot, patch_file)
+    drivers_block.apply(kroot, patch_file)
+    drivers_bus.apply(kroot, patch_file)
+    drivers_cpufreq.apply(kroot, patch_file)
+    drivers_cpuidle.apply(kroot, patch_file)
+    drivers_irqchip.apply(kroot, patch_file)
+    drivers_md.apply(kroot, patch_file)
+    drivers_mfd.apply(kroot, patch_file)
+    drivers_net.apply(kroot, patch_file)
+    drivers_nvmem.apply(kroot, patch_file)
+    drivers_opp.apply(kroot, patch_file)
+    drivers_video.apply(kroot, patch_file)
+    drivers_virt.apply(kroot, patch_file)
+    block.apply(kroot, patch_file)
+    fs.apply(kroot, patch_file)
+    kernel.apply(kroot, patch_file)
+    net.apply(kroot, patch_file)
+    sound.apply(kroot, patch_file)
