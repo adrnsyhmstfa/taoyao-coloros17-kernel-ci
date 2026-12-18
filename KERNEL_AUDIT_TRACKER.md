@@ -38,9 +38,9 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 ## Master Folder Progress
 
 - **Total Folders:** 127 (Tier 1: 7, Tier 2: 69, Tier 3: 38, Tier 4: 13)
-- **Audited Folders:** 102 / 127 (80.3%)
-- **Audited Compiled `.c` Files:** 2,171 / 3,860 (56.2%)
-- **New Bugs Fixed (Post-`199352c`):** 182
+- **Audited Folders:** 103 / 127 (81.1%)
+- **Audited Compiled `.c` Files:** 2,179 / 3,860 (56.5%)
+- **New Bugs Fixed (Post-`199352c`):** 189
 
 ### Tier 1 — `techpack/*` (Wave 1)
 
@@ -166,8 +166,8 @@ Prior to this tracker (`199352c`), 139 unique files were patched in `scripts/app
 | `drivers/scsi` | 17 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/tty` | 30 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/uio` | 2 | 0 | `[ ]` Pending | 0 | — | — |
-| `drivers/video` | 8 | 0 | `[x]` Fixed | 2 | `drivers_video` | `of_display_timing.c` release `native_mode` on `entryfail` and `entry` on `timingfail` in `of_get_display_timings` (1/1 modified `.o` OK, Clang AST pass clean) |
-| `drivers/virt` | 8 | 0 | `[ ]` Pending | 0 | — | — |
+| `drivers/video` | 8 | 0 | `[x]` Fixed | 2 | `ee759aa` | `of_display_timing.c` release `native_mode` on `entryfail` and `entry` on `timingfail` in `of_get_display_timings` (1/1 modified `.o` OK, Clang AST pass clean) |
+| `drivers/virt` | 8 | 0 | `[x]` Fixed | 7 | `drivers_virt` | `haven/hh_ctrl.c` release `/hypervisor` DT refcount; `hh_irq_lend.c` signed `int ret` for `hh_rm_vm_irq_accept`; `hh_rm_core.c` `IS_ERR` on `hh_rm_alloc_connection`, free fragmented notif, clear `curr_connection` on abort/init-fail, check `idr_alloc_cyclic` & remove IDR on `hh_rm_call` error (3/3 modified `.o` OK, Clang AST pass clean) |
 | `drivers/virtio` | 2 | 0 | `[ ]` Pending | 0 | — | — |
 | `drivers/watchdog` | 2 | 0 | `[ ]` Pending | 0 | — | — |
 
