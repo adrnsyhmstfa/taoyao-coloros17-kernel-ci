@@ -4410,16 +4410,14 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tgoto dev_err;\n"
                 "\t}\n"
                 "\tswr_dmic->component = component;\n"
-                "\tprefix_name = devm_kzalloc(&pdev->dev,\n"
-                "\t\t\t\t\tstrlen(swr_dmic_name_prefix_of) + 1,\n"
-                "\t\t\t\t\tGFP_KERNEL);\n"
+                "\tprefix_name = devm_kstrdup(&pdev->dev,\n"
+                "\t\t\t\t   swr_dmic_name_prefix_of,\n"
+                "\t\t\t\t   GFP_KERNEL);\n"
                 "\tif (!prefix_name) {\n"
                 "\t\tsnd_soc_unregister_component(&pdev->dev);\n"
                 "\t\tret = -ENOMEM;\n"
                 "\t\tgoto dev_err;\n"
-                "\t}\n"
-                "\tstrlcpy(prefix_name, swr_dmic_name_prefix_of,\n"
-                "\t\tstrlen(swr_dmic_name_prefix_of) + 1);\n",
+                "\t}\n",
             ),
         ],
     )
