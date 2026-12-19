@@ -65,5 +65,14 @@
 - **CPUIdle & QCOM LPM Levels (`6` files — preserves `COS17_LPM_OF_REFCOUNT_FIX` & deep sleep residency):** `cpuidle.c` / `driver.c` / `governor.c` / `sysfs.c` (NULL `drv->owner`/`cpumask`/`get_cpu_device`, `state_count`/`dev->cpu` bounds, coupled unwind leak, double-unregister race, `kobject_put` `wait_for_completion` UAF & dangling kobj pointers), `lpm-levels-of.c` (NULL `kp.arg`, wrong cluster `p->levels[i]` vs `lpm_cpu->levels[i]` OOB, `NR_LPM_LEVELS` OOB, `list_del(&c->list)` NULL, ioremap/kobj leaks), `lpm-levels.c` (`dev_pm_qos_nb[cpu]` OOB vs `MAX_LPM_CPUS`, `find_deviation(uint32_t *)` sign-extension div-by-zero, `next_event` wrap, NULL `cpu_lpm`, `sleep_time`, `cpuidle_register_cpu` & `lpm_probe` unwind UAFs).
 
 ## CI & Live Device Verification
-- **GitHub Actions CI (`audit-r6`):** *Pending CI run on branch `audit-r6`*
+- **GitHub Actions CI (`audit-r6`, GREEN):** run `#50426199298` (commit `37a1a68`, 2026-12-19, `17m18s`, artifact `taoyao-kernel-20261219-0152`, AOSP Clang 20.0.0 `r547379` ThinLTO + BakaSU + SuSFS v2.4.0 + NoMount + `fgetpriority` + BBG + `cos17_rkpvb`):
+  - **Patch Step:** `913` `[OK]`, **`0` `[WARN]`**, **`0` `[ERR]`**
+  - **Compiler / Linker / MODPOST:** **`0` Clang 20 warnings**, **`0` LLD warnings**, **`0` stack-frame warnings**, **`0` section mismatches**
+  - **Stealth `kallsyms`:** **`0` leaked add-on/ThinLTO symbols** out of **`80,160`** decoded symbols (checked against all `50` exact `cos17_extra_hide_prefixes` + broad stealth patterns); key Round 6 & baseline symbols (`gmu_core_unregister`, `adreno_get_firmware`, `a6xx_gmu_probe`, `a6xx_hfi_queue_read`, `adreno_dispatcher_queue_cmds`, `adreno_hwsched_queue_cmds`, `kgsl_ioctl_helper`, `kgsl_sync_fence_release`, `kgsl_ioctl_timeline_wait`, `kgsl_pwrscale_init`, `kgsl_iommu_map`, `kgsl_pool_alloc_pages`, `venus_hfi_initialize`, `msm_vidc_calc_freq_iris2`, `msm_vidc_open`, `msm_comm_session_clean`, `msm_vidc_debugfs_deinit_inst`, `walt_update_task_ravg`, `qcom_cpufreq_hw_get`, `lpm_cpuidle_enter`, `dwc3_probe`, `qseecom_ioctl`, `ipa3_alloc_counter_id`, `binder_ioctl`, `tipc_init`) linked cleanly
+  - **Config & Boot-Only Guard:** `CONFIG_TIPC=y` verified; `config.txt` (`177,399 B`) SHA-256 `eae0ffba0442d15c53d43ee226a01aeadeac1ec71c6fe5c2b440e25198aaf35f` (bit-identical to Rounds 1–5); `unzip -tq` `0` errors (`18` entries, `0` `vendor_boot`/`dtbo`/`dtb`)
+  - **Kernel Banner:** `Linux version 5.10.305-Arunika-COS17 (build-user@build-host) ... #1 SMP PREEMPT Sat Dec 19 01:42:05 UTC 2026`
+  - **Artifact Checksums (`sha256sum -c` PASS):**
+    - AK3 Boot-Only ZIP (`19,589,636 B`): `taoyao-Arunika-COS17_COS17_BootOnly_BakaSU_SuSFS240_NoMount_fgetpriority_20261219-0152.zip` — `edc6a189282d6fb72052a7b320fb07ffa9e3291d3be398eac9b400f44aa7e3ca`
+    - `Image` (`41,071,104 B`) — `10f0396979adbf1aeaa351a38b376a3dd6499e341bd95221f3f01302fb609d39`
+    - `config.txt` (`177,399 B`) — `eae0ffba0442d15c53d43ee226a01aeadeac1ec71c6fe5c2b440e25198aaf35f`
 - **Live Device Verification (`taoyao`):** *Pending user flash & live verification (FULL REBOOT)*
