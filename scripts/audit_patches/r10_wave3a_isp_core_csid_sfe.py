@@ -4028,6 +4028,15 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tcsid_acquire.res_type = CAM_ISP_RESOURCE_PIX_PATH;\n",
             ),
             (
+                "\tstruct cam_isp_in_port_info       *in_port = NULL;\n"
+                "\tuint32_t                           in_port_length = 0;\n"
+                "\tuint32_t                           total_in_port_length = 0;\n",
+                "\tstruct cam_isp_in_port_info       *in_port = NULL;\n"
+                "\tuint32_t                           in_port_length = 0;\n"
+                "\tuint32_t                           total_in_port_length = 0;\n"
+                "\tuint32_t                           data_len, max_in_bytes;\n",
+            ),
+            (
                 "\tif (acquire_hw_info->input_info_offset >=\n"
                 "\t\tacquire_hw_info->input_info_size) {\n"
                 "\t\tCAM_ERR(CAM_ISP,\n"
@@ -4066,9 +4075,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tCAM_ERR(CAM_ISP, \"buffer size is not enough\");\n"
                 "\t\t\treturn -EINVAL;\n"
                 "\t\t}\n",
-                "\tif (acquire_info_size < offsetof(struct cam_isp_acquire_hw_info, data) ||\n"
-                "\t\tacquire_hw_info->input_info_size >\n"
-                "\t\t(acquire_info_size - offsetof(struct cam_isp_acquire_hw_info, data)) ||\n"
+                "\tif (acquire_info_size < offsetof(struct cam_isp_acquire_hw_info, data)) {\n"
+                "\t\tCAM_ERR(CAM_ISP, \"Invalid acquire info size %u\", acquire_info_size);\n"
+                "\t\treturn -EINVAL;\n"
+                "\t}\n"
+                "\tdata_len = acquire_info_size -\n"
+                "\t\toffsetof(struct cam_isp_acquire_hw_info, data);\n"
+                "\tif (acquire_hw_info->input_info_offset >= data_len ||\n"
                 "\t\tacquire_hw_info->input_info_offset >=\n"
                 "\t\tacquire_hw_info->input_info_size) {\n"
                 "\t\tCAM_ERR(CAM_ISP,\n"
@@ -4077,6 +4090,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tacquire_hw_info->input_info_size);\n"
                 "\t\treturn -EINVAL;\n"
                 "\t}\n"
+                "\tmax_in_bytes = min_t(uint32_t, acquire_hw_info->input_info_size,\n"
+                "\t\tdata_len - acquire_hw_info->input_info_offset);\n"
                 "\n"
                 "\tin_port = (struct cam_isp_in_port_info *)\n"
                 "\t\t((uint8_t *)&acquire_hw_info->data +\n"
@@ -4084,8 +4099,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tfor (i = 0; i < acquire_hw_info->num_inputs; i++) {\n"
                 "\n"
                 "\t\tif (sizeof(struct cam_isp_in_port_info) >\n"
-                "\t\t\t(acquire_hw_info->input_info_size -\n"
-                "\t\t\tacquire_hw_info->input_info_offset - total_in_port_length)) {\n"
+                "\t\t\t(max_in_bytes - total_in_port_length)) {\n"
                 "\t\t\tCAM_ERR(CAM_ISP, \"Invalid size\");\n"
                 "\t\t\treturn -EINVAL;\n"
                 "\t\t}\n"
@@ -4100,12 +4114,20 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tin_port_length = sizeof(struct cam_isp_in_port_info) +\n"
                 "\t\t\t(in_port->num_out_res - 1) *\n"
                 "\t\t\tsizeof(struct cam_isp_out_port_info);\n"
-                "\t\tif (in_port_length > (acquire_hw_info->input_info_size -\n"
-                "\t\t\tacquire_hw_info->input_info_offset - total_in_port_length)) {\n"
+                "\t\tif (in_port_length > (max_in_bytes - total_in_port_length)) {\n"
                 "\t\t\tCAM_ERR(CAM_ISP, \"buffer size is not enough\");\n"
                 "\t\t\treturn -EINVAL;\n"
                 "\t\t}\n"
                 "\t\ttotal_in_port_length += in_port_length;\n",
+            ),
+            (
+                "\tstruct cam_isp_in_port_info_v2    *in_port = NULL;\n"
+                "\tuint32_t                           in_port_length = 0;\n"
+                "\tuint32_t                           total_in_port_length = 0;\n",
+                "\tstruct cam_isp_in_port_info_v2    *in_port = NULL;\n"
+                "\tuint32_t                           in_port_length = 0;\n"
+                "\tuint32_t                           total_in_port_length = 0;\n"
+                "\tuint32_t                           data_len, max_in_bytes;\n",
             ),
             (
                 "\tif (acquire_hw_info->input_info_offset >=\n"
@@ -4146,9 +4168,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tCAM_ERR(CAM_ISP, \"buffer size is not enough\");\n"
                 "\t\t\treturn -EINVAL;\n"
                 "\t\t}\n",
-                "\tif (acquire_info_size < offsetof(struct cam_isp_acquire_hw_info, data) ||\n"
-                "\t\tacquire_hw_info->input_info_size >\n"
-                "\t\t(acquire_info_size - offsetof(struct cam_isp_acquire_hw_info, data)) ||\n"
+                "\tif (acquire_info_size < offsetof(struct cam_isp_acquire_hw_info, data)) {\n"
+                "\t\tCAM_ERR(CAM_ISP, \"Invalid acquire info size %u\", acquire_info_size);\n"
+                "\t\treturn -EINVAL;\n"
+                "\t}\n"
+                "\tdata_len = acquire_info_size -\n"
+                "\t\toffsetof(struct cam_isp_acquire_hw_info, data);\n"
+                "\tif (acquire_hw_info->input_info_offset >= data_len ||\n"
                 "\t\tacquire_hw_info->input_info_offset >=\n"
                 "\t\tacquire_hw_info->input_info_size) {\n"
                 "\t\tCAM_ERR(CAM_ISP,\n"
@@ -4157,6 +4183,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tacquire_hw_info->input_info_size);\n"
                 "\t\treturn -EINVAL;\n"
                 "\t}\n"
+                "\tmax_in_bytes = min_t(uint32_t, acquire_hw_info->input_info_size,\n"
+                "\t\tdata_len - acquire_hw_info->input_info_offset);\n"
                 "\n"
                 "\tin_port = (struct cam_isp_in_port_info_v2 *)\n"
                 "\t\t((uint8_t *)&acquire_hw_info->data +\n"
@@ -4164,8 +4192,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tfor (i = 0; i < acquire_hw_info->num_inputs; i++) {\n"
                 "\n"
                 "\t\tif (sizeof(struct cam_isp_in_port_info_v2) >\n"
-                "\t\t\t(acquire_hw_info->input_info_size -\n"
-                "\t\t\tacquire_hw_info->input_info_offset - total_in_port_length)) {\n"
+                "\t\t\t(max_in_bytes - total_in_port_length)) {\n"
                 "\t\t\tCAM_ERR(CAM_ISP, \"Invalid size\");\n"
                 "\t\t\treturn -EINVAL;\n"
                 "\t\t}\n"
@@ -4180,8 +4207,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tin_port_length = sizeof(struct cam_isp_in_port_info_v2) +\n"
                 "\t\t\t(in_port->num_out_res - 1) *\n"
                 "\t\t\tsizeof(struct cam_isp_out_port_info_v2);\n"
-                "\t\tif (in_port_length > (acquire_hw_info->input_info_size -\n"
-                "\t\t\tacquire_hw_info->input_info_offset - total_in_port_length)) {\n"
+                "\t\tif (in_port_length > (max_in_bytes - total_in_port_length)) {\n"
                 "\t\t\tCAM_ERR(CAM_ISP, \"buffer size is not enough\");\n"
                 "\t\t\treturn -EINVAL;\n"
                 "\t\t}\n"
@@ -4231,6 +4257,26 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tife_bus_rd_res->hw_res[i]->hw_intf->hw_idx]->hw_intf;\n",
             ),
             (
+                "static int cam_ife_mgr_acquire_get_unified_structure_v0(\n"
+                "\tstruct cam_isp_acquire_hw_info *acquire_hw_info,\n"
+                "\tuint32_t offset, uint32_t *input_size,\n"
+                "\tstruct cam_isp_in_port_generic_info *in_port)\n"
+                "{\n"
+                "\tstruct cam_isp_in_port_info *in = NULL;\n"
+                "\tuint32_t in_port_length = 0;\n"
+                "\tint32_t rc = 0, i;\n",
+                "static int cam_ife_mgr_acquire_get_unified_structure_v0(\n"
+                "\tstruct cam_isp_acquire_hw_info *acquire_hw_info,\n"
+                "\tuint32_t acquire_info_size,\n"
+                "\tuint32_t offset, uint32_t *input_size,\n"
+                "\tstruct cam_isp_in_port_generic_info *in_port)\n"
+                "{\n"
+                "\tstruct cam_isp_in_port_info *in = NULL;\n"
+                "\tuint32_t in_port_length = 0;\n"
+                "\tuint32_t data_len, max_in_bytes;\n"
+                "\tint32_t rc = 0, i;\n",
+            ),
+            (
                 "\tin = (struct cam_isp_in_port_info *)\n"
                 "\t\t((uint8_t *)&acquire_hw_info->data +\n"
                 "\t\t acquire_hw_info->input_info_offset + *input_size);\n"
@@ -4242,11 +4288,23 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t*input_size += in_port_length;\n"
                 "\n"
                 "\tif (!in_port || ((*input_size) > acquire_hw_info->input_info_size)) {\n",
-                "\tif (!in_port || *input_size > acquire_hw_info->input_info_size ||\n"
-                "\t\tacquire_hw_info->input_info_offset >\n"
-                "\t\t(acquire_hw_info->input_info_size - *input_size) ||\n"
-                "\t\tsizeof(struct cam_isp_in_port_info) >\n"
-                "\t\t(acquire_hw_info->input_info_size - acquire_hw_info->input_info_offset - *input_size)) {\n"
+                "\tif (!in_port ||\n"
+                "\t\tacquire_info_size < offsetof(struct cam_isp_acquire_hw_info, data)) {\n"
+                "\t\tCAM_ERR(CAM_ISP, \"Input is not proper\");\n"
+                "\t\trc = -EINVAL;\n"
+                "\t\tgoto err;\n"
+                "\t}\n"
+                "\tdata_len = acquire_info_size -\n"
+                "\t\toffsetof(struct cam_isp_acquire_hw_info, data);\n"
+                "\tif (acquire_hw_info->input_info_offset >= data_len) {\n"
+                "\t\tCAM_ERR(CAM_ISP, \"Input is not proper\");\n"
+                "\t\trc = -EINVAL;\n"
+                "\t\tgoto err;\n"
+                "\t}\n"
+                "\tmax_in_bytes = min_t(uint32_t, acquire_hw_info->input_info_size,\n"
+                "\t\tdata_len - acquire_hw_info->input_info_offset);\n"
+                "\tif (*input_size > max_in_bytes ||\n"
+                "\t\tsizeof(struct cam_isp_in_port_info) > (max_in_bytes - *input_size)) {\n"
                 "\t\tCAM_ERR(CAM_ISP, \"Input is not proper\");\n"
                 "\t\trc = -EINVAL;\n"
                 "\t\tgoto err;\n"
@@ -4266,8 +4324,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t(in->num_out_res - 1) *\n"
                 "\t\tsizeof(struct cam_isp_out_port_info);\n"
                 "\n"
-                "\tif (in_port_length > (acquire_hw_info->input_info_size -\n"
-                "\t\tacquire_hw_info->input_info_offset - *input_size)) {\n"
+                "\tif (in_port_length > (max_in_bytes - *input_size)) {\n"
                 "\t\tCAM_ERR(CAM_ISP, \"Input is not proper\");\n"
                 "\t\trc = -EINVAL;\n"
                 "\t\tgoto err;\n"
@@ -4275,7 +4332,27 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\n"
                 "\t*input_size += in_port_length;\n"
                 "\n"
-                "\tif (*input_size > acquire_hw_info->input_info_size) {\n",
+                "\tif (*input_size > max_in_bytes) {\n",
+            ),
+            (
+                "static int cam_ife_mgr_acquire_get_unified_structure_v2(\n"
+                "\tstruct cam_isp_acquire_hw_info *acquire_hw_info,\n"
+                "\tuint32_t offset, uint32_t *input_size,\n"
+                "\tstruct cam_isp_in_port_generic_info *in_port)\n"
+                "{\n"
+                "\tstruct cam_isp_in_port_info_v2 *in = NULL;\n"
+                "\tuint32_t in_port_length = 0;\n"
+                "\tint32_t rc = 0, i;\n",
+                "static int cam_ife_mgr_acquire_get_unified_structure_v2(\n"
+                "\tstruct cam_isp_acquire_hw_info *acquire_hw_info,\n"
+                "\tuint32_t acquire_info_size,\n"
+                "\tuint32_t offset, uint32_t *input_size,\n"
+                "\tstruct cam_isp_in_port_generic_info *in_port)\n"
+                "{\n"
+                "\tstruct cam_isp_in_port_info_v2 *in = NULL;\n"
+                "\tuint32_t in_port_length = 0;\n"
+                "\tuint32_t data_len, max_in_bytes;\n"
+                "\tint32_t rc = 0, i;\n",
             ),
             (
                 "\tin = (struct cam_isp_in_port_info_v2 *)\n"
@@ -4289,11 +4366,23 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t*input_size += in_port_length;\n"
                 "\n"
                 "\tif (!in_port || ((*input_size) > acquire_hw_info->input_info_size)) {\n",
-                "\tif (!in_port || *input_size > acquire_hw_info->input_info_size ||\n"
-                "\t\tacquire_hw_info->input_info_offset >\n"
-                "\t\t(acquire_hw_info->input_info_size - *input_size) ||\n"
-                "\t\tsizeof(struct cam_isp_in_port_info_v2) >\n"
-                "\t\t(acquire_hw_info->input_info_size - acquire_hw_info->input_info_offset - *input_size)) {\n"
+                "\tif (!in_port ||\n"
+                "\t\tacquire_info_size < offsetof(struct cam_isp_acquire_hw_info, data)) {\n"
+                "\t\tCAM_ERR(CAM_ISP, \"Input is not proper\");\n"
+                "\t\trc = -EINVAL;\n"
+                "\t\tgoto err;\n"
+                "\t}\n"
+                "\tdata_len = acquire_info_size -\n"
+                "\t\toffsetof(struct cam_isp_acquire_hw_info, data);\n"
+                "\tif (acquire_hw_info->input_info_offset >= data_len) {\n"
+                "\t\tCAM_ERR(CAM_ISP, \"Input is not proper\");\n"
+                "\t\trc = -EINVAL;\n"
+                "\t\tgoto err;\n"
+                "\t}\n"
+                "\tmax_in_bytes = min_t(uint32_t, acquire_hw_info->input_info_size,\n"
+                "\t\tdata_len - acquire_hw_info->input_info_offset);\n"
+                "\tif (*input_size > max_in_bytes ||\n"
+                "\t\tsizeof(struct cam_isp_in_port_info_v2) > (max_in_bytes - *input_size)) {\n"
                 "\t\tCAM_ERR(CAM_ISP, \"Input is not proper\");\n"
                 "\t\trc = -EINVAL;\n"
                 "\t\tgoto err;\n"
@@ -4313,8 +4402,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t(in->num_out_res - 1) *\n"
                 "\t\tsizeof(struct cam_isp_out_port_info_v2);\n"
                 "\n"
-                "\tif (in_port_length > (acquire_hw_info->input_info_size -\n"
-                "\t\tacquire_hw_info->input_info_offset - *input_size)) {\n"
+                "\tif (in_port_length > (max_in_bytes - *input_size)) {\n"
                 "\t\tCAM_ERR(CAM_ISP, \"Input is not proper\");\n"
                 "\t\trc = -EINVAL;\n"
                 "\t\tgoto err;\n"
@@ -4322,7 +4410,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\n"
                 "\t*input_size += in_port_length;\n"
                 "\n"
-                "\tif (*input_size > acquire_hw_info->input_info_size) {\n",
+                "\tif (*input_size > max_in_bytes) {\n",
             ),
             (
                 "\tif (in_port->num_valid_vc_dt == 0 ||\n"
@@ -4347,6 +4435,51 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}\n",
             ),
             (
+                "static int cam_ife_mgr_acquire_get_unified_structure(\n"
+                "\tstruct cam_isp_acquire_hw_info *acquire_hw_info,\n"
+                "\tuint32_t offset, uint32_t *input_size,\n"
+                "\tstruct cam_isp_in_port_generic_info *in_port)\n"
+                "{\n"
+                "\tuint32_t major_ver = 0, minor_ver = 0;\n"
+                "\n"
+                "\tif (acquire_hw_info == NULL || input_size == NULL)\n"
+                "\t\treturn -EINVAL;\n"
+                "\n"
+                "\tmajor_ver = (acquire_hw_info->common_info_version >> 12) & 0xF;\n"
+                "\tminor_ver = (acquire_hw_info->common_info_version) & 0xFFF;\n"
+                "\n"
+                "\tswitch (major_ver) {\n"
+                "\tcase 1:\n"
+                "\t\treturn cam_ife_mgr_acquire_get_unified_structure_v0(\n"
+                "\t\t\tacquire_hw_info, offset, input_size, in_port);\n"
+                "\tcase 2:\n"
+                "\t\treturn cam_ife_mgr_acquire_get_unified_structure_v2(\n"
+                "\t\t\tacquire_hw_info, offset, input_size, in_port);\n",
+                "static int cam_ife_mgr_acquire_get_unified_structure(\n"
+                "\tstruct cam_isp_acquire_hw_info *acquire_hw_info,\n"
+                "\tuint32_t acquire_info_size,\n"
+                "\tuint32_t offset, uint32_t *input_size,\n"
+                "\tstruct cam_isp_in_port_generic_info *in_port)\n"
+                "{\n"
+                "\tuint32_t major_ver = 0, minor_ver = 0;\n"
+                "\n"
+                "\tif (acquire_hw_info == NULL || input_size == NULL)\n"
+                "\t\treturn -EINVAL;\n"
+                "\n"
+                "\tmajor_ver = (acquire_hw_info->common_info_version >> 12) & 0xF;\n"
+                "\tminor_ver = (acquire_hw_info->common_info_version) & 0xFFF;\n"
+                "\n"
+                "\tswitch (major_ver) {\n"
+                "\tcase 1:\n"
+                "\t\treturn cam_ife_mgr_acquire_get_unified_structure_v0(\n"
+                "\t\t\tacquire_hw_info, acquire_info_size,\n"
+                "\t\t\toffset, input_size, in_port);\n"
+                "\tcase 2:\n"
+                "\t\treturn cam_ife_mgr_acquire_get_unified_structure_v2(\n"
+                "\t\t\tacquire_hw_info, acquire_info_size,\n"
+                "\t\t\toffset, input_size, in_port);\n",
+            ),
+            (
                 "\tacquire_hw_info =\n"
                 "\t\t(struct cam_isp_acquire_hw_info *)acquire_args->acquire_info;\n"
                 "\n"
@@ -4360,6 +4493,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}\n"
                 "\n"
                 "\trc = cam_ife_mgr_check_and_update_fe(ife_ctx, acquire_hw_info,\n",
+            ),
+            (
+                "\t\trc = cam_ife_mgr_acquire_get_unified_structure(acquire_hw_info,\n"
+                "\t\t\ti, &input_size, &in_port[i]);\n",
+                "\t\trc = cam_ife_mgr_acquire_get_unified_structure(acquire_hw_info,\n"
+                "\t\t\tacquire_args->acquire_info_size, i, &input_size, &in_port[i]);\n",
             ),
             (
                 "\t\tif (!IS_ERR(in_port)) {\n"
