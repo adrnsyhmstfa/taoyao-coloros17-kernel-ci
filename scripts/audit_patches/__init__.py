@@ -61,6 +61,11 @@ from . import (
     r5_wave2b_usb_core,
     r5_wave3_power_bt_nfc,
     r5_wave4_iommu_dmabuf_qseecom,
+    r6_wave1a_adreno_core,
+    r6_wave1b_kgsl_core,
+    r6_wave2_video_iris2,
+    r6_wave3_sched_walt,
+    r6_wave4_cpufreq_cpuidle,
     sound,
     techpack_audio,
     techpack_camera,
@@ -142,3 +147,9 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     r5_wave2b_usb_core.apply(kroot, patch_file)
     r5_wave3_power_bt_nfc.apply(kroot, patch_file)
     r5_wave4_iommu_dmabuf_qseecom.apply(kroot, patch_file)
+    # Round 6 deep semantic kernel audit patches (Waves 1-4: Adreno/KGSL, Video/Iris2, Sched/WALT, CPUFreq/CPUIdle)
+    r6_wave1a_adreno_core.apply(kroot, patch_file)
+    r6_wave1b_kgsl_core.apply(kroot, patch_file)
+    r6_wave2_video_iris2.apply(kroot, patch_file)
+    r6_wave3_sched_walt.apply(kroot, patch_file)
+    r6_wave4_cpufreq_cpuidle.apply(kroot, patch_file)
