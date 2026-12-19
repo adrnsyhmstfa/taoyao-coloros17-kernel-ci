@@ -1093,9 +1093,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tCAM_ERR(CAM_CSIPHY, \"PHY%d is not supported: %d\",\n"
                 "\t\t\tnew_csiphy_dev->soc_info.index);\n"
                 "\t\tgoto csiphy_no_resource;\n",
-                "\t\tCAM_ERR(CAM_CSIPHY, \"PHY%d is not supported\",\n"
+                "\t\tCAM_INFO(CAM_CSIPHY, \"PHY%d is fused off / not supported\",\n"
                 "\t\t\tnew_csiphy_dev->soc_info.index);\n"
-                "\t\trc = -ENODEV;\n"
+                "\t\t/* Fused-off CSIPHY4 must return 0 so component_bind_all() succeeds */\n"
+                "\t\trc = 0;\n"
                 "\t\tgoto csiphy_soc_release;\n",
             ),
             (
@@ -1121,6 +1122,18 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tcam_csiphy_soc_release(new_csiphy_dev);\n"
                 "csiphy_no_resource:\n"
                 "\tmutex_destroy(&new_csiphy_dev->mutex);\n",
+            ),
+            (
+                "\tstruct v4l2_subdev *subdev = platform_get_drvdata(pdev);\n"
+                "\tstruct csiphy_device *csiphy_dev = v4l2_get_subdevdata(subdev);\n",
+                "\tstruct v4l2_subdev *subdev = platform_get_drvdata(pdev);\n"
+                "\tstruct csiphy_device *csiphy_dev;\n"
+                "\n"
+                "\tif (!subdev)\n"
+                "\t\treturn;\n"
+                "\tcsiphy_dev = v4l2_get_subdevdata(subdev);\n"
+                "\tif (!csiphy_dev)\n"
+                "\t\treturn;\n",
             ),
         ],
     )

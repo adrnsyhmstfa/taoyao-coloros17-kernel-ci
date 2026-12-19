@@ -1502,8 +1502,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}",
                 "\tdbgfileptr = debugfs_create_dir(\"camera_memmgr\", NULL); /* COS17_R10_W1A_CAM_MEM_MGR_FIX */\n"
                 "\tif (IS_ERR_OR_NULL(dbgfileptr)) {\n"
-                "\t\tCAM_ERR(CAM_MEM, \"DebugFS could not create directory!\");\n"
-                "\t\trc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;\n"
+                "\t\tif (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {\n"
+                "\t\t\tCAM_WARN(CAM_MEM, \"DebugFS not enabled in kernel!\");\n"
+                "\t\t} else {\n"
+                "\t\t\tCAM_ERR(CAM_MEM, \"DebugFS could not create directory!\");\n"
+                "\t\t\trc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;\n"
+                "\t\t}\n"
                 "\t\tgoto end;\n"
                 "\t}",
             ),
@@ -2998,8 +3002,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}",
                 "\tdbgfileptr = debugfs_create_dir(\"cam_req_mgr\", NULL);\n"
                 "\tif (IS_ERR_OR_NULL(dbgfileptr)) {\n"
-                "\t\tCAM_ERR(CAM_MEM, \"DebugFS could not create directory!\");\n"
-                "\t\trc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;\n"
+                "\t\tif (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {\n"
+                "\t\t\tCAM_WARN(CAM_MEM, \"DebugFS not enabled in kernel!\");\n"
+                "\t\t} else {\n"
+                "\t\t\tCAM_ERR(CAM_MEM, \"DebugFS could not create directory!\");\n"
+                "\t\t\trc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;\n"
+                "\t\t}\n"
                 "\t\tgoto end;\n"
                 "\t}",
             ),
@@ -4056,8 +4064,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}",
                 "\tdbgfileptr = debugfs_create_dir(\"camera_sync\", NULL);\n"
                 "\tif (IS_ERR_OR_NULL(dbgfileptr)) {\n"
-                "\t\tCAM_ERR(CAM_SYNC, \"DebugFS could not create directory!\");\n"
-                "\t\trc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;\n"
+                "\t\tif (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {\n"
+                "\t\t\tCAM_WARN(CAM_SYNC, \"DebugFS not enabled in kernel!\");\n"
+                "\t\t} else {\n"
+                "\t\t\tCAM_ERR(CAM_SYNC, \"DebugFS could not create directory!\");\n"
+                "\t\t\trc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;\n"
+                "\t\t}\n"
                 "\t\tgoto end;\n"
                 "\t}",
             ),
@@ -4980,8 +4992,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}",
                 "\tdbgfileptr = debugfs_create_dir(\"camera_smmu\", NULL);\n"
                 "\tif (IS_ERR_OR_NULL(dbgfileptr)) {\n"
-                "\t\tCAM_ERR(CAM_SMMU, \"DebugFS could not create directory!\");\n"
-                "\t\trc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;\n"
+                "\t\tif (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {\n"
+                "\t\t\tCAM_WARN(CAM_SMMU, \"DebugFS not enabled in kernel!\");\n"
+                "\t\t} else {\n"
+                "\t\t\tCAM_ERR(CAM_SMMU, \"DebugFS could not create directory!\");\n"
+                "\t\t\trc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;\n"
+                "\t\t}\n"
                 "\t\tgoto end;\n"
                 "\t}",
             ),
@@ -5532,8 +5548,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}",
                 "\tdbgfileptr = debugfs_create_dir(debugfs_dir_name, NULL);\n"
                 "\tif (IS_ERR_OR_NULL(dbgfileptr)) {\n"
-                "\t\tCAM_ERR(CAM_UTIL, \"DebugFS could not create directory!\");\n"
-                "\t\trc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;\n"
+                "\t\tif (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {\n"
+                "\t\t\tCAM_WARN(CAM_UTIL, \"DebugFS not enabled in kernel!\");\n"
+                "\t\t} else {\n"
+                "\t\t\tCAM_ERR(CAM_UTIL, \"DebugFS could not create directory!\");\n"
+                "\t\t\trc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;\n"
+                "\t\t}\n"
                 "\t\tgoto end;\n"
                 "\t}",
             ),
