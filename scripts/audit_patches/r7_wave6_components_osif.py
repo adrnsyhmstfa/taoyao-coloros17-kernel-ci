@@ -1170,6 +1170,7 @@ QDF_STATUS tgt_interop_issues_ap_info_callback(struct wlan_objmgr_psoc *psoc,
 \t\t\t\t\t iface_context->session_id,
 \t\t\t\t\t QDF_IPA_RX_DATA_SKB(ipa_tx_desc));
 \tif (skb) {
+\t\tqdf_atomic_dec(&ipa_ctx->tx_ref_cnt);
 \t\tqdf_nbuf_free(skb);
 \t\tiface_context->stats.num_tx_err++;
 \t\treturn;
