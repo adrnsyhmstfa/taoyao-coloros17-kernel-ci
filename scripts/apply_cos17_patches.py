@@ -305,7 +305,7 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
         sc("--disable", "LRU_GEN_STATS")
         sc("--disable", "SLUB_MEMCG_SYSFS_ON")
 
-    # BakaSU (main, UAPI 6, inline hook) + SuSFS v2.4.0
+    # BakaSU (main, UAPI 7, inline hook) + SuSFS v2.4.0
     if args.enable_ksu_susfs:
         for opt in (
             "KSU",
@@ -950,6 +950,11 @@ def patch_kallsyms_extra_hide(kroot: str) -> None:
             '\t\t\t"is_zygote_next",\n'
             '\t\t\t"try_umount",\n'
             '\t\t\t"security_context_to_sid_live",\n'
+            '\t\t\t"uid_policy_",\n'
+            '\t\t\t"default_uid_policy_umount",\n'
+            '\t\t\t"require_load_policy_perm",\n'
+            '\t\t\t"do_check_fastbootd",\n'
+            '\t\t\t"phys_from_virt",\n'
             '\t\t\t"cos17_rkpvb_",\n'
             '\t\t\t"__initcall_cos17_rkpvb",\n'
             "\t\t\tNULL\n"
