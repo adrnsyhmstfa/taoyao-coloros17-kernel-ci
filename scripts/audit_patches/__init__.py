@@ -73,6 +73,12 @@ from . import (
     r7_wave4_wma_sme_sap,
     r7_wave5_pmo_targetif_tdls,
     r7_wave6_components_osif,
+    r8_wave1a_mi_disp,
+    r8_wave1b_dsi,
+    r8_wave2a_sde_part1,
+    r8_wave2b_sde_part2,
+    r8_wave3_msm_core,
+    r8_wave4_dp,
     sound,
     techpack_audio,
     techpack_camera,
@@ -168,3 +174,10 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     r7_wave4_wma_sme_sap.apply(kroot, patch_file)
     r7_wave5_pmo_targetif_tdls.apply(kroot, patch_file)
     r7_wave6_components_osif.apply(kroot, patch_file)
+    # Round 8 deep semantic kernel audit patches (Waves 1A-4: full techpack/display 137/137 .o)
+    r8_wave1a_mi_disp.apply(kroot, patch_file)
+    r8_wave1b_dsi.apply(kroot, patch_file)
+    r8_wave2a_sde_part1.apply(kroot, patch_file)
+    r8_wave2b_sde_part2.apply(kroot, patch_file)
+    r8_wave3_msm_core.apply(kroot, patch_file)
+    r8_wave4_dp.apply(kroot, patch_file)
