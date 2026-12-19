@@ -4620,6 +4620,33 @@ static bool wsa883x_volatile_register(struct device *dev, unsigned int reg)
 \t}""",
             ),
             (
+                """        memcpy(wsa883x->driver, &soc_codec_dev_wsa883x_wsa,
+                        sizeof(struct snd_soc_component_driver));
+
+\twsa883x->dai_driver = devm_kzalloc(&pdev->dev,
+\t\t\t\tsizeof(struct snd_soc_dai_driver), GFP_KERNEL);
+\tif (!wsa883x->dai_driver) {
+\t\tret = -ENOMEM;
+\t\tgoto err_mem;
+\t}
+
+\tmemcpy(wsa883x->dai_driver, wsa_dai, sizeof(struct snd_soc_dai_driver));""",
+                """        memcpy(wsa883x->driver, &soc_codec_dev_wsa883x_wsa,
+                        sizeof(struct snd_soc_component_driver));
+\twsa883x->driver->name = NULL;
+
+\twsa883x->dai_driver = devm_kzalloc(&pdev->dev,
+\t\t\t\tsizeof(struct snd_soc_dai_driver), GFP_KERNEL);
+\tif (!wsa883x->dai_driver) {
+\t\tret = -ENOMEM;
+\t\tgoto err_mem;
+\t}
+
+\tmemcpy(wsa883x->dai_driver, wsa_dai, sizeof(struct snd_soc_dai_driver));
+\twsa883x->dai_driver->name = NULL;
+\twsa883x->dai_driver->playback.stream_name = NULL;""",
+            ),
+            (
                 """\tsnprintf(buffer, sizeof(buffer), "wsa-codec.%d", dev_index);
 \twsa883x->driver->name = kstrndup(buffer, strlen(buffer), GFP_KERNEL);
 

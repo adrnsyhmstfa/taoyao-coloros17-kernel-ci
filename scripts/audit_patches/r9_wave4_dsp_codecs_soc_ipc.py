@@ -52,6 +52,7 @@ from .common import apply_anchor_patch
 
 _AIO_FAIL_CLEANUP = (
     "fail_aio:\n"
+    "\tunregister_volume_listener(audio);\n"
     "\t{\n"
     "\t\tstruct audio_aio_event *e_node, *tmp;\n"
     "\t\tunsigned long flags;\n"
@@ -7813,3 +7814,20 @@ def apply(kroot: str, patch_file: Callable) -> None:
             ),
         ],
     )
+
+    # Declare unregister_volume_listener() for fail_aio cleanup in all 14 AIO decoders
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "techpack/audio/dsp/codecs/audio_utils_aio.h",
+        "/* COS17_R9_W4_AUDIO_UTILS_AIO_H_FIX */",
+        "audio_utils_aio.h declare unregister_volume_listener for AIO fail_aio cleanup",
+        [
+            (
+                "int enable_volume_ramp(struct q6audio_aio *audio);\n",
+                "int enable_volume_ramp(struct q6audio_aio *audio);\n"
+                "void unregister_volume_listener(struct q6audio_aio *audio); /* COS17_R9_W4_AUDIO_UTILS_AIO_H_FIX */\n",
+            ),
+        ],
+    )
+
