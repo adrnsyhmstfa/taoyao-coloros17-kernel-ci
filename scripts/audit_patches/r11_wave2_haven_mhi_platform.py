@@ -1702,6 +1702,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\treturn res_entries ? PTR_ERR(res_entries) : -EINVAL;",
             ),
             (
+                "\tnode = of_find_compatible_node(hyp_root, NULL, \"qcom,haven-vm-id-1.0\");\n"
+                "\tif (IS_ERR_OR_NULL(node)) {",
+                "\tof_node_get(hyp_root);\n"
+                "\tnode = of_find_compatible_node(hyp_root, NULL, \"qcom,haven-vm-id-1.0\");\n"
+                "\tif (IS_ERR_OR_NULL(node)) {",
+            ),
+            (
                 "\tret = of_property_read_u32(node, \"qcom,vmid\", &vmid);\n"
                 "\tif (ret) {\n"
                 "\t\tdev_err(dev, \"Could not read vmid: %d\\n\", ret);\n"
@@ -1712,8 +1719,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tdev_err(dev, \"Could not read vmid: %d\\n\", ret);\n"
                 "\t\tof_node_put(node);\n"
                 "\t\treturn ret;\n"
-                "\t}\n"
-                "\tof_node_put(node);",
+                "\t}",
             ),
             (
                 "\t\t/* Query RM for available resources */\n"

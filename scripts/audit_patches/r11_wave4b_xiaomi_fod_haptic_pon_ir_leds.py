@@ -1510,6 +1510,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\n"
                 "\t\t\t\tif (aw8622x->timeval_flags == 1) {\n"
                 "\t\t\t\t\tktime_get_real_ts64(&aw8622x->start);\n"
+                "\t\t\t\t\taw8622x->end = aw8622x->start;\n"
                 "\t\t\t\t\taw8622x->timeval_flags = 0;\n"
                 "\t\t\t\t}\n"
                 "\t\t\t\tif (!buf_len) {\n"

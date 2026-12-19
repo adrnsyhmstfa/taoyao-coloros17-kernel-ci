@@ -1289,7 +1289,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
             (
                 "\tval = (registers[offset]) ^ (BIT(rdbgdata->out.smem_bit+offset));\n"
                 "\tqcom_smem_state_update_bits(rdbgdata->out.smem_state,\n"
-                "\t\t\t\tBIT(rdbgdata->out.smem_bit+offset), val);",
+                "\t\t\t\tBIT(rdbgdata->out.smem_bit+offset), val);\n"
+                "\tregisters[offset] = val;\n"
+                "\trdbgdata->gpio_out_offset = (offset + 1) % 32;",
                 "\tif (IS_ERR_OR_NULL(rdbgdata->out.smem_state) ||\n"
                 "\t    rdbgdata->out.smem_bit >= 32)\n"
                 "\t\treturn;\n"
@@ -1299,8 +1301,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tqcom_smem_state_update_bits(rdbgdata->out.smem_state,\n"
                 "\t\t\t\tBIT(rdbgdata->out.smem_bit+offset), val);\n"
                 "\tregisters[offset] = val;\n"
-                "\trdbgdata->gpio_out_offset = (offset + 1) % (32 - rdbgdata->out.smem_bit);\n"
-                "\treturn;",
+                "\trdbgdata->gpio_out_offset = (offset + 1) % (32 - rdbgdata->out.smem_bit);",
             ),
             # rdbg_open: minor bounds, irq validity, free_irq in smq_bail
             (
@@ -2128,6 +2129,19 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t(uintptr_t)sps_pipe_info, rc);\n"
                 "\t\tsps_disconnect(pce_dev->ce_bam_info.consumer.pipe);\n"
                 "\t\treturn rc;\n"
+                "\t}",
+            ),
+            (
+                "\trc = sps_register_event(sps_pipe_info,\n"
+                "\t\t\t\t\t&pce_dev->ce_bam_info.producer.event);\n"
+                "\tif (rc)\n"
+                "\t\tpr_err(\"Producer callback registration failed rc = %d\\n\", rc);",
+                "\trc = sps_register_event(sps_pipe_info,\n"
+                "\t\t\t\t\t&pce_dev->ce_bam_info.producer.event);\n"
+                "\tif (rc) {\n"
+                "\t\tpr_err(\"Producer callback registration failed rc = %d\\n\", rc);\n"
+                "\t\tsps_disconnect(sps_pipe_info);\n"
+                "\t\tsps_disconnect(pce_dev->ce_bam_info.consumer.pipe);\n"
                 "\t}",
             ),
             # qce_aead_req: underflow check & free req_info on integer overflow
