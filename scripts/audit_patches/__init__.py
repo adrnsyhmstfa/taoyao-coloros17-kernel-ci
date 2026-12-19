@@ -86,6 +86,12 @@ from . import (
     r9_wave3a_dsp_part1,
     r9_wave3b_dsp_part2,
     r9_wave4_dsp_codecs_soc_ipc,
+    r10_wave1a_core_req_sync_smmu,
+    r10_wave1b_cdm_cpas_cust,
+    r10_wave2_sensor_module,
+    r10_wave3a_isp_core_csid_sfe,
+    r10_wave3b_isp_vfe,
+    r10_wave4_icp_jpeg_lrme,
     sound,
     techpack_audio,
     techpack_camera,
@@ -196,3 +202,11 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     r9_wave3a_dsp_part1.apply(kroot, patch_file)
     r9_wave3b_dsp_part2.apply(kroot, patch_file)
     r9_wave4_dsp_codecs_soc_ipc.apply(kroot, patch_file)
+    # Round 10 deep semantic kernel audit patches (Waves 1A-4: full techpack/camera 140/140 .o)
+    r10_wave1a_core_req_sync_smmu.apply(kroot, patch_file)
+    r10_wave1b_cdm_cpas_cust.apply(kroot, patch_file)
+    r10_wave2_sensor_module.apply(kroot, patch_file)
+    r10_wave3a_isp_core_csid_sfe.apply(kroot, patch_file)
+    r10_wave3b_isp_vfe.apply(kroot, patch_file)
+    r10_wave4_icp_jpeg_lrme.apply(kroot, patch_file)
+
