@@ -92,6 +92,12 @@ from . import (
     r10_wave3a_isp_core_csid_sfe,
     r10_wave3b_isp_vfe,
     r10_wave4_icp_jpeg_lrme,
+    r11_wave1a_fastrpc_crypto,
+    r11_wave1b_cvp_synx,
+    r11_wave2_haven_mhi_platform,
+    r11_wave3_firmware_qrtr_uio,
+    r11_wave4a_xiaomi_touch_goodix_ft,
+    r11_wave4b_xiaomi_fod_haptic_pon_ir_leds,
     sound,
     techpack_audio,
     techpack_camera,
@@ -209,4 +215,11 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     r10_wave3a_isp_core_csid_sfe.apply(kroot, patch_file)
     r10_wave3b_isp_vfe.apply(kroot, patch_file)
     r10_wave4_icp_jpeg_lrme.apply(kroot, patch_file)
+    # Round 11 deep semantic kernel audit patches (Waves 1A-4B: FastRPC/Crypto/CVP/Synx/Haven/MHI/Platform/SCM/QRTR/Xiaomi HW 108/108 .o)
+    r11_wave1a_fastrpc_crypto.apply(kroot, patch_file)
+    r11_wave1b_cvp_synx.apply(kroot, patch_file)
+    r11_wave2_haven_mhi_platform.apply(kroot, patch_file)
+    r11_wave3_firmware_qrtr_uio.apply(kroot, patch_file)
+    r11_wave4a_xiaomi_touch_goodix_ft.apply(kroot, patch_file)
+    r11_wave4b_xiaomi_fod_haptic_pon_ir_leds.apply(kroot, patch_file)
 
