@@ -1496,20 +1496,24 @@ def apply(kroot: str, patch_file: Callable) -> None:
     )
 
     # =========================================================================
-    # 10. drivers/gpu/msm/kgsl_gmu_core.c (2 bugs, 2 hunks)
+    # 10. drivers/gpu/msm/kgsl_gmu_core.c & kgsl_gmu_core.h (3 bugs, 4 hunks)
     # =========================================================================
     apply_anchor_patch(
         kroot,
         patch_file,
         "drivers/gpu/msm/kgsl_gmu_core.c",
         "/* COS17_R6_KGSL_GMU_CORE_FIX */",
-        "kgsl_gmu_core.c zero *value on OOB regread and guard blkwrite size against reg_len",
+        "kgsl_gmu_core.c drop __exit on gmu_core_unregister, zero *value on OOB regread, guard blkwrite size against reg_len",
         [
+            (
+                "void __exit gmu_core_unregister(void)\n",
+                "void gmu_core_unregister(void) /* COS17_R6_KGSL_GMU_CORE_FIX */\n",
+            ),
             (
                 "\tif (WARN(!gmu_core_is_register_offset(device, offsetwords),\n"
                 "\t\t\t\"Out of bounds register read: 0x%x\\n\", offsetwords))\n"
                 "\t\treturn;\n",
-                "\tif (WARN(!gmu_core_is_register_offset(device, offsetwords), /* COS17_R6_KGSL_GMU_CORE_FIX */\n"
+                "\tif (WARN(!gmu_core_is_register_offset(device, offsetwords),\n"
                 "\t\t\t\"Out of bounds register read: 0x%x\\n\", offsetwords)) {\n"
                 "\t\t*value = 0;\n"
                 "\t\treturn;\n"
@@ -1528,6 +1532,20 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tbase = device->gmu_core.reg_virt + (offsetwords << 2);\n"
                 "\n"
                 "\tmemcpy_toio(base, buffer, size);\n",
+            ),
+        ],
+    )
+
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "drivers/gpu/msm/kgsl_gmu_core.h",
+        "/* COS17_R6_KGSL_GMU_CORE_H_FIX */",
+        "kgsl_gmu_core.h drop __exit on gmu_core_unregister prototype for __init error-path calls",
+        [
+            (
+                "void __exit gmu_core_unregister(void);\n",
+                "void gmu_core_unregister(void); /* COS17_R6_KGSL_GMU_CORE_H_FIX */\n",
             ),
         ],
     )
