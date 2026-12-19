@@ -5907,13 +5907,10 @@ static int msm_afe_mmap(struct snd_pcm_substream *substream,
 
 \tdev_dbg(component->dev, "%s: end pcm call:%d\\n",
 \t\t__func__, substream->stream);
-\tif (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+\tif (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
 \t\tpcm->playback_start = 0;
-\t\tpcm->playback_substream = NULL;
-\t} else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+\telse if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
 \t\tpcm->capture_start = 0;
-\t\tpcm->capture_substream = NULL;
-\t}
 
 \tif (pcm->instance > 0)
 \t\tpcm->instance--;
@@ -5921,6 +5918,10 @@ static int msm_afe_mmap(struct snd_pcm_substream *substream,
 \t\tdev_dbg(component->dev, "%s: end pcm call\\n", __func__);
 \t\tstop_pcm(pcm);
 \t}
+\tif (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+\t\tpcm->playback_substream = NULL;
+\telse if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+\t\tpcm->capture_substream = NULL;
 
 \tmsm_adsp_clean_mixer_ctl_pp_event_queue(substream->private_data);
 \truntime->private_data = NULL;

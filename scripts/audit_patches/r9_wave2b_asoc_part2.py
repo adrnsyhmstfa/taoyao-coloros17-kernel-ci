@@ -3136,6 +3136,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (ret || port_id < 0 || copp_idx < 0) {\n"
                 "\t\tpr_err(\"%s: Failed to get module copp_idx, ret=%d\\n\",\n"
                 "\t\t\t__func__, ret);\n"
+                "\t\tif (!ret)\n"
+                "\t\t\tret = -EINVAL;\n"
                 "\t\tgoto done;\n"
                 "\t}\n"
                 "\n"
@@ -3173,6 +3175,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (ret || port_id < 0 || copp_idx < 0) {\n"
                 "\t\tpr_err(\"%s: Failed to get module copp_idx, ret=%d\\n\",\n"
                 "\t\t\t__func__, ret);\n"
+                "\t\tif (!ret)\n"
+                "\t\t\tret = -EINVAL;\n"
                 "\t\tgoto done;\n"
                 "\t}\n",
             ),
