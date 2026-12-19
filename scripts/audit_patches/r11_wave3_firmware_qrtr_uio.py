@@ -1162,7 +1162,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t{\n"
                 "\t\tsize_t rsp_off = sizeof(*cmd) + cmd_len;\n"
                 "\t\tsize_t buf_off = le32_to_cpu(rsp->buf_offset);\n"
-                "\t\tsize_t total_len = PAGE_ALIGN(alloc_len);\n"
+                "\t\tsize_t total_len = alloc_len;\n"
                 "\n"
                 "\t\tif (buf_off < sizeof(*rsp) ||\n"
                 "\t\t    buf_off > total_len - rsp_off ||\n"
@@ -1172,11 +1172,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t}\n"
                 "\t\tdma_sync_single_for_cpu(dev, cmd_phys + rsp_off + buf_off,\n"
                 "\t\t\t\t\tresp_len, DMA_FROM_DEVICE);\n"
-                "\t}\n"
-                "\n"
-                "\tres_buf = legacy_get_response_buffer(rsp);\n"
-                "\tfor (i = 0; i < MAX_QCOM_SCM_RETS; i++)\n"
-                "\t\tdesc->res[i] = le32_to_cpu(res_buf[i]);",
+                "\t\tres_buf = (__le32 *)((u8 *)rsp + buf_off);\n"
+                "\t\tfor (i = 0; i < MAX_QCOM_SCM_RETS; i++)\n"
+                "\t\t\tdesc->res[i] = le32_to_cpu(res_buf[i]);\n"
+                "\t}",
             ),
             (
                 "\tfor_each_cpu(cpu, cpus) {\n"
@@ -2235,12 +2234,15 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\t SCMI_MAX_RX_SIZE, &t);\n"
                 "\tif (ret)\n"
                 "\t\treturn ret;\n"
-                "\tmemset(t->tx.buf, 0, sizeof(*msg));\n"
                 "\tdo {\n"
+                "\t\tmemset(t->tx.buf, 0, sizeof(*msg));\n"
                 "\t\tt->rx.len = SCMI_MAX_RX_SIZE;\n"
                 "\t\tret = scmi_do_xfer(handle, t);\n"
-                "\t\tif (ret == -ETIMEDOUT)\n"
+                "\t\tif (ret == -ETIMEDOUT) {\n"
+                "\t\t\tmemset(t->tx.buf, 0, sizeof(*msg));\n"
+                "\t\t\tt->rx.len = SCMI_MAX_RX_SIZE;\n"
                 "\t\t\tret = scmi_do_xfer(handle, t);\n"
+                "\t\t}\n"
                 "\t\tif (ret < 0)\n"
                 "\t\t\tbreak;\n"
                 "\n"
@@ -3226,12 +3228,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (WARN_ON_ONCE(tail > pipe->length))\n"
                 "\t\treturn;",
                 "\ttail = le32_to_cpu(*pipe->tail);\n"
-                "\tif (WARN_ON_ONCE(!pipe->length || count > pipe->length))\n"
+                "\tif (WARN_ON_ONCE(!pipe->length || tail >= pipe->length ||\n"
+                "\t\t\t count > pipe->length || offset > pipe->length))\n"
                 "\t\treturn;\n"
-                "\ttail = (tail + offset) % pipe->length;\n"
-                "\n"
-                "\tif (WARN_ON_ONCE(tail >= pipe->length))\n"
-                "\t\treturn;",
+                "\ttail = (u32)(((u64)tail + offset) % pipe->length);",
             ),
             (
                 "\thead = le32_to_cpu(*pipe->head);\n"
@@ -4122,8 +4122,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
         [
             (
                 "\trc = qrtr_endpoint_post(&qdev->ep, data, len);",
-                "\tif (!data || len <= 0) /* COS17_R11_W3_QRTR_SMD_FIX */\n"
-                "\t\treturn -EINVAL;\n"
+                "\tif (!data || len <= 0) { /* COS17_R11_W3_QRTR_SMD_FIX */\n"
+                "\t\tdev_err(qdev->dev, \"invalid ipcrouter packet len=%d\\n\", len);\n"
+                "\t\treturn 0;\n"
+                "\t}\n"
                 "\n"
                 "\trc = qrtr_endpoint_post(&qdev->ep, data, len);",
             ),

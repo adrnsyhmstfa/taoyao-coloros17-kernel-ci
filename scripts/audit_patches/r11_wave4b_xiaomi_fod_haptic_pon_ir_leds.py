@@ -1178,6 +1178,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tstruct pm_qos_request pm_qos_req;\n"
                 "\tunsigned int buf_len = 0;\n"
                 "\tunsigned char glb_state_val = 0;\n"
+                "\tint ret = 0;\n"
                 "\n"
                 "\tmemset(&pm_qos_req, 0, sizeof(pm_qos_req));\n"
                 "\taw_dev_err(aw8622x->dev, \"%s enter\\n\", __func__);\n"
@@ -1195,6 +1196,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t    aw8622x->rtp_cnt >= (unsigned int)aw8622x->rtp_container->len) {\n"
                 "\t\t\taw_dev_err(aw8622x->dev, \"%s:invalid rtp_container/base_addr, break!\\n\",\n"
                 "\t\t\t\t    __func__);\n"
+                "\t\t\tret = -EINVAL;\n"
                 "\t\t\tbreak;\n"
                 "\t\t}\n"
                 "\t\tif (aw8622x->rtp_cnt < (aw8622x->ram.base_addr)) {\n"
@@ -1210,8 +1212,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t} else {\n"
                 "\t\t\tbuf_len = aw8622x->ram.base_addr >> 2;\n"
                 "\t\t}\n"
-                "\t\tif (!buf_len)\n"
+                "\t\tif (!buf_len) {\n"
+                "\t\t\tret = -EINVAL;\n"
                 "\t\t\tbreak;\n"
+                "\t\t}\n"
                 "\t\taw_dev_err(aw8622x->dev, \"%s buf_len = %d\\n\", __func__,\n"
                 "\t\t\t    buf_len);\n"
                 "\t\tif (aw8622x_i2c_writes(aw8622x, AW8622X_REG_RTPDATA,\n"
@@ -1245,13 +1249,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}\n"
                 "\tmutex_unlock(&aw8622x->rtp_lock);\n"
                 "\n"
-                "\tif (aw8622x->play_mode == AW8622X_HAPTIC_RTP_MODE\n"
+                "\tif (!ret && aw8622x->play_mode == AW8622X_HAPTIC_RTP_MODE\n"
                 "\t    && !atomic_read(&aw8622x->exit_in_rtp_loop))\n"
                 "\t\taw8622x_haptic_set_rtp_aei(aw8622x, true);\n"
                 "\n"
                 "\taw_dev_err(aw8622x->dev, \"%s exit\\n\", __func__);\n"
                 "\tpm_qos_remove_request(&pm_qos_req);\n"
-                "\treturn 0;\n"
+                "\treturn ret;\n"
                 "}",
             ),
             (
@@ -1385,7 +1389,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "{\n"
                 "\tstruct pm_qos_request pm_qos_req;\n"
                 "\tconst struct firmware *rtp_file;\n"
-                "\tint ret = -1;\n"
+                "\tint ret = 0;\n"
                 "\tbool irq_disabled = false;\n"
                 "\tunsigned int buf_len = 0;\n"
                 "\tunsigned char osc_int_state = 0;\n"
@@ -1412,6 +1416,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tmutex_lock(&aw8622x->rtp_lock);\n"
                 "\tvfree(aw8622x->rtp_container);\n"
                 "\taw8622x->rtp_container = vmalloc(rtp_file->size + sizeof(int));",
+            ),
+            (
+                "\taw_dev_err(aw8622x->dev, \"%s exit\\n\", __func__);\n"
+                "\treturn 0;",
+                "\taw_dev_err(aw8622x->dev, \"%s exit\\n\", __func__);\n"
+                "\treturn ret;",
             ),
             (
                 "\tdisable_irq(gpio_to_irq(aw8622x->irq_gpio));\n"
@@ -1480,12 +1490,15 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tpm_qos_add_request(&pm_qos_req, PM_QOS_CPU_DMA_LATENCY,\n"
                 "\t\t\t   AW8622X_PM_QOS_VALUE_VB);\n"
                 "\tktime_get_real_ts64(&aw8622x->start);\n"
+                "\taw8622x->end = aw8622x->start;\n"
+                "\tret = 0;\n"
                 "\twhile (1) {\n"
                 "\t\tif (!aw8622x_haptic_rtp_get_fifo_afs(aw8622x)) {\n"
                 "\t\t\tmutex_lock(&aw8622x->rtp_lock);\n"
                 "\t\t\tif (!aw8622x->rtp_container || !aw8622x->ram.base_addr ||\n"
                 "\t\t\t    aw8622x->rtp_container->len <= 0) {\n"
                 "\t\t\t\tmutex_unlock(&aw8622x->rtp_lock);\n"
+                "\t\t\t\tret = -EINVAL;\n"
                 "\t\t\t\tbreak;\n"
                 "\t\t\t}\n"
                 "\t\t\tif (aw8622x->rtp_cnt < (unsigned int)aw8622x->rtp_container->len) {\n"
@@ -1501,6 +1514,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\t}\n"
                 "\t\t\t\tif (!buf_len) {\n"
                 "\t\t\t\t\tmutex_unlock(&aw8622x->rtp_lock);\n"
+                "\t\t\t\t\tret = -EINVAL;\n"
                 "\t\t\t\t\tbreak;\n"
                 "\t\t\t\t}\n"
                 "\t\t\t\taw8622x->rtp_update_flag =\n"
@@ -1511,6 +1525,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\t\t\t\tbuf_len);\n"
                 "\t\t\t\tif ((int)aw8622x->rtp_update_flag < 0) {\n"
                 "\t\t\t\t\tmutex_unlock(&aw8622x->rtp_lock);\n"
+                "\t\t\t\t\tret = -EIO;\n"
                 "\t\t\t\t\tbreak;\n"
                 "\t\t\t\t}\n"
                 "\t\t\t\taw8622x->rtp_cnt += buf_len;\n"
@@ -1786,28 +1801,50 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t aw8622x->cont_drv2_time);",
             ),
             (
+                "\t\t} else if (aw8622x->activate_mode ==\n"
+                "\t\t\t   AW8622X_HAPTIC_ACTIVATE_RAM_LOOP_MODE) {\n"
+                "\t\t\t        aw8622x_haptic_ram_vbat_compensate(aw8622x, true);\n"
+                "\t\t\t\t\taw8622x_haptic_play_effect_seq(aw8622x, true);\n"
+                "\t\t\t       //aw8622x_haptic_play_repeat_seq(aw8622x, true);\n"
+                "\t\t\t/* run ms timer */\n"
                 "\t\t        hrtimer_start(&aw8622x->timer,\n"
                 "\t\t\t              ktime_set(aw8622x->duration / 1000,\n"
                 "\t\t\t\t\t       (aw8622x->duration % 1000) * 1000000),\n"
                 "\t\t\t      HRTIMER_MODE_REL);\n"
-                "\t\t\t\tpm_stay_awake(aw8622x->dev);",
-                "\t\t\tif (aw8622x->duration > 0)\n"
+                "\t\t\t\tpm_stay_awake(aw8622x->dev);\n"
+                "\t\t\t    aw8622x->wk_lock_flag = 1;",
+                "\t\t} else if (aw8622x->activate_mode ==\n"
+                "\t\t\t   AW8622X_HAPTIC_ACTIVATE_RAM_LOOP_MODE) {\n"
+                "\t\t\tif (aw8622x->duration <= 0) {\n"
+                "\t\t\t\tif (aw8622x->wk_lock_flag == 1) {\n"
+                "\t\t\t\t\tpm_relax(aw8622x->dev);\n"
+                "\t\t\t\t\taw8622x->wk_lock_flag = 0;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t} else {\n"
+                "\t\t\t\taw8622x_haptic_ram_vbat_compensate(aw8622x, true);\n"
+                "\t\t\t\taw8622x_haptic_play_effect_seq(aw8622x, true);\n"
                 "\t\t\t\thrtimer_start(&aw8622x->timer,\n"
                 "\t\t\t\t\t      ktime_set(aw8622x->duration / 1000,\n"
                 "\t\t\t\t\t\t\t(aw8622x->duration % 1000) * 1000000),\n"
                 "\t\t\t\t\t      HRTIMER_MODE_REL);\n"
-                "\t\t\tpm_stay_awake(aw8622x->dev);",
+                "\t\t\t\tpm_stay_awake(aw8622x->dev);\n"
+                "\t\t\t\taw8622x->wk_lock_flag = 1;\n"
+                "\t\t\t}",
             ),
             (
+                "\t\t\taw8622x_haptic_cont_config(aw8622x);\n"
+                "\t\t\t\t\t/* run ms timer */\n"
                 "\t\t             hrtimer_start(&aw8622x->timer,\n"
                 "\t\t\t          ktime_set(aw8622x->duration / 1000,\n"
                 "\t\t\t\t\t   (aw8622x->duration % 1000) * 1000000),\n"
                 "\t\t\t      HRTIMER_MODE_REL);",
-                "\t\t\tif (aw8622x->duration > 0)\n"
+                "\t\t\tif (aw8622x->duration > 0) {\n"
+                "\t\t\t\taw8622x_haptic_cont_config(aw8622x);\n"
                 "\t\t\t\thrtimer_start(&aw8622x->timer,\n"
                 "\t\t\t\t\t      ktime_set(aw8622x->duration / 1000,\n"
                 "\t\t\t\t\t\t\t(aw8622x->duration % 1000) * 1000000),\n"
-                "\t\t\t\t\t      HRTIMER_MODE_REL);",
+                "\t\t\t\t\t      HRTIMER_MODE_REL);\n"
+                "\t\t\t}",
             ),
             (
                 "\tret = timed_output_dev_register(&(aw8622x->vib_dev));\n"
@@ -2352,6 +2389,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tunsigned int buf_len = 0;\n"
                 "\tbool rtp_start = true;\n"
                 "\tbool irq_disabled = false;\n"
+                "\tbool rtp_err = false;\n"
                 "\n"
                 "\tmemset(&pm_qos_req, 0, sizeof(pm_qos_req));\n"
                 "\tpr_debug(\"%s: enter\\n\", __func__);\n"
@@ -2370,8 +2408,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t       !atomic_read(&aw8624->exit_in_rtp_loop)) {\n"
                 "\t\tif (!aw8624_rtp || !aw8624->ram.base_addr ||\n"
                 "\t\t    aw8624_rtp->len <= 0 ||\n"
-                "\t\t    aw8624->rtp_cnt >= (unsigned int)aw8624_rtp->len)\n"
+                "\t\t    aw8624->rtp_cnt >= (unsigned int)aw8624_rtp->len) {\n"
+                "\t\t\trtp_err = true;\n"
                 "\t\t\tbreak;\n"
+                "\t\t}\n"
                 "\t\tif (rtp_start) {\n"
                 "\t\t\tif ((aw8624_rtp->len - aw8624->rtp_cnt) <\n"
                 "\t\t\t    aw8624->ram.base_addr)\n"
@@ -2418,7 +2458,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tenable_irq(gpio_to_irq(aw8624->irq_gpio));\n"
                 "\t\taw8624->irq_sts_flag = 1;\n"
                 "\t}\n"
-                "\tif (aw8624->play_mode == AW8624_HAPTIC_RTP_MODE\n"
+                "\tif (!rtp_err && aw8624->play_mode == AW8624_HAPTIC_RTP_MODE\n"
                 "\t    && !atomic_read(&aw8624->exit_in_rtp_loop)) {\n"
                 "\t\taw8624_haptic_set_rtp_aei(aw8624, true);\n"
                 "\t}\n"
@@ -2560,6 +2600,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tpm_qos_add_request(&pm_qos_req, PM_QOS_CPU_DMA_LATENCY,\n"
                 "\t\t\t   PM_QOS_VALUE_VB);\n"
                 "\tktime_get_real_ts64(&aw8624->start);\n"
+                "\taw8624->end = aw8624->start;\n"
+                "\tret = 0;\n"
                 "\twhile (1) {\n"
                 "\t\tif (!aw8624_haptic_rtp_get_fifo_afi(aw8624)) {\n"
                 "\t\t\tpr_info\n"
@@ -2569,6 +2611,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tif (!aw8624_rtp || !aw8624->ram.base_addr ||\n"
                 "\t\t\t    aw8624_rtp->len <= 0) {\n"
                 "\t\t\t\tmutex_unlock(&aw8624->rtp_lock);\n"
+                "\t\t\t\tret = -EINVAL;\n"
                 "\t\t\t\tbreak;\n"
                 "\t\t\t}\n"
                 "\t\t\tif (aw8624->rtp_cnt < (unsigned int)aw8624_rtp->len) {\n"
@@ -2579,10 +2622,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\t\tbuf_len = (aw8624->ram.base_addr >> 2);\n"
                 "\t\t\t\tif (!buf_len) {\n"
                 "\t\t\t\t\tmutex_unlock(&aw8624->rtp_lock);\n"
+                "\t\t\t\t\tret = -EINVAL;\n"
                 "\t\t\t\t\tbreak;\n"
                 "\t\t\t\t}\n"
                 "\t\t\t\tif (aw8624->timeval_flags == 1) {\n"
                 "\t\t\t\t\tktime_get_real_ts64(&aw8624->start);\n"
+                "\t\t\t\t\taw8624->end = aw8624->start;\n"
                 "\t\t\t\t\taw8624->timeval_flags = 0;\n"
                 "\t\t\t\t}\n"
                 "\t\t\t\tif (aw8624_i2c_writes(aw8624, AW8624_REG_RTP_DATA,\n"
@@ -2590,6 +2635,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\t\t\t\t\t    rtp_cnt],\n"
                 "\t\t\t\t\t\t  buf_len) < 0) {\n"
                 "\t\t\t\t\tmutex_unlock(&aw8624->rtp_lock);\n"
+                "\t\t\t\t\tret = -EIO;\n"
                 "\t\t\t\t\tbreak;\n"
                 "\t\t\t\t}\n"
                 "\t\t\t\taw8624->rtp_cnt += buf_len;\n"
@@ -2792,17 +2838,33 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tAW8624_BIT_SYSINTM_DONE_OFF);",
             ),
             (
+                "\t\t} else if (aw8624->activate_mode ==\n"
+                "\t\t\t   AW8624_HAPTIC_ACTIVATE_RAM_LOOP_MODE) {\n"
+                "\t\t\taw8624_haptic_ram_vbat_comp(aw8624, true);\n"
+                "\t\t\taw8624_haptic_play_effect_seq(aw8624, true);\n"
                 "\t\t\thrtimer_start(&aw8624->timer,\n"
                 "\t\t\t\t      ktime_set(aw8624->duration / 1000,\n"
                 "\t\t\t\t\t\t(aw8624->duration % 1000) *\n"
                 "\t\t\t\t\t\t1000000), HRTIMER_MODE_REL);\n"
-                "\t\t\tpm_stay_awake(aw8624->dev);",
-                "\t\t\tif (aw8624->duration > 0)\n"
+                "\t\t\tpm_stay_awake(aw8624->dev);\n"
+                "\t\t\taw8624->wk_lock_flag = 1;",
+                "\t\t} else if (aw8624->activate_mode ==\n"
+                "\t\t\t   AW8624_HAPTIC_ACTIVATE_RAM_LOOP_MODE) {\n"
+                "\t\t\tif (aw8624->duration <= 0) {\n"
+                "\t\t\t\tif (aw8624->wk_lock_flag == 1) {\n"
+                "\t\t\t\t\tpm_relax(aw8624->dev);\n"
+                "\t\t\t\t\taw8624->wk_lock_flag = 0;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t} else {\n"
+                "\t\t\t\taw8624_haptic_ram_vbat_comp(aw8624, true);\n"
+                "\t\t\t\taw8624_haptic_play_effect_seq(aw8624, true);\n"
                 "\t\t\t\thrtimer_start(&aw8624->timer,\n"
                 "\t\t\t\t\t      ktime_set(aw8624->duration / 1000,\n"
                 "\t\t\t\t\t\t\t(aw8624->duration % 1000) *\n"
                 "\t\t\t\t\t\t\t1000000), HRTIMER_MODE_REL);\n"
-                "\t\t\tpm_stay_awake(aw8624->dev);",
+                "\t\t\t\tpm_stay_awake(aw8624->dev);\n"
+                "\t\t\t\taw8624->wk_lock_flag = 1;\n"
+                "\t\t\t}",
             ),
             (
                 "\t\t\taw8624_haptic_cont(aw8624);\n"
@@ -2810,12 +2872,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\t      ktime_set(aw8624->duration / 1000,\n"
                 "\t\t\t\t\t\t(aw8624->duration % 1000) *\n"
                 "\t\t\t\t\t\t1000000), HRTIMER_MODE_REL);",
-                "\t\t\taw8624_haptic_cont(aw8624);\n"
-                "\t\t\tif (aw8624->duration > 0)\n"
+                "\t\t\tif (aw8624->duration > 0) {\n"
+                "\t\t\t\taw8624_haptic_cont(aw8624);\n"
                 "\t\t\t\thrtimer_start(&aw8624->timer,\n"
                 "\t\t\t\t\t      ktime_set(aw8624->duration / 1000,\n"
                 "\t\t\t\t\t\t\t(aw8624->duration % 1000) *\n"
-                "\t\t\t\t\t\t\t1000000), HRTIMER_MODE_REL);",
+                "\t\t\t\t\t\t\t1000000), HRTIMER_MODE_REL);\n"
+                "\t\t\t}",
             ),
             (
                 "\t\t\t\tif (!aw8624_rtp) {\n"
@@ -3305,6 +3368,40 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t   &databuf[4], &databuf[5]) == 6) {",
             ),
             (
+                "struct aw8624 *g_aw8624;",
+                "struct aw8624 *g_aw8624;\n"
+                "static bool aw8624_misc_registered;",
+            ),
+            (
+                "static struct miscdevice aw8624_haptic_misc = {\n"
+                "\t.minor = MISC_DYNAMIC_MINOR,\n"
+                "\t.name = AW8624_HAPTIC_NAME,\n"
+                "\t.fops = &fops,\n"
+                "};",
+                "static struct miscdevice aw8624_haptic_misc = {\n"
+                "\t.minor = MISC_DYNAMIC_MINOR,\n"
+                "\t.name = AW8624_HAPTIC_NAME,\n"
+                "\t.fops = &fops,\n"
+                "};\n"
+                "\n"
+                "void aw8624_haptic_misc_exit(void)\n"
+                "{\n"
+                "\tif (aw8624_misc_registered) {\n"
+                "\t\tmisc_deregister(&aw8624_haptic_misc);\n"
+                "\t\taw8624_misc_registered = false;\n"
+                "\t}\n"
+                "\tg_aw8624 = NULL;\n"
+                "}",
+            ),
+            (
+                "\tpr_info(\"%s: exit\\n\", __func__);\n"
+                "\treturn 0;\n"
+                "}",
+                "\tpr_info(\"%s: exit\\n\", __func__);\n"
+                "\treturn ret;\n"
+                "}",
+            ),
+            (
                 "\tret = misc_register(&aw8624_haptic_misc);\n"
                 "\tif (ret) {\n"
                 "\t\tdev_err(aw8624->dev, \"%s: misc fail: %d\\n\", __func__, ret);\n"
@@ -3315,12 +3412,28 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tg_aw8624 = NULL;\n"
                 "\t\tdev_err(aw8624->dev, \"%s: misc fail: %d\\n\", __func__, ret);\n"
                 "\t\treturn ret;\n"
-                "\t}",
+                "\t}\n"
+                "\taw8624_misc_registered = true;",
             ),
             (
                 "\taw8624->f0_value = 20000 / aw8624->info.f0_pre + 1;",
                 "\tif (aw8624->info.f0_pre)\n"
                 "\t\taw8624->f0_value = 20000 / aw8624->info.f0_pre + 1;",
+            ),
+        ],
+    )
+
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "drivers/input/misc/aw8622x_haptic/aw8624.h",
+        "/* COS17_R11_1_AW8624_MISC_EXIT */",
+        "aw8624.h declare aw8624_haptic_misc_exit() for aw_haptic.c",
+        [
+            (
+                "extern struct attribute_group aw8624_vibrator_attribute_group;",
+                "extern struct attribute_group aw8624_vibrator_attribute_group;\n"
+                "extern void aw8624_haptic_misc_exit(void); /* COS17_R11_1_AW8624_MISC_EXIT */",
             ),
         ],
     )
@@ -3689,6 +3802,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\thrtimer_cancel(&awinic->aw8624->timer);\n"
                 "\t\tcancel_work_sync(&awinic->aw8624->rtp_work);\n"
                 "\t\tcancel_work_sync(&awinic->aw8624->vibrator_work);\n"
+                "\t\taw8624_haptic_misc_exit();\n"
                 "\t\tsysfs_remove_group(&i2c->dev.kobj,\n"
                 "\t\t\t\t   &aw8624_vibrator_attribute_group);\n"
                 "\t\tmutex_destroy(&awinic->aw8624->lock);\n"
@@ -3817,6 +3931,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tif (!awinic->enable_pin_control && gpio_is_valid(awinic->aw8624->reset_gpio))\n"
                 "\t\t\tdevm_gpio_free(&i2c->dev, awinic->aw8624->reset_gpio);\n"
                 "\t\tdevice_init_wakeup(awinic->aw8624->dev, false);\n"
+                "\t\taw8624_haptic_misc_exit();\n"
                 "\t\tmutex_destroy(&awinic->aw8624->lock);\n"
                 "\t\tmutex_destroy(&awinic->aw8624->rtp_lock);\n"
                 "\t\tif (awinic->aw8624->haptic_audio.timer.function)\n"
@@ -5244,10 +5359,20 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tfor (k_attr = 0; k_attr < ARRAY_SIZE(qti_flash_led_attrs); k_attr++)\n"
                 "\t\t\tsysfs_remove_file(&led->snode[j].cdev.dev->kobj,\n"
                 "\t\t\t\t&qti_flash_led_attrs[k_attr].attr);\n"
+                "\t\tif (led->snode[j].cdev.dev && led->snode[j].cdev.dev->of_node) {\n"
+                "\t\t\tof_node_put(led->snode[j].cdev.dev->of_node);\n"
+                "\t\t\tled->snode[j].cdev.dev->of_node = NULL;\n"
+                "\t\t}\n"
                 "\t\tdevm_led_classdev_unregister(&led->pdev->dev, &led->snode[j].cdev);\n"
                 "\t}\n"
-                "\twhile (--i >= 0)\n"
+                "\twhile (--i >= 0) {\n"
+                "\t\tif (led->fnode[i].fdev.led_cdev.dev &&\n"
+                "\t\t    led->fnode[i].fdev.led_cdev.dev->of_node) {\n"
+                "\t\t\tof_node_put(led->fnode[i].fdev.led_cdev.dev->of_node);\n"
+                "\t\t\tled->fnode[i].fdev.led_cdev.dev->of_node = NULL;\n"
+                "\t\t}\n"
                 "\t\tled_classdev_flash_unregister(&led->fnode[i].fdev);\n"
+                "\t}\n"
                 "\tp_torch = NULL;\n"
                 "\tp_switch = NULL;\n"
                 "\tflashlight_num_fnodes_torch = 0;\n"
@@ -5337,11 +5462,21 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\tsysfs_remove_file(&led->snode[i].cdev.dev->kobj,\n"
                 "\t\t\t\t\t&qti_flash_led_attrs[j].attr);\n"
                 "\t\t}\n"
+                "\t\tif (led->snode[i].cdev.dev && led->snode[i].cdev.dev->of_node) {\n"
+                "\t\t\tof_node_put(led->snode[i].cdev.dev->of_node);\n"
+                "\t\t\tled->snode[i].cdev.dev->of_node = NULL;\n"
+                "\t\t}\n"
                 "\t\tdevm_led_classdev_unregister(&led->pdev->dev, &led->snode[i].cdev);\n"
                 "\t}\n"
                 "\n"
-                "\tfor (i = 0; i < led->num_fnodes; i++)\n"
+                "\tfor (i = 0; i < led->num_fnodes; i++) {\n"
+                "\t\tif (led->fnode[i].fdev.led_cdev.dev &&\n"
+                "\t\t    led->fnode[i].fdev.led_cdev.dev->of_node) {\n"
+                "\t\t\tof_node_put(led->fnode[i].fdev.led_cdev.dev->of_node);\n"
+                "\t\t\tled->fnode[i].fdev.led_cdev.dev->of_node = NULL;\n"
+                "\t\t}\n"
                 "\t\tled_classdev_flash_unregister(&led->fnode[i].fdev);\n"
+                "\t}\n"
                 "\n"
                 "\tp_torch = NULL;\n"
                 "\tp_switch = NULL;\n"
@@ -5584,9 +5719,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\treturn rc;",
                 "err_out:\n"
                 "\tfor (j = 0; j <= i; j++) {\n"
-                "\t\tif (j < i && chip->leds[j].cdev.dev) {\n"
-                "\t\t\tif (pwm_get_output_type_supported(chip->leds[j].pwm_dev)\n"
-                "\t\t\t\t\t& PWM_OUTPUT_MODULATED)\n"
+                "\t\tif (!IS_ERR_OR_NULL(chip->leds[j].cdev.dev)) {\n"
+                "\t\t\tif (j < i &&\n"
+                "\t\t\t    (pwm_get_output_type_supported(chip->leds[j].pwm_dev)\n"
+                "\t\t\t\t\t& PWM_OUTPUT_MODULATED))\n"
                 "\t\t\t\tsysfs_remove_files(&chip->leds[j].cdev.dev->kobj,\n"
                 "\t\t\t\t\t\tbreath_attrs);\n"
                 "\t\t\tdevm_led_classdev_unregister(chip->dev,\n"

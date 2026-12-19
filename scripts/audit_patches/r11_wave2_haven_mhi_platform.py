@@ -1712,7 +1712,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tdev_err(dev, \"Could not read vmid: %d\\n\", ret);\n"
                 "\t\tof_node_put(node);\n"
                 "\t\treturn ret;\n"
-                "\t}",
+                "\t}\n"
+                "\tof_node_put(node);",
             ),
             (
                 "\t\t/* Query RM for available resources */\n"
@@ -3238,12 +3239,16 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (ret)\n"
                 "\t\tgoto error_ev_cfg;\n"
                 "\n"
-                "\tfor (i = 0; i < mhi_cntrl->max_chan; i++) {\n"
-                "\t\tif (mhi_cntrl->mhi_chan[i].er_index >= mhi_cntrl->total_ev_rings) {\n"
-                "\t\t\tkfree(mhi_cntrl->mhi_event);\n"
-                "\t\t\tmhi_cntrl->mhi_event = NULL;\n"
-                "\t\t\tret = -EINVAL;\n"
-                "\t\t\tgoto error_ev_cfg;\n"
+                "\t{\n"
+                "\t\tu32 ch;\n"
+                "\n"
+                "\t\tfor (ch = 0; ch < mhi_cntrl->max_chan; ch++) {\n"
+                "\t\t\tif (mhi_cntrl->mhi_chan[ch].er_index >= mhi_cntrl->total_ev_rings) {\n"
+                "\t\t\t\tkfree(mhi_cntrl->mhi_event);\n"
+                "\t\t\t\tmhi_cntrl->mhi_event = NULL;\n"
+                "\t\t\t\tret = -EINVAL;\n"
+                "\t\t\t\tgoto error_ev_cfg;\n"
+                "\t\t\t}\n"
                 "\t\t}\n"
                 "\t}",
             ),
@@ -4733,7 +4738,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (ret) {\n"
                 "\t\tdev_err(dev, \"%s: Error populating children\\n\", __func__);\n"
                 "#if IS_ENABLED(CONFIG_SERIAL_MSM_GENI_CONSOLE)\n"
+                "#ifdef CONFIG_FASTBOOT_CMD_CTRL_UART\n"
+                "\t\tif (is_early_cons_enabled)\n"
+                "\t\t\tgeni_se_rmv_ab_ib(geni_se_dev, &geni_se_dev->wrapper_rsc);\n"
+                "#else\n"
                 "\t\tgeni_se_rmv_ab_ib(geni_se_dev, &geni_se_dev->wrapper_rsc);\n"
+                "#endif\n"
                 "#endif\n"
                 "\t\tipc_log_context_destroy(geni_se_dev->log_ctx);\n"
                 "\t\treturn ret;\n"
@@ -5127,13 +5137,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}",
                 "exit_err:\n"
                 "\tif (!success) {\n"
+                "\t\tsps_device_de_init();\n"
                 "#ifdef CONFIG_SPS_SUPPORT_BAMDMA\n"
                 "\t\tif (bamdma_props.periph_virt_addr)\n"
                 "\t\t\tiounmap(bamdma_props.periph_virt_addr);\n"
                 "\t\tif (bamdma_props.virt_addr)\n"
                 "\t\t\tiounmap(bamdma_props.virt_addr);\n"
                 "#endif\n"
-                "\t\tsps_device_de_init();\n"
                 "\t\treturn SPS_ERROR;\n"
                 "\t}",
             ),
@@ -6728,8 +6738,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\treturn ret;\n"
                 "\t}\n"
                 "\tlog_event_dbg(\"%s: pipe connection[%d] success\\n\", __func__, idx);\n"
-                "\tpipe_connect->enabled = true;\n"
                 "\tspin_lock_irqsave(&ctx->usb_bam_lock, flags);\n"
+                "\tpipe_connect->enabled = true;\n"
                 "\tctx->pipes_enabled_per_bam += 1;\n"
                 "\tspin_unlock_irqrestore(&ctx->usb_bam_lock, flags);",
             ),
@@ -6927,8 +6937,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\treturn ret;\n"
                 "\t}\n"
                 "\n"
-                "\tpipe_connect->enabled = false;\n"
                 "\tspin_lock_irqsave(&ctx->usb_bam_lock, flags);\n"
+                "\tpipe_connect->enabled = false;\n"
                 "\tif (!ctx->pipes_enabled_per_bam) {\n"
                 "\t\tlog_event_err(\"%s: wrong pipes enabled counter for bam_type=%d\\n\",\n"
                 "\t\t\t__func__, bam_type);\n"

@@ -1245,7 +1245,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tsizeof(struct smq_node) * 2));\n"
                 "\tif (num_blocks <= 0) {\n"
                 "\t\terr = SMQ_EBADPARM;",
-                "\tif ((size_t)(pb - (uint8_t *)pb_orig) >= (size_t)size || size <= 0) {\n"
+                "\tif (size <= 0 || (size_t)(pb - (uint8_t *)pb_orig) >= (size_t)size) {\n"
                 "\t\terr = SMQ_EBADPARM;\n"
                 "\t\tgoto bail;\n"
                 "\t}\n"
@@ -1269,7 +1269,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tsizeof(struct smq_node) * 2));\n"
                 "\tif (num_blocks <= 0) {\n"
                 "\t\terr = SMQ_ENOMEMORY;",
-                "\tif ((size_t)(pb - (uint8_t *)pb_orig) >= (size_t)size || size <= 0) {\n"
+                "\tif (size <= 0 || (size_t)(pb - (uint8_t *)pb_orig) >= (size_t)size) {\n"
                 "\t\terr = SMQ_ENOMEMORY;\n"
                 "\t\tgoto bail;\n"
                 "\t}\n"
@@ -1291,11 +1291,16 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tqcom_smem_state_update_bits(rdbgdata->out.smem_state,\n"
                 "\t\t\t\tBIT(rdbgdata->out.smem_bit+offset), val);",
                 "\tif (IS_ERR_OR_NULL(rdbgdata->out.smem_state) ||\n"
-                "\t\t(rdbgdata->out.smem_bit + offset) >= 32)\n"
+                "\t    rdbgdata->out.smem_bit >= 32)\n"
                 "\t\treturn;\n"
+                "\tif (offset >= 32 - rdbgdata->out.smem_bit)\n"
+                "\t\toffset = 0;\n"
                 "\tval = (registers[offset]) ^ (BIT(rdbgdata->out.smem_bit+offset));\n"
                 "\tqcom_smem_state_update_bits(rdbgdata->out.smem_state,\n"
-                "\t\t\t\tBIT(rdbgdata->out.smem_bit+offset), val);",
+                "\t\t\t\tBIT(rdbgdata->out.smem_bit+offset), val);\n"
+                "\tregisters[offset] = val;\n"
+                "\trdbgdata->gpio_out_offset = (offset + 1) % (32 - rdbgdata->out.smem_bit);\n"
+                "\treturn;",
             ),
             # rdbg_open: minor bounds, irq validity, free_irq in smq_bail
             (
@@ -1389,6 +1394,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\terr = smq_receive(&(rdbgdata->consumer_smrb), &p_sent_buffer,\n"
                 "\t\t\t&nsize, &more);\n"
                 "\tif (err != SMQ_SUCCESS || nsize <= 0) {\n"
+                "\t\tif (err == SMQ_SUCCESS && p_sent_buffer)\n"
+                "\t\t\tsmq_free(&(rdbgdata->consumer_smrb), p_sent_buffer);\n"
                 "\t\tdev_err(rdbgdata->device, \"%s: Error in smq_recv(). Err code = %d\\n\",\n"
                 "\t\t\t__func__, err);\n"
                 "\t\terr = -ENODATA;\n"
@@ -2119,6 +2126,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (rc) {\n"
                 "\t\tpr_err(\"sps_connect() fail pipe_handle=0x%lx, rc = %d\\n\",\n"
                 "\t\t\t(uintptr_t)sps_pipe_info, rc);\n"
+                "\t\tsps_disconnect(pce_dev->ce_bam_info.consumer.pipe);\n"
                 "\t\treturn rc;\n"
                 "\t}",
             ),
@@ -2491,7 +2499,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
         "/* COS17_R11_W1A_QCEDEV_FIX */",
         "qcedev.c BW ref underflow, sha/cipher OOB & overflow, HMAC alg guard, probe/remove & debugfs fixes",
         [
-            # qcedev_ce_high_bw_req: guard refcount underflow
+            # qcedev_ce_high_bw_req: return int & guard refcount underflow
+            (
+                "static void qcedev_ce_high_bw_req(struct qcedev_control *podev,\n"
+                "\t\t\t\t\t\t\tbool high_bw_req)",
+                "static int qcedev_ce_high_bw_req(struct qcedev_control *podev,\n"
+                "\t\t\t\t\t\t\tbool high_bw_req)",
+            ),
             (
                 "\t} else {\n"
                 "\t\tif (podev->high_bw_req_count == 1) {\n"
@@ -2500,7 +2514,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\tgoto exit_unlock_mutex;\n"
                 "\t\t}\n"
                 "\t\tpodev->high_bw_req_count--;\n"
-                "\t}",
+                "\t}\n"
+                "\n"
+                "exit_unlock_mutex:\n"
+                "\tmutex_unlock(&qcedev_sent_bw_req);",
                 "\t} else { /* COS17_R11_W1A_QCEDEV_FIX */\n"
                 "\t\tif (podev->high_bw_req_count == 0)\n"
                 "\t\t\tgoto exit_unlock_mutex;\n"
@@ -2510,7 +2527,11 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\tgoto exit_unlock_mutex;\n"
                 "\t\t}\n"
                 "\t\tpodev->high_bw_req_count--;\n"
-                "\t}",
+                "\t}\n"
+                "\n"
+                "exit_unlock_mutex:\n"
+                "\tmutex_unlock(&qcedev_sent_bw_req);\n"
+                "\treturn ret;",
             ),
             # qcedev_minor_to_control: return &qce_dev[i] instead of [n]
             (
@@ -2760,8 +2781,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tqcedev_ce_high_bw_req(podev, true);",
                 "\tif (cmd != QCEDEV_IOCTL_MAP_BUF_REQ &&\n"
                 "\t\tcmd != QCEDEV_IOCTL_UNMAP_BUF_REQ) {\n"
-                "\t\tqcedev_ce_high_bw_req(podev, true);\n"
-                "\t\tbw_req_held = true;\n"
+                "\t\tif (!qcedev_ce_high_bw_req(podev, true))\n"
+                "\t\t\tbw_req_held = true;\n"
                 "\t}",
             ),
             (
@@ -2923,10 +2944,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tqcedev_mem_delete_client(podev->mem_client);\n"
                 "\t\tpodev->mem_client = NULL;\n"
                 "\t}\n"
-                "\tqcedev_ce_high_bw_req(podev, true);\n"
-                "\tif (podev->qce)\n"
-                "\t\tqce_close(podev->qce);\n"
-                "\tqcedev_ce_high_bw_req(podev, false);\n"
+                "\t{\n"
+                "\t\tint bw_ret = qcedev_ce_high_bw_req(podev, true);\n"
+                "\t\tif (podev->qce)\n"
+                "\t\t\tqce_close(podev->qce);\n"
+                "\t\tif (!bw_ret)\n"
+                "\t\t\tqcedev_ce_high_bw_req(podev, false);\n"
+                "\t}\n"
                 "\n"
                 "\tif (!IS_ERR_OR_NULL(podev->icc_path))\n"
                 "\t\ticc_put(podev->icc_path);\n"
@@ -2957,7 +2981,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\treturn rc;",
                 "\t_debug_dent = debugfs_create_dir(\"qcedev\", NULL);\n"
                 "\tif (IS_ERR_OR_NULL(_debug_dent)) {\n"
-                "\t\trc = IS_ERR(_debug_dent) ? PTR_ERR(_debug_dent) : 0;\n"
+                "\t\trc = IS_ERR(_debug_dent) ? PTR_ERR(_debug_dent) : (IS_ENABLED(CONFIG_DEBUG_FS) ? -ENOMEM : 0);\n"
                 "\t\tpr_debug(\"qcedev debugfs_create_dir fail, error %d\\n\", rc);\n"
                 "\t\t_debug_dent = NULL;\n"
                 "\t\treturn rc;\n"
@@ -2968,7 +2992,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tdent = debugfs_create_file(name, 0644, _debug_dent,\n"
                 "\t\t\t&_debug_qcedev, &_debug_stats_ops);\n"
                 "\tif (IS_ERR_OR_NULL(dent)) {\n"
-                "\t\trc = IS_ERR(dent) ? PTR_ERR(dent) : 0;\n"
+                "\t\trc = IS_ERR(dent) ? PTR_ERR(dent) : (IS_ENABLED(CONFIG_DEBUG_FS) ? -ENOMEM : 0);\n"
                 "\t\tpr_debug(\"qcedev debugfs_create_file fail, error %d\\n\", rc);\n"
                 "\t\tgoto err;\n"
                 "\t}\n"
@@ -3188,6 +3212,15 @@ def apply(kroot: str, patch_file: Callable) -> None:
             ),
             # _qcrypto_process_aead: underflow/overflow guards, safe asg init, free rctx->adata on fail
             (
+                "\tqreq.flags = cipher_ctx->flags;\n"
+                "\n"
+                "\tif (qreq.mode == QCE_MODE_CCM) {",
+                "\tqreq.flags = cipher_ctx->flags;\n"
+                "\trctx->adata = NULL;\n"
+                "\n"
+                "\tif (qreq.mode == QCE_MODE_CCM) {",
+            ),
+            (
                 "\t\tif (qreq.dir == QCE_ENCRYPT)\n"
                 "\t\t\tqreq.cryptlen = req->cryptlen;\n"
                 "\t\telse\n"
@@ -3292,7 +3325,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t}\n"
                 "\t}\n"
                 "\tret =  qce_aead_req(pengine->qce, &qreq);\n"
-                "\tif (ret && rctx->adata) {\n"
+                "\tif (ret && qreq.mode == QCE_MODE_CCM && rctx->adata) {\n"
                 "\t\tkzfree(rctx->adata);\n"
                 "\t\trctx->adata = NULL;\n"
                 "\t}\n"
@@ -3599,7 +3632,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\treturn rc;",
                 "\t_debug_dent = debugfs_create_dir(\"qcrypto\", NULL);\n"
                 "\tif (IS_ERR_OR_NULL(_debug_dent)) {\n"
-                "\t\trc = IS_ERR(_debug_dent) ? PTR_ERR(_debug_dent) : 0;\n"
+                "\t\trc = IS_ERR(_debug_dent) ? PTR_ERR(_debug_dent) : (IS_ENABLED(CONFIG_DEBUG_FS) ? -ENOMEM : 0);\n"
                 "\t\tpr_debug(\"qcrypto debugfs_create_dir fail, error %d\\n\", rc);\n"
                 "\t\t_debug_dent = NULL;\n"
                 "\t\treturn rc;\n"
@@ -3610,7 +3643,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tdent = debugfs_create_file(name, 0644, _debug_dent,\n"
                 "\t\t\t\t&_debug_qcrypto, &_debug_stats_ops);\n"
                 "\tif (IS_ERR_OR_NULL(dent)) {\n"
-                "\t\trc = IS_ERR(dent) ? PTR_ERR(dent) : 0;\n"
+                "\t\trc = IS_ERR(dent) ? PTR_ERR(dent) : (IS_ENABLED(CONFIG_DEBUG_FS) ? -ENOMEM : 0);\n"
                 "\t\tpr_debug(\"qcrypto debugfs_create_file fail, error %d\\n\", rc);\n"
                 "\t\tgoto err;\n"
                 "\t}\n"
