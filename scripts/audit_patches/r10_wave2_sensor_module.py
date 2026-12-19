@@ -998,7 +998,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\n"
                 "\t/*\n",
                 "\tif ((!read_cfg->num_byte) || (read_cfg->num_byte > CCI_I2C_MAX_READ) ||\n"
-                "\t\t(read_cfg->data_type <= CAMERA_SENSOR_I2C_TYPE_INVALID) ||\n"
                 "\t\t(read_cfg->data_type >= CAMERA_SENSOR_I2C_TYPE_MAX)) {\n"
                 "\t\tCAM_ERR(CAM_CCI, \"Invalid read num_byte %u or data_type %d\",\n"
                 "\t\t\tread_cfg->num_byte, read_cfg->data_type);\n"
@@ -1009,6 +1008,18 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tread_bytes = read_cfg->num_byte;\n"
                 "\n"
                 "\t/*\n",
+            ),
+            (
+                "\t\tif (read_bytes >= CCI_I2C_MAX_BYTE_COUNT) {\n"
+                "\t\t\tread_cfg->addr += (CCI_I2C_MAX_BYTE_COUNT /\n"
+                "\t\t\t\tread_cfg->data_type);\n",
+                "\t\tif (read_bytes >= CCI_I2C_MAX_BYTE_COUNT) {\n"
+                "\t\t\tif (read_cfg->data_type <= CAMERA_SENSOR_I2C_TYPE_INVALID) {\n"
+                "\t\t\t\trc = -EINVAL;\n"
+                "\t\t\t\tgoto ERROR;\n"
+                "\t\t\t}\n"
+                "\t\t\tread_cfg->addr += (CCI_I2C_MAX_BYTE_COUNT /\n"
+                "\t\t\t\tread_cfg->data_type);\n",
             ),
             (
                 "\tif (!cci_dev || !c_ctrl) {\n"
@@ -1281,7 +1292,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}\n"
                 "\n"
                 "\treturn i;\n",
-                "\tfor (i = 0; i < csiphy_dev->acquire_count; i++) { /* COS17_R10_W2_CAM_CSIPHY_CORE_FIX */\n"
+                "\tfor (i = 0; i < csiphy_dev->session_max_device_support &&\n"
+                "\t\ti < CSIPHY_MAX_INSTANCES_PER_PHY; i++) { /* COS17_R10_W2_CAM_CSIPHY_CORE_FIX */\n"
                 "\t\tif (dev_handle ==\n"
                 "\t\t\tcsiphy_dev->csiphy_info[i].hdl_data.device_hdl)\n"
                 "\t\t\treturn i;\n"
@@ -1888,6 +1900,14 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tif (rc) {\n"
                 "\t\t\tvfree(e_ctrl->cal_data.map);\n"
                 "\t\t\te_ctrl->cal_data.map = NULL;\n"
+                "\t\t\te_ctrl->cal_data.num_map = 0;\n"
+                "\t\t\te_ctrl->cal_data.num_data = 0;\n"
+                "\t\t\tkfree(power_info->power_setting);\n"
+                "\t\t\tkfree(power_info->power_down_setting);\n"
+                "\t\t\tpower_info->power_setting = NULL;\n"
+                "\t\t\tpower_info->power_down_setting = NULL;\n"
+                "\t\t\tpower_info->power_setting_size = 0;\n"
+                "\t\t\tpower_info->power_down_setting_size = 0;\n"
                 "\t\t\treturn rc;\n"
                 "\t\t}\n"
                 "\n"
@@ -1901,6 +1921,14 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tCAM_ERR(CAM_EEPROM, \"Failed to get cpu buf\");\n"
                 "\t\t\tvfree(e_ctrl->cal_data.map);\n"
                 "\t\t\te_ctrl->cal_data.map = NULL;\n"
+                "\t\t\te_ctrl->cal_data.num_map = 0;\n"
+                "\t\t\te_ctrl->cal_data.num_data = 0;\n"
+                "\t\t\tkfree(power_info->power_setting);\n"
+                "\t\t\tkfree(power_info->power_down_setting);\n"
+                "\t\t\tpower_info->power_setting = NULL;\n"
+                "\t\t\tpower_info->power_down_setting = NULL;\n"
+                "\t\t\tpower_info->power_setting_size = 0;\n"
+                "\t\t\tpower_info->power_down_setting_size = 0;\n"
                 "\t\t\treturn rc;\n"
                 "\t\t}\n",
             ),
@@ -1908,11 +1936,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\tmap[num_map + 1].saddr = i2c_info->slave_addr;\n"
                 "\t\t\t\trc = cam_eeprom_update_slaveInfo(e_ctrl,\n"
                 "\t\t\t\t\tcmd_buf);\n",
-                "\t\t\t\tif (num_map + 1 >= (MSM_EEPROM_MAX_MEM_MAP_CNT *\n"
-                "\t\t\t\t\tMSM_EEPROM_MEMORY_MAP_MAX_SIZE)) {\n"
-                "\t\t\t\t\trc = -EINVAL;\n"
-                "\t\t\t\t\tgoto end;\n"
-                "\t\t\t\t}\n"
                 "\t\t\t\tmap[num_map + 1].saddr = i2c_info->slave_addr;\n"
                 "\t\t\t\trc = cam_eeprom_update_slaveInfo(e_ctrl,\n"
                 "\t\t\t\t\tcmd_buf);\n"
@@ -1960,6 +1983,14 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "end:\n"
                 "\tvfree(e_ctrl->cal_data.map);\n"
                 "\te_ctrl->cal_data.map = NULL;\n"
+                "\te_ctrl->cal_data.num_map = 0;\n"
+                "\te_ctrl->cal_data.num_data = 0;\n"
+                "\tkfree(power_info->power_setting);\n"
+                "\tkfree(power_info->power_down_setting);\n"
+                "\tpower_info->power_setting = NULL;\n"
+                "\tpower_info->power_down_setting = NULL;\n"
+                "\tpower_info->power_setting_size = 0;\n"
+                "\tpower_info->power_down_setting_size = 0;\n"
                 "\tcam_mem_put_cpu_buf(cmd_desc[i].mem_handle);\n"
                 "\treturn rc;\n"
                 "}\n"
@@ -2302,6 +2333,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tfctrl = NULL;\n"
                 "\treturn rc;\n",
                 "free_resource:\n"
+                "\tcam_flash_put_source_node_data(fctrl);\n"
+                "\tkfree(fctrl->power_info.gpio_num_info);\n"
                 "\tkfree(fctrl->i2c_data.per_frame);\n"
                 "\tkfree(fctrl->soc_info.soc_private);\n"
                 "\tcam_soc_util_release_platform_resource(&fctrl->soc_info);\n"
@@ -2317,6 +2350,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tkfree(fctrl->io_master_info.cci_client);\n"
                 "\tkfree(fctrl->i2c_data.per_frame);\n"
                 "\tkfree(fctrl->soc_info.soc_private);\n"
+                "\tcam_soc_util_release_platform_resource(&fctrl->soc_info);\n"
+                "\tfctrl->soc_info.soc_private = NULL;\n"
                 "\tplatform_set_drvdata(pdev, NULL);\n"
                 "\tkfree(fctrl);\n"
                 "\treturn rc;\n",
@@ -2334,6 +2369,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tkfree(fctrl->io_master_info.cci_client);\n"
                 "\tkfree(fctrl->i2c_data.per_frame);\n"
                 "\tkfree(fctrl->soc_info.soc_private);\n"
+                "\tcam_soc_util_release_platform_resource(&fctrl->soc_info);\n"
                 "\tplatform_set_drvdata(pdev, NULL);\n"
                 "\tv4l2_set_subdevdata(&fctrl->v4l2_dev_str.sd, NULL);\n"
                 "\tkfree(fctrl);\n",
@@ -2359,6 +2395,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tkfree(fctrl->power_info.gpio_num_info);\n"
                 "\tkfree(fctrl->io_master_info.cci_client);\n"
                 "\tkfree(fctrl->soc_info.soc_private);\n"
+                "\tcam_soc_util_release_platform_resource(&fctrl->soc_info);\n"
+                "\tclient->dev.driver_data = NULL;\n"
                 "\tkfree(fctrl);\n"
                 "\tfctrl = NULL;\n"
                 "\treturn rc;\n",
@@ -3677,6 +3715,14 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (!csl_packet->num_cmd_buf) {\n"
                 "\t\tCAM_ERR(CAM_SENSOR, \"No cmd buf in sensor packet\");\n"
                 "\t\tdelete_request(i2c_reg_settings);\n"
+                "\t\tif ((csl_packet->header.op_code & 0xFFFFFF) ==\n"
+                "\t\t\tCAM_SENSOR_PACKET_OPCODE_SENSOR_STREAMON &&\n"
+                "\t\t\ts_ctrl->streamon_count > 0)\n"
+                "\t\t\ts_ctrl->streamon_count--;\n"
+                "\t\tif ((csl_packet->header.op_code & 0xFFFFFF) ==\n"
+                "\t\t\tCAM_SENSOR_PACKET_OPCODE_SENSOR_STREAMOFF &&\n"
+                "\t\t\ts_ctrl->streamoff_count > 0)\n"
+                "\t\t\ts_ctrl->streamoff_count--;\n"
                 "\t\trc = -EINVAL;\n"
                 "\t\tgoto end;\n"
                 "\t}\n"
@@ -3881,7 +3927,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\n"
                 "\tif ((addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID)\n"
                 "\t\t|| (addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX)\n"
-                "\t\t|| (data_type <= CAMERA_SENSOR_I2C_TYPE_INVALID)\n"
                 "\t\t|| (data_type >= CAMERA_SENSOR_I2C_TYPE_MAX)\n"
                 "\t\t|| (!num_byte) || (num_byte > I2C_REG_DATA_MAX)) {\n",
             ),
@@ -4210,7 +4255,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
             (
                 "\tif (!addr_len)\n"
                 "\t\treturn;\n",
-                "\tif (!addr_len || !str || (uint32_t)addr_type > addr_len) /* COS17_R10_W2_CAM_SENSOR_SPI_FIX */\n"
+                "\tif (!addr_len || !str ||\n"
+                "\t\taddr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||\n"
+                "\t\t(uint32_t)addr_type > addr_len) /* COS17_R10_W2_CAM_SENSOR_SPI_FIX */\n"
                 "\t\treturn;\n",
             ),
             (
@@ -4240,7 +4287,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (!client || !client->spi_client ||\n"
                 "\t\t!client->spi_client->spi_master || !inst)\n"
                 "\t\treturn -EINVAL;\n"
-                "\tif (inst->addr_len && (uint32_t)addr_type > inst->addr_len)\n"
+                "\tif (inst->addr_len &&\n"
+                "\t\t(addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||\n"
+                "\t\t(uint32_t)addr_type > inst->addr_len))\n"
                 "\t\treturn -EINVAL;\n"
                 "\tspi = client->spi_client->spi_master;\n"
                 "\tretries = client->spi_client->retries;\n"
@@ -4267,7 +4316,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (!client || !client->spi_client ||\n"
                 "\t\t!client->spi_client->spi_master || !inst)\n"
                 "\t\treturn -EINVAL;\n"
-                "\tif (inst->addr_len && (uint32_t)addr_type > inst->addr_len)\n"
+                "\tif (inst->addr_len &&\n"
+                "\t\t(addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||\n"
+                "\t\t(uint32_t)addr_type > inst->addr_len))\n"
                 "\t\treturn -EINVAL;\n"
                 "\tspi = client->spi_client->spi_master;\n"
                 "\tretries = client->spi_client->retries;\n"
@@ -4300,7 +4351,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t!client->spi_client->spi_master || !data || !tx)\n"
                 "\t\treturn -EINVAL;\n"
                 "\tpg = &client->spi_client->cmd_tbl.page_program;\n"
-                "\tif (pg->addr_len && (uint32_t)addr_type > pg->addr_len)\n"
+                "\tif (pg->addr_len &&\n"
+                "\t\t(addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||\n"
+                "\t\t(uint32_t)addr_type > pg->addr_len))\n"
                 "\t\treturn -EINVAL;\n"
                 "\tspi = client->spi_client->spi_master;\n"
                 "\tretries = client->spi_client->retries;\n"
@@ -4590,7 +4643,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tbuff_length = i2c_list->i2c_settings.read_buff_len;\n"
                 "\t\tif ((read_buff == NULL) || (buff_length == 0) ||\n"
                 "\t\t\t!i2c_list->i2c_settings.reg_setting ||\n"
-                "\t\t\ti2c_list->i2c_settings.data_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||\n"
                 "\t\t\ti2c_list->i2c_settings.data_type >= CAMERA_SENSOR_I2C_TYPE_MAX) {\n"
                 "\t\t\tCAM_ERR(CAM_SENSOR,\n"
                 "\t\t\t\t\"Invalid input buffer, buffer: %pK, length: %d\",\n"
@@ -4599,7 +4651,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t}\n"
                 "\n"
                 "\t\tif (i2c_list->op_code == CAM_SENSOR_I2C_READ_RANDOM) {\n"
-                "\t\t\tif (check_mul_overflow((uint32_t)i2c_list->i2c_settings.data_type,\n"
+                "\t\t\tif (i2c_list->i2c_settings.data_type <=\n"
+                "\t\t\t\tCAMERA_SENSOR_I2C_TYPE_INVALID ||\n"
+                "\t\t\t\tcheck_mul_overflow((uint32_t)i2c_list->i2c_settings.data_type,\n"
                 "\t\t\t\ti2c_list->i2c_settings.size, &read_length) ||\n"
                 "\t\t\t\t(read_length > buff_length)) {\n",
             ),

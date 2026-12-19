@@ -1725,12 +1725,25 @@ def apply(kroot: str, patch_file: Callable) -> None:
         "cam_cdm_virtual_core.c AB-BA deadlock fix, len overflow, offset alignment, off-by-one cb flag, node leak, workq NULL check, and probe/remove cleanup",
         [
             (
+                "\tint i, rc = -EINVAL;\n"
+                "\tstruct cam_cdm_bl_request *cdm_cmd = req->data;\n"
+                "\tstruct cam_cdm *core = (struct cam_cdm *)cdm_hw->core_info;\n"
+                "\n"
                 "\tbool got_cpu_buf = false; /* COS17_R2_CAM_CDM_VIRTUAL_FIX */\n"
                 "\n"
                 "\tmutex_lock(&client->lock);\n",
+                "\tint i, rc = -EINVAL;\n"
+                "\tstruct cam_cdm_bl_request *cdm_cmd;\n"
+                "\tstruct cam_cdm *core;\n"
+                "\n"
                 "\tbool got_cpu_buf = false; /* COS17_R2_CAM_CDM_VIRTUAL_FIX */\n"
                 "\n"
-                "\tif (!req || !req->data || !core) /* COS17_R10_W1B_CAM_CDM_VIRTUAL_CORE_FIX */\n"
+                "\tif (!cdm_hw || !req || !req->data || !client) /* COS17_R10_W1B_CAM_CDM_VIRTUAL_CORE_FIX */\n"
+                "\t\treturn -EINVAL;\n"
+                "\n"
+                "\tcdm_cmd = req->data;\n"
+                "\tcore = (struct cam_cdm *)cdm_hw->core_info;\n"
+                "\tif (!core)\n"
                 "\t\treturn -EINVAL;\n"
                 "\n"
                 "\tmutex_lock(&cdm_hw->hw_mutex);\n"
@@ -2144,15 +2157,14 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (!CAM_CPAS_CLIENT_VALID(client_indx))\n"
                 "\t\treturn -EINVAL;\n"
                 "\n"
-                "\tmutex_lock(&cpas_core->client_mutex[client_indx]);\n"
-                "\tcpas_client = cpas_core->cpas_client[client_indx];\n"
+                "\tcpas_client = READ_ONCE(cpas_core->cpas_client[client_indx]);\n"
                 "\n"
-                "\tif (!cpas_client || !CAM_CPAS_CLIENT_STARTED(cpas_core, client_indx)) {\n"
+                "\tif (!cpas_client || !READ_ONCE(cpas_client->registered) ||\n"
+                "\t\t!READ_ONCE(cpas_client->started)) {\n"
                 "\t\tCAM_ERR(CAM_CPAS, \"client=[%d][%s][%d] has not started\",\n"
                 "\t\t\tclient_indx,\n"
                 "\t\t\tcpas_client ? cpas_client->data.identifier : \"NULL\",\n"
                 "\t\t\tcpas_client ? cpas_client->data.cell_index : -1);\n"
-                "\t\tmutex_unlock(&cpas_core->client_mutex[client_indx]);\n"
                 "\t\treturn -EPERM;\n"
                 "\t}\n"
                 "\n"
@@ -2164,7 +2176,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tsoc_info->reg_map[reg_base_index].mem_base + offset);\n"
                 "\n"
                 "\t*value = reg_value;\n"
-                "\tmutex_unlock(&cpas_core->client_mutex[client_indx]);\n"
                 "\n"
                 "\treturn rc;\n",
             ),
@@ -2325,6 +2336,11 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tcpas_core->axi_port[i].applied_ib_bw = applied_ib_bw;\n",
             ),
             (
+                "\tcam_cpas_dump_axi_vote_info(cpas_core->cpas_client[client_indx],\n"
+                "\t\t\"Incoming Vote\", axi_vote);\n"
+                "\n"
+                "\tcpas_client = cpas_core->cpas_client[client_indx];\n"
+                "\n"
                 "\tif (!CAM_CPAS_CLIENT_STARTED(cpas_core, client_indx)) {\n"
                 "\t\tCAM_ERR(CAM_CPAS, \"client=[%d][%s][%d] has not started\",\n"
                 "\t\t\tclient_indx, cpas_client->data.identifier,\n"
@@ -2334,6 +2350,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}\n"
                 "\n"
                 "\trc = cam_cpas_util_translate_client_paths(axi_vote);\n",
+                "\tcpas_client = cpas_core->cpas_client[client_indx];\n"
+                "\n"
                 "\tif (!cpas_client || !CAM_CPAS_CLIENT_STARTED(cpas_core, client_indx)) {\n"
                 "\t\tCAM_ERR(CAM_CPAS, \"client=[%d][%s][%d] has not started\",\n"
                 "\t\t\tclient_indx,\n"
@@ -2342,6 +2360,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\trc = -EPERM;\n"
                 "\t\tgoto unlock_client;\n"
                 "\t}\n"
+                "\n"
+                "\tcam_cpas_dump_axi_vote_info(cpas_client,\n"
+                "\t\t\"Incoming Vote\", axi_vote);\n"
                 "\n"
                 "\trc = cam_cpas_util_translate_client_paths(axi_vote);\n",
             ),
