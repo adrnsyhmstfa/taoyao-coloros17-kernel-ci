@@ -66,6 +66,7 @@ from . import (
     r6_wave2_video_iris2,
     r6_wave3_sched_walt,
     r6_wave4_cpufreq_cpuidle,
+    r7_wave0_vidc_hygiene,
     sound,
     techpack_audio,
     techpack_camera,
@@ -153,3 +154,5 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     r6_wave2_video_iris2.apply(kroot, patch_file)
     r6_wave3_sched_walt.apply(kroot, patch_file)
     r6_wave4_cpufreq_cpuidle.apply(kroot, patch_file)
+    # Round 7 Wave 0 VIDC log-hygiene fixes (from Round 6 live audit)
+    r7_wave0_vidc_hygiene.apply(kroot, patch_file)
