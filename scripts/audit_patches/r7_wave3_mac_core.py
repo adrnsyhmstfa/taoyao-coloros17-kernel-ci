@@ -622,14 +622,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
 \t}""",
                 """\ttRrmRetStatus rrm_status = eRRM_SUCCESS;
 \ttpRRMReq curr_req;
-\tQDF_STATUS status = QDF_STATUS_SUCCESS;
 
-\tif (index >= MAX_MEASUREMENT_REQUEST) {
-\t\tstatus = rrm_reject_req(radiomes_report, rrm_req, num_report,
-\t\t\t\t\tindex,
-\t\t\t\t\trrm_req->MeasurementRequest[index].
-\t\t\t\t\t\t\tmeasurement_type);
-\t\treturn status;
+\tif (index < 0 || index >= MAX_MEASUREMENT_REQUEST) {
+\t\tpe_err("Invalid RRM meas index %d", index);
+\t\treturn QDF_STATUS_E_INVAL;
 \t}""",
             ),
             # 4.3a: rrm_process_radio_measurement_request leak on reject error
