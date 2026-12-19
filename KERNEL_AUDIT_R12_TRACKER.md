@@ -43,3 +43,9 @@
 
 ## Intentionally Preserved / Noted Stock Quirks
 - `adc-tm5.c` `btm_ch` mapping, `tsens2xxx.c` `BUG()` watchdog bark, `kryo_arm64_edac.c` `errselr_el1`, `qcom_edac.c`/`rtc-pm8xxx.c` `fast_io` regmap in atomic/spinlock context, `qcom-vadc-common.c` `u16 adc_code` truncation, and `icc-rpmh.c` ignoring `qcom_icc_bcm_voter_commit()` `-EBUSY`.
+
+## R12.1 Bootloop Hotfix (ColorOS Logo Hang on `#50515392773`)
+- **Primary (`drivers/mailbox/msm_qmp.c` hunks 5–7 in `r12_wave6_bus_pmic_rpmsg_rproc.py`):** On `taoyao` (`yupik.dtsi:4291`), `qmp_aop` (`qcom,qmp-aop@c300000`, `num_chans > 1` so `rx_disabled = true`) is TX-only with `desc.ucore.mailbox_size = 0`. R12 Wave 6 hunk 6 rejected `desc.ucore.mailbox_size < sizeof(u32)` in `LINK_DISCONNECTED`, breaking out before `init_mcore_state()`/`LINK_NEGOTIATION` so all 14 `qmp_aop` consumers (`msm_gpu`, PIL remoteprocs, `ipa_hw`, `aopcc`, QoS/stats) stalled 5000ms each in `qmp_startup()` and failed with `-EAGAIN`. Fixed by validating/allocating `ucore` RX only when `!mbox->rx_disabled && desc.ucore.mailbox_size`, guarding `qmp_recv_data()` and `CHANNEL_CONNECTED` MMIO read with `!mbox->rx_disabled && mbox->ucore_mbox_size`, and freeing any stale `rx_pkt.data` before reassigning.
+- **Secondary (`drivers/i2c/busses/i2c-msm-geni.c` hunk 0 in `r12_wave6_bus_pmic_rpmsg_rproc.py`):** `do_pending_cancel()` never assigns `timeout` in `GSI_ONLY` mode; changed return to `(gi2c->se_mode == GSI_ONLY || timeout) ? 0 : -ETIMEDOUT;`.
+- **Verification:** `py_compile` OK, 2× full `apply_cos17_patches.py` idempotency (`Pass 1: 1701 OK / 1 benign WARN / 0 ERR`, `Pass 2: 1 OK / 1700 WARN / 0 ERR`, `QMP_IDEMPOTENT=OK`, `I2C_IDEMPOTENT=OK`), Clang `msm_qmp.o` & `i2c-msm-geni.o` compiled with `0` errors & `0` warnings, `KERNEL_TREE_DIRTY=0`. Pending new CI run on `audit-r12` and live test on physical `taoyao`.
+
