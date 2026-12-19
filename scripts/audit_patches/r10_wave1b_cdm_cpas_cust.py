@@ -3464,8 +3464,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tnum_feature++;\n"
                 "\t\tiounmap(fuse);\n",
                 "\t\tnum_feature++;\n"
-                "\t\tif (fuse)\n"
-                "\t\t\tiounmap(fuse);\n",
+                "\t\tif (fuse) {\n"
+                "\t\t\tiounmap(fuse);\n"
+                "\t\t\tfuse = NULL;\n"
+                "\t\t}\n",
             ),
             (
                 "\t\tif (rc) {\n"
