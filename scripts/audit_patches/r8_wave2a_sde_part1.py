@@ -1367,8 +1367,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
             (
                 "\tif (atomic_dec_return(&sde_kms->irq_obj.enable_counts[irq_idx]) == 0) {\n"
                 "\t\tret = sde_kms->hw_intr->ops.disable_irq_nolock(\n",
-                "\tif (atomic_add_unless(&sde_kms->irq_obj.enable_counts[irq_idx], -1, 0) &&\n"
-                "\t\t\tatomic_read(&sde_kms->irq_obj.enable_counts[irq_idx]) == 0) {\n"
+                "\tif (atomic_dec_if_positive(&sde_kms->irq_obj.enable_counts[irq_idx]) == 0) {\n"
                 "\t\tret = sde_kms->hw_intr->ops.disable_irq_nolock(\n",
             ),
             (
@@ -4453,8 +4452,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\tsde_encoder_helper_register_irq(phys,\n"
                 "\t\t\t\t\tcwb_irq_tbl[index + pp]);\n"
                 "\t} else if (!enable &&\n"
-                "\t\t\tatomic_add_unless(&phys->wbirq_refcount, -1, 0) &&\n"
-                "\t\t\tatomic_read(&phys->wbirq_refcount) == 0) {\n"
+                "\t\t\tatomic_dec_if_positive(&phys->wbirq_refcount) == 0) {\n"
                 "\t\tret = sde_encoder_helper_unregister_irq(phys, INTR_IDX_WB_DONE);\n"
                 "\t\tif (ret) {\n"
                 "\t\t\tatomic_inc_return(&phys->wbirq_refcount);\n"
@@ -4536,7 +4534,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tfb = msm_framebuffer_init(dev, &mode_cmd, wb_enc->bo_disable);\n"
                 "\tif (IS_ERR_OR_NULL(fb)) {\n"
                 "\t\tret = fb ? PTR_ERR(fb) : -ENOMEM;\n"
-                "\t\tdrm_gem_object_put(wb_enc->bo_disable[0]);\n"
+                "\t\tdrm_gem_object_put_unlocked(wb_enc->bo_disable[0]);\n"
                 "\t\tfor (i = 0; i < nplanes; ++i)\n"
                 "\t\t\twb_enc->bo_disable[i] = NULL;\n"
                 "\n"
@@ -4550,13 +4548,32 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tSDE_ERROR(\"failed to prepare fb, %d\\n\", ret);\n"
                 "\t\tdrm_framebuffer_unregister_private(fb);\n"
                 "\t\tdrm_framebuffer_remove(fb);\n"
-                "\t\tdrm_gem_object_put(wb_enc->bo_disable[0]);\n"
                 "\t\tfor (i = 0; i < nplanes; ++i)\n"
                 "\t\t\twb_enc->bo_disable[i] = NULL;\n"
                 "\t\treturn ret;\n"
                 "\t}\n"
                 "\twb_enc->fb_disable = fb;\n"
                 "\treturn 0;\n",
+            ),
+            (
+                "\tif (wb_enc->fb_disable) {\n"
+                "\t\tdrm_framebuffer_unregister_private(wb_enc->fb_disable);\n"
+                "\t\tdrm_framebuffer_remove(wb_enc->fb_disable);\n"
+                "\t\twb_enc->fb_disable = NULL;\n"
+                "\t}\n"
+                "\n"
+                "\tif (wb_enc->bo_disable[0]) {\n"
+                "\t\tdrm_gem_object_put(wb_enc->bo_disable[0]);\n"
+                "\t\twb_enc->bo_disable[0] = NULL;\n"
+                "\t}\n",
+                "\tif (wb_enc->fb_disable) {\n"
+                "\t\tdrm_framebuffer_unregister_private(wb_enc->fb_disable);\n"
+                "\t\tdrm_framebuffer_remove(wb_enc->fb_disable);\n"
+                "\t\twb_enc->fb_disable = NULL;\n"
+                "\t} else if (wb_enc->bo_disable[0]) {\n"
+                "\t\tdrm_gem_object_put_unlocked(wb_enc->bo_disable[0]);\n"
+                "\t}\n"
+                "\tmemset(wb_enc->bo_disable, 0, sizeof(wb_enc->bo_disable));\n",
             ),
             (
                 "\tif (!phys_enc->in_clone_mode || !wb_enc->crtc->state->active)\n"

@@ -5901,8 +5901,21 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tif (!priv_info)\n"
                 "\t\t\t\treturn;\n"
                 "\t\t\tdst->priv_info = priv_info;\n"
-                "\t\t\tif (src->priv_info)\n"
-                "\t\t\t\tmemcpy(dst->priv_info, src->priv_info, size);\n",
+                "\t\t\tif (src->priv_info) {\n"
+                "\t\t\t\tmemcpy(dst->priv_info, src->priv_info, size);\n"
+                "\t\t\t\tdst->priv_info->phy_timing_val = NULL;\n"
+                "\t\t\t\tif (src->priv_info->phy_timing_val &&\n"
+                "\t\t\t\t    src->priv_info->phy_timing_len) {\n"
+                "\t\t\t\t\tdst->priv_info->phy_timing_val = kmemdup(\n"
+                "\t\t\t\t\t\tsrc->priv_info->phy_timing_val,\n"
+                "\t\t\t\t\t\tsizeof(u32) * src->priv_info->phy_timing_len,\n"
+                "\t\t\t\t\t\tGFP_KERNEL);\n"
+                "\t\t\t\t\tif (!dst->priv_info->phy_timing_val)\n"
+                "\t\t\t\t\t\tdst->priv_info->phy_timing_len = 0;\n"
+                "\t\t\t\t} else {\n"
+                "\t\t\t\t\tdst->priv_info->phy_timing_len = 0;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t}\n",
             ),
             (
                 "\tdisplay_mode_count = display->panel->num_display_modes;\n"

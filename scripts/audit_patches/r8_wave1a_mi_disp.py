@@ -1170,10 +1170,14 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t/* current start no longer valid                   */\n"
                 "\t\tlog_start->wrap = log->pos.wrap - 1;\n"
                 "\t\tlog_start->offset = (log->pos.offset + 1) % log->size;\n"
+                "\t\tif (log_start->offset == 0)\n"
+                "\t\t\tlog_start->wrap++;\n"
                 "\t} else if ((wrap_cnt == 1) &&\n"
                 "\t\t(log->pos.offset > log_start->offset)) {\n"
                 "\t\t/* end position has overwritten start */\n"
                 "\t\tlog_start->offset = (log->pos.offset + 1) % log->size;\n"
+                "\t\tif (log_start->offset == 0)\n"
+                "\t\t\tlog_start->wrap++;\n"
                 "\t}\n",
             ),
             (
