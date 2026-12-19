@@ -6,7 +6,7 @@
 |---|---|
 | **Source Kernel Tree (Read-Only)** | `adrnsyhmstfa/kernel_xiaomi_taoyao` (`lineage-24.0-arunika` @ `d531f3157`, 5.4.305) |
 | **Locked Round 4 Baseline** | `adrnsyhmstfa/taoyao-coloros17-kernel-ci` `main` @ `c379438` (live-verified CI `#50372731330`, `d24ad10`, `0` warnings, `0` kernel fatal/err, `0` leaked `kallsyms`, `CONFIG_TIPC=y`) |
-| **Round 5 Branch** | `audit-r5` (isolated from `main`; pending CI & live-device verification before merge) |
+| **Round 5 Branch** | `audit-r5` → **merged & LOCKED on `main`** (CI `#50413340367` @ `756d5c4`, live-verified on `taoyao`) |
 | **Round 5 Full Compiled Scope** | **179 / 179** compiled `.o` files across USB (`dwc3`/`phy`/`typec`/`roles`/`misc`/`common`/`host`/`storage`/`gadget`/`core`), Power/Charger/Reset, Bluetooth (`drivers/bluetooth/` + `net/bluetooth/`), NFC (`drivers/nfc/qti/`), IOMMU/SMMU, DMA-BUF/Fence, DMA Engine (`qcom/gpi`), and Misc (`qseecom`/`compat_qseecom`/`hdcp_qseecom`/`uid_sys_stats`/`sram`/`hwid`, excl. CI-generated `cos17_rkpvb.o`) |
 | **Round 5 Patch Package** | `scripts/audit_patches/r5_wave1_usb_dwc3_host.py`, `r5_wave2a_usb_gadget.py`, `r5_wave2b_usb_core.py`, `r5_wave3_power_bt_nfc.py`, `r5_wave4_iommu_dmabuf_qseecom.py` (wired into `apply_all_audit_patches()`) |
 | **Local Verification** | `py_compile` PASS · 2× full-stack `apply_cos17_patches.py` idempotency (`818` Pass-1 `[OK]`, `0` `[WARN]`, `0` `[ERR]`, **0 bytes delta** on Pass 2, full diff `3,586,899 B`, SHA-256 `336517bdb6ef65657cebecc0cb9c83a85e05366f69a1879369e9aea6e7a505c4`) · Full Clang (`18.1.3`, `LLVM=1 LLVM_IAS=1`) scratch rebuild of all **`179 / 179`** Round 5 `.o` targets (**`0` errors & `0` warnings**) · `kernel_xiaomi_taoyao` untouched (`d531f3157`, `0` dirty files) |
@@ -70,4 +70,11 @@
     - AK3 Boot-Only ZIP (`19,579,444 B`): `taoyao-Arunika-COS17_COS17_BootOnly_BakaSU_SuSFS240_NoMount_fgetpriority_20261219-0009.zip` — `bd33456944f653685f40f4918ad936e891d61e8bb45e749c6335fb876c6ad007`
     - `Image` (`41,071,104 B`) — `fc776ffd4e4eca311c2ddaf0ba9acd4e7c0dc136a0596c722d06b910cf866ed7`
     - `config.txt` (`177,399 B`) — `eae0ffba0442d15c53d43ee226a01aeadeac1ec71c6fe5c2b440e25198aaf35f`
-- **Live Device Verification (`taoyao`):** *Pending — awaiting user flash & Termux live-audit pass before merging `audit-r5` into `main`.*
+- **Live Device Verification (`taoyao`, PASSED & LOCKED):**
+  - Kernel: `Linux localhost 5.10.305-Arunika-COS17 #1 SMP PREEMPT Fri Dec 18 23:59:00 UTC 2026 aarch64 Toybox`
+  - SELinux: `Enforcing`
+  - Network Interfaces (`ip -br link`): `rmnet_ipa0` `<UP,LOWER_UP>`, `rmnet_data0@rmnet_ipa0` `<UP,LOWER_UP>`, `rmnet_data1@rmnet_ipa0` `<UP,LOWER_UP>`, `r_rmnet_data0@rmnet_ipa0` `<UP,LOWER_UP>`, `wlan0` `UP`
+  - USB / Charging / Type-C: `Charging` (`51%`, `USB_PD`), `/sys/class/typec/` (`port0`, `port0-partner`)
+  - NFC / QSEECOM / Stealth HWID: `/dev/nq-nci` (`nfc:nfc`), `/dev/qseecom` (`system:drmrpc`), `HWID_HIDDEN_OK`
+  - Kernel Fatal / Error Count (`BUG:`/`Oops:`/`Call trace:`/`KFENCE`/`Kernel panic`/`CAM_ERR`/`SDE_ERROR`/`Timed-out`): **`0`**
+  - Round 5 Subsystem Errors (`dwc3`/`xhci`/`typec`/`ucsi`/`qti_battery`/`btfm`/`btpower`/`Bluetooth:`/`nfc_i2c`/`arm-smmu`/`dma-buf`/`qseecom`/`hdcp`): **`0`**
