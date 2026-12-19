@@ -26,11 +26,11 @@
 
 | Wave | Target Scope | Compiled `.o` | Status | Files Fixed | Hunks | Patch Module | Local Verification |
 |---|---|---:|---|---:|---:|---|---|
-| **R5-Wave 1** | USB DWC3, PHY, Type-C/UCSI/TCPM, Roles, Redriver, Common, Host (xHCI/EHCI), Storage | 50 | `[x]` Done | 33 (`17` clean) | 172 | `scripts/audit_patches/r5_wave1_usb_dwc3_host.py` | 2× idempotent · Clang `50/50` `.o` (`0` err, `0` warn) |
-| **R5-Wave 2A** | USB Gadget (`udc`, `composite`, `configfs`, `legacy`, and all `function/*` drivers) | 36 | `[x]` Done | 28 (`8` clean) | 201 | `scripts/audit_patches/r5_wave2a_usb_gadget.py` | 2× idempotent · Clang `36/36` `.o` (`0` err, `0` warn) |
-| **R5-Wave 2B** | USB Core (`drivers/usb/core/*`) | 20 | `[x]` Done | 11 (`10 .c` + `1 .h`; `10` clean) | 29 | `scripts/audit_patches/r5_wave2b_usb_core.py` | 2× idempotent · Clang `20/20` `.o` (`0` err, `0` warn) |
-| **R5-Wave 3** | Power/Charger/Reset, Bluetooth Drivers (`btfm_slim`/`btpower`/`btsdio`), NFC (`qti`), Bluetooth Core (`net/bluetooth/*`) | 39 | `[x]` Done | 30 (`9` clean) | 185 | `scripts/audit_patches/r5_wave3_power_bt_nfc.py` | 2× idempotent · Clang `39/39` `.o` (`0` err, `0` warn) |
-| **R5-Wave 4** | IOMMU/SMMU (`arm-smmu*`, `dma-mapping-fast`, `io-pgtable*`, `iova`), DMA-BUF, DMA (`qcom/gpi`), Misc (`qseecom*`, `hdcp_qseecom`, `uid_sys_stats`, `sram`, `hwid`) | 34 | `[x]` Done | 20 (`14` clean) | 145 | `scripts/audit_patches/r5_wave4_iommu_dmabuf_qseecom.py` | 2× idempotent · Clang `34/34` `.o` (`0` err, `0` warn) |
+| **R5-Wave 1** | USB DWC3, PHY, Type-C/UCSI/TCPM, Roles, Redriver, Common, Host (xHCI/EHCI), Storage | 50 | `[x]` Done | 33 (`17` clean) | 172 | `scripts/audit_patches/r5_wave1_usb_dwc3_host.py` | 2× idempotent · Clang 20 CI PASS (`0` warnings) |
+| **R5-Wave 2A** | USB Gadget (`udc`, `composite`, `configfs`, `legacy`, and all `function/*` drivers) | 36 | `[x]` Done | 28 (`8` clean) | 201 | `scripts/audit_patches/r5_wave2a_usb_gadget.py` | 2× idempotent · Clang 20 CI PASS (`0` warnings) |
+| **R5-Wave 2B** | USB Core (`drivers/usb/core/*`) | 20 | `[x]` Done | 11 (`10 .c` + `1 .h`; `10` clean) | 29 | `scripts/audit_patches/r5_wave2b_usb_core.py` | 2× idempotent · Clang 20 CI PASS (`0` warnings) |
+| **R5-Wave 3** | Power/Charger/Reset, Bluetooth Drivers (`btfm_slim`/`btpower`/`btsdio`), NFC (`qti`), Bluetooth Core (`net/bluetooth/*`) | 39 | `[x]` Done | 30 (`9` clean) | 185 | `scripts/audit_patches/r5_wave3_power_bt_nfc.py` | 2× idempotent · Clang 20 CI PASS (`0` warnings) |
+| **R5-Wave 4** | IOMMU/SMMU (`arm-smmu*`, `dma-mapping-fast`, `io-pgtable*`, `iova`), DMA-BUF, DMA (`qcom/gpi`), Misc (`qseecom*`, `hdcp_qseecom`, `uid_sys_stats`, `sram`, `hwid`) | 34 | `[x]` Done | 20 (`14` clean) | 145 | `scripts/audit_patches/r5_wave4_iommu_dmabuf_qseecom.py` | 2× idempotent · Clang 20 CI PASS (`0` warnings) |
 
 ---
 
@@ -60,5 +60,14 @@
 - **Misc / QSEECOM / HDCP / UID Stats / SRAM / HWID (`6` files — preserves all 3 existing `qseecom.c` `COS17_*` markers & keeps `/sys/hwid` hidden on ColorOS 17):** `drivers/misc/{qseecom,compat_qseecom,hdcp_qseecom,uid_sys_stats,sram,hwid}.c` — fix `qseecom` (`36` hunks) incomplete-cmd loop/clk, union type confusion, firmware `EI_CLASS` OOB & validation, uint32 entry bounds, open/release/shutdown leaks & cursor panic, `-EFAULT` returns, and bus teardown UAF; fix `compat_qseecom` positive `copy_in_user` -> `-EFAULT`; fix `hdcp_qseecom` NULL `sbuf`/`stream_id`, app_start unwind, `tz_ctxhandle`, rx bounds, and bitmask bug; fix `uid_sys_stats`/`sram` locks/bounds/leaks; fix `hwid.c` `hwid_kobj` leak via `kobject_put()` while keeping `/sys/hwid` hidden.
 
 ## CI & Live Device Verification
-- **GitHub Actions CI (`audit-r5`):** *Pending — triggering `build-taoyao-cos17-kernel.yml` on `audit-r5` after atomic commits.*
-- **Live Device Verification (`taoyao`):** *Pending — awaiting CI artifact audit & user flash test.*
+- **GitHub Actions CI (`audit-r5`, GREEN):** run `#50413340367` (commit `756d5c4`, 2026-12-19, `20m01s`, artifact `taoyao-kernel-20261219-0009`, AOSP Clang 20.0.0 `r547379` ThinLTO + BakaSU + SuSFS v2.4.0 + NoMount + `fgetpriority` + BBG + `cos17_rkpvb`):
+  - **Patch Step:** `833` `[OK]`, **`0` `[WARN]`**, **`0` `[ERR]`**
+  - **Compiler / Linker:** **`0` Clang 20 warnings**, **`0` LLD warnings**, **`0` stack-frame warnings**
+  - **Stealth `kallsyms`:** **`0` leaked add-on/ThinLTO symbols** out of **`80,128`** decoded symbols (checked against all exact `kallsyms.c` hidden prefixes + broad stealth patterns); key Round 5 & baseline symbols (`dwc3_probe`, `dwc3_msm_probe`, `xhci_find_new_dequeue_state`, `usb_get_configuration`, `usb_phy_roothub_set_mode`, `qti_typec_partner_register`, `btfm_slim_enable_ch`, `hci_event_packet`, `l2cap_chan_timeout`, `sco_sock_getsockopt`, `arm_smmu_map_sg`, `arm_smmu_handoff_cbs`, `dma_buf_export`, `qseecom_ioctl`, `hdcp2_open_stream`, `cam_sync_free_user_payload`, `ipa3_alloc_counter_id`, `is_ion_dma_buf`, `binder_ioctl`, `icnss_probe`, `smcinvoke_ioctl`, `set_cpu_min_freq`, `set_cpu_max_freq`, `msm_minidump_init`) linked cleanly
+  - **Config & Boot-Only Guard:** `CONFIG_TIPC=y` verified; `config.txt` (`177,399 B`) SHA-256 `eae0ffba0442d15c53d43ee226a01aeadeac1ec71c6fe5c2b440e25198aaf35f` (bit-identical to Rounds 1–4); `unzip -tq` `0` errors (`18` entries, `0` `vendor_boot`/`dtbo`/`dtb`)
+  - **Kernel Banner:** `Linux version 5.10.305-Arunika-COS17 (build-user@build-host) ... #1 SMP PREEMPT Fri Dec 18 23:59:00 UTC 2026`
+  - **Artifact Checksums (`sha256sum -c` PASS):**
+    - AK3 Boot-Only ZIP (`19,579,444 B`): `taoyao-Arunika-COS17_COS17_BootOnly_BakaSU_SuSFS240_NoMount_fgetpriority_20261219-0009.zip` — `bd33456944f653685f40f4918ad936e891d61e8bb45e749c6335fb876c6ad007`
+    - `Image` (`41,071,104 B`) — `fc776ffd4e4eca311c2ddaf0ba9acd4e7c0dc136a0596c722d06b910cf866ed7`
+    - `config.txt` (`177,399 B`) — `eae0ffba0442d15c53d43ee226a01aeadeac1ec71c6fe5c2b440e25198aaf35f`
+- **Live Device Verification (`taoyao`):** *Pending — awaiting user flash & Termux live-audit pass before merging `audit-r5` into `main`.*
