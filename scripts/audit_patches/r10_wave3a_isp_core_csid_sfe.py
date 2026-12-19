@@ -1788,7 +1788,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tstruct cam_sfe_top_hw_info        *sfe_top_hw_info =\n"
                 "\t\t(struct cam_sfe_top_hw_info *)top_hw_info;\n"
                 "\n"
-                "\tif (!sfe_top_ptr || !soc_info || !hw_intf || !top_hw_info) {\n"
+                "\tif (!sfe_top_ptr)\n"
+                "\t\treturn -EINVAL;\n"
+                "\n"
+                "\tif (!soc_info || !hw_intf || !top_hw_info) {\n"
                 "\t\trc = -EINVAL;\n"
                 "\t\tgoto end;\n"
                 "\t}\n"
@@ -2615,8 +2618,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (!handler_priv || !evt_payload_priv)\n"
                 "\t\treturn -EINVAL;\n"
                 "\trsrc_data = sfe_out->res_priv;\n"
-                "\tif (!rsrc_data || !rsrc_data->comp_grp)\n"
+                "\tif (!rsrc_data || !rsrc_data->comp_grp) {\n"
+                "\t\tif (rsrc_data && rsrc_data->common_data)\n"
+                "\t\t\tcam_sfe_bus_wr_put_evt_payload(\n"
+                "\t\t\t\trsrc_data->common_data, &evt_payload);\n"
                 "\t\treturn -EINVAL;\n"
+                "\t}\n"
                 "\n"
                 "\trc = cam_sfe_bus_handle_comp_done_bottom_half(\n"
                 "\t\trsrc_data->comp_grp, evt_payload_priv, &comp_mask);\n",
@@ -2803,7 +2810,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}\n"
                 "\tif (bus_priv->error_irq_handle > 0) {\n"
                 "\t\tcam_irq_controller_unsubscribe_irq(\n"
-                "\t\t\tbus_priv->common_data.sfe_irq_controller,\n"
+                "\t\t\tbus_priv->common_data.bus_irq_controller,\n"
                 "\t\t\tbus_priv->error_irq_handle);\n"
                 "\t\tbus_priv->error_irq_handle = 0;\n"
                 "\t}\n"
@@ -3222,7 +3229,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tcsid_reg = csid_hw->csid_info->csid_reg;\n"
                 "\tsoc_info = &csid_hw->hw_info->soc_info;\n"
                 "\n"
-                "\tif (!res || res->res_type != CAM_ISP_RESOURCE_PIX_PATH ||\n",
+                "\tif (!res)\n"
+                "\t\treturn -EINVAL;\n"
+                "\n"
+                "\tif (res->res_type != CAM_ISP_RESOURCE_PIX_PATH ||\n",
             ),
             (
                 "\tif (!hw_priv || !get_hw_cap_args) {\n"
@@ -4562,6 +4572,16 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tcontinue;\n",
             ),
             (
+                "\t/* Stop rest of the CSID paths  */\n"
+                "\tfor (i = 0; i < ctx->num_base; i++) {\n"
+                "\t\tif (i == master_base_idx)\n"
+                "\t\t\tcontinue;\n",
+                "\t/* Stop rest of the CSID paths  */\n"
+                "\tfor (i = 0; i < ctx->num_base; i++) {\n"
+                "\t\tif (ctx->base[i].idx == master_base_idx)\n"
+                "\t\t\tcontinue;\n",
+            ),
+            (
                 "\t\tif (rc) {\n"
                 "\t\t\tCAM_ERR(CAM_ISP,\n"
                 "\t\t\t\t\"SAFE SCM call failed:Check TZ/HYP dependency\");\n"
@@ -4589,7 +4609,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\"Config HW failed, start_only=%d, rc=%d\",\n"
                 "\t\t\tstart_isp->start_only, rc);\n"
                 "\t\tif (start_isp->start_only)\n"
-                "\t\t\treturn rc;\n"
+                "\t\t\tgoto tasklet_stop;\n"
                 "\t\tgoto cdm_streamoff;\n"
                 "\t}\n",
             ),
@@ -4620,7 +4640,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tbw_config_size = sizeof(struct cam_isp_bw_config) + ((bw_config_u->num_rdi-1)*\n"
                 "\t\t\t\t\tsizeof(struct cam_isp_bw_vote));\n"
                 "\t\tif (blob_size < bw_config_size) {\n"
-                "\t\t\tCAM_ERR(CAM_ISP, \"Invalid blob size %zu expected %zu\",\n"
+                "\t\t\tCAM_ERR(CAM_ISP, \"Invalid blob size %u expected %zu\",\n"
                 "\t\t\t\tblob_size, bw_config_size);\n"
                 "\t\t\treturn -EINVAL;\n"
                 "\t\t}\n"
@@ -4644,7 +4664,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tbw_config_size = sizeof(struct cam_isp_bw_config_v2) + ((bw_config_u->num_paths-1)*\n"
                 "\t\t\t\t\tsizeof(struct cam_axi_per_path_bw_vote));\n"
                 "\t\tif (blob_size < bw_config_size) {\n"
-                "\t\t\tCAM_ERR(CAM_ISP, \"Invalid blob size %zu expected %zu\",\n"
+                "\t\t\tCAM_ERR(CAM_ISP, \"Invalid blob size %u expected %zu\",\n"
                 "\t\t\t\tblob_size, bw_config_size);\n"
                 "\t\t\treturn -EINVAL;\n"
                 "\t\t}\n"
