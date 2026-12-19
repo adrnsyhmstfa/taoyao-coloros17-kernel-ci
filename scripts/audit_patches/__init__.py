@@ -98,6 +98,12 @@ from . import (
     r11_wave3_firmware_qrtr_uio,
     r11_wave4a_xiaomi_touch_goodix_ft,
     r11_wave4b_xiaomi_fod_haptic_pon_ir_leds,
+    r12_wave1_storage_ufs_mmc,
+    r12_wave2_thermal,
+    r12_wave3_clk_qcom,
+    r12_wave4_devfreq_interconnect,
+    r12_wave5_regulator_pinctrl,
+    r12_wave6_bus_pmic_rpmsg_rproc,
     sound,
     techpack_audio,
     techpack_camera,
@@ -222,4 +228,11 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     r11_wave3_firmware_qrtr_uio.apply(kroot, patch_file)
     r11_wave4a_xiaomi_touch_goodix_ft.apply(kroot, patch_file)
     r11_wave4b_xiaomi_fod_haptic_pon_ir_leds.apply(kroot, patch_file)
+    # Round 12 deep semantic kernel audit patches (Waves 1-6: Storage UFS/MMC, Thermal, Clk, Devfreq/ICC, Reg/Pinctrl, Bus/PMIC/RPMSG/Rproc 170/170 .o)
+    r12_wave1_storage_ufs_mmc.apply(kroot, patch_file)
+    r12_wave2_thermal.apply(kroot, patch_file)
+    r12_wave3_clk_qcom.apply(kroot, patch_file)
+    r12_wave4_devfreq_interconnect.apply(kroot, patch_file)
+    r12_wave5_regulator_pinctrl.apply(kroot, patch_file)
+    r12_wave6_bus_pmic_rpmsg_rproc.apply(kroot, patch_file)
 
