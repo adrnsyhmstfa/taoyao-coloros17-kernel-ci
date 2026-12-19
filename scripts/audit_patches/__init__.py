@@ -67,6 +67,12 @@ from . import (
     r6_wave3_sched_walt,
     r6_wave4_cpufreq_cpuidle,
     r7_wave0_vidc_hygiene,
+    r7_wave1_hdd_part1,
+    r7_wave2_hdd_part2,
+    r7_wave3_mac_core,
+    r7_wave4_wma_sme_sap,
+    r7_wave5_pmo_targetif_tdls,
+    r7_wave6_components_osif,
     sound,
     techpack_audio,
     techpack_camera,
@@ -154,5 +160,11 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     r6_wave2_video_iris2.apply(kroot, patch_file)
     r6_wave3_sched_walt.apply(kroot, patch_file)
     r6_wave4_cpufreq_cpuidle.apply(kroot, patch_file)
-    # Round 7 Wave 0 VIDC log-hygiene fixes (from Round 6 live audit)
+    # Round 7 deep semantic kernel audit patches (Wave 0 VIDC hygiene + Waves 1-6 full qcacld-3.0 313 .o)
     r7_wave0_vidc_hygiene.apply(kroot, patch_file)
+    r7_wave1_hdd_part1.apply(kroot, patch_file)
+    r7_wave2_hdd_part2.apply(kroot, patch_file)
+    r7_wave3_mac_core.apply(kroot, patch_file)
+    r7_wave4_wma_sme_sap.apply(kroot, patch_file)
+    r7_wave5_pmo_targetif_tdls.apply(kroot, patch_file)
+    r7_wave6_components_osif.apply(kroot, patch_file)
