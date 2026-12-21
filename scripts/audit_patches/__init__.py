@@ -104,6 +104,9 @@ from . import (
     r12_wave4_devfreq_interconnect,
     r12_wave5_regulator_pinctrl,
     r12_wave6_bus_pmic_rpmsg_rproc,
+    r13_wave1_pcie_qcom,
+    r13_wave2_neuron_qcom_misc_uaudio,
+    r13_wave3_incfs,
     sound,
     techpack_audio,
     techpack_camera,
@@ -235,4 +238,8 @@ def apply_all_audit_patches(kroot: str, patch_file: Callable) -> None:
     r12_wave4_devfreq_interconnect.apply(kroot, patch_file)
     r12_wave5_regulator_pinctrl.apply(kroot, patch_file)
     r12_wave6_bus_pmic_rpmsg_rproc.apply(kroot, patch_file)
+    # Round 13 deep semantic kernel audit patches (Waves 1-3: final 23 non-mainline vendor & IncFS .o)
+    r13_wave1_pcie_qcom.apply(kroot, patch_file)
+    r13_wave2_neuron_qcom_misc_uaudio.apply(kroot, patch_file)
+    r13_wave3_incfs.apply(kroot, patch_file)
 
