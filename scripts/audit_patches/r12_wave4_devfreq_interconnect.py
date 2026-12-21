@@ -436,11 +436,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tmutex_unlock(&notify_lock);\n",
                 "\tunsigned long flags;\n"
                 "\tbool unreg_notify = false;\n"
+                "\tbool was_active = false;\n"
                 "\n"
                 "\tmutex_lock(&cpu_grp->mons_lock);\n"
                 "\tspin_lock_irqsave(&cpu_grp->mon_active_lock, flags);\n"
                 "\tif (mon->is_active) {\n"
                 "\t\tmon->is_active = false;\n"
+                "\t\twas_active = true;\n"
                 "\t\tif (cpu_grp->num_active_mons)\n"
                 "\t\t\tcpu_grp->num_active_mons--;\n"
                 "\t}\n"
@@ -464,7 +466,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tdevstats->wb_pct = 0;\n"
                 "\t}\n"
                 "\n"
-                "\tif (!cpu_grp->num_active_mons) {\n"
+                "\tif (was_active && !cpu_grp->num_active_mons) {\n"
                 "\t\tcancel_delayed_work(&cpu_grp->work);\n"
                 "\t\tfree_common_evs(cpu_grp);\n"
                 "\t\tmutex_lock(&notify_lock);\n"
@@ -1022,19 +1024,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
         "devfreq.c gov start/stop/revert NULL/state fixes, suspend_count, freq_table bounds, scnprintf",
         [
             (
-                "\tif (lev != prev_lev) {\n"
-                "\t\tdevfreq->trans_table[(prev_lev *\n"
-                "\t\t\t\tdevfreq->profile->max_state) + lev]++;\n"
-                "\t\tdevfreq->total_trans++;\n"
-                "\t}\n",
-                "\tif (!devfreq->time_in_state || !devfreq->trans_table) /* COS17_R12_W4_DEVFREQ_CORE_FIX */\n"
-                "\t\tgoto out;\n"
-                "\n"
-                "\tif (lev != prev_lev) {\n"
-                "\t\tdevfreq->trans_table[(prev_lev *\n"
-                "\t\t\t\tdevfreq->profile->max_state) + lev]++;\n"
-                "\t\tdevfreq->total_trans++;\n"
-                "\t}\n",
+                "\t/* Immediately exit if previous_freq is not initialized yet. */\n"
+                "\tif (!devfreq->previous_freq)\n"
+                "\t\tgoto out;\n",
+                "\t/* Immediately exit if previous_freq is not initialized yet. */\n"
+                "\tif (!devfreq->previous_freq || !devfreq->time_in_state || /* COS17_R12_W4_DEVFREQ_CORE_FIX */\n"
+                "\t    !devfreq->trans_table)\n"
+                "\t\tgoto out;\n",
             ),
             (
                 "\tif (devfreq->profile->get_cur_freq)\n"
@@ -1057,27 +1053,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
             (
                 "\tstrncpy(devfreq->governor_name, governor_name, DEVFREQ_NAME_LEN);\n",
                 "\tstrscpy(devfreq->governor_name, governor_name, DEVFREQ_NAME_LEN);\n",
-            ),
-            (
-                "\tif (!devfreq->profile->max_state && !devfreq->profile->freq_table) {\n"
-                "\t\tmutex_unlock(&devfreq->lock);\n"
-                "\t\terr = set_freq_table(devfreq);\n"
-                "\t\tif (err < 0)\n"
-                "\t\t\tgoto err_dev;\n"
-                "\t\tmutex_lock(&devfreq->lock);\n"
-                "\t}\n",
-                "\tif (!devfreq->profile->max_state && !devfreq->profile->freq_table) {\n"
-                "\t\tmutex_unlock(&devfreq->lock);\n"
-                "\t\terr = set_freq_table(devfreq);\n"
-                "\t\tif (err < 0)\n"
-                "\t\t\tgoto err_dev;\n"
-                "\t\tmutex_lock(&devfreq->lock);\n"
-                "\t}\n"
-                "\tif (devfreq->profile->max_state < 0) {\n"
-                "\t\tmutex_unlock(&devfreq->lock);\n"
-                "\t\terr = -EINVAL;\n"
-                "\t\tgoto err_dev;\n"
-                "\t}\n",
             ),
             (
                 "\tif (err) {\n"
@@ -1335,7 +1310,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tvalue = freq_table[0];\n"
                 "\t\telse\n"
                 "\t\t\tvalue = freq_table[df->profile->max_state - 1];\n",
-                "\t\tif (!freq_table || df->profile->max_state <= 0) {\n"
+                "\t\tif (!freq_table || !df->profile->max_state) {\n"
                 "\t\t\tret = -EINVAL;\n"
                 "\t\t\tgoto unlock;\n"
                 "\t\t}\n"
@@ -1356,7 +1331,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tvalue = freq_table[df->profile->max_state - 1];\n"
                 "\t\telse\n"
                 "\t\t\tvalue = freq_table[0];\n",
-                "\t\tif (!freq_table || df->profile->max_state <= 0) {\n"
+                "\t\tif (!freq_table || !df->profile->max_state) {\n"
                 "\t\t\tret = -EINVAL;\n"
                 "\t\t\tgoto unlock;\n"
                 "\t\t}\n"
@@ -1421,6 +1396,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tstruct devfreq_dev_profile\tdp;\n",
                 "\tstruct devfreq\t\t\t*df; /* COS17_R12_W4_DEVFREQ_ICC_FIX */\n"
                 "\tstruct opp_table\t\t*opp_table;\n"
+                "\tbool\t\t\t\tof_opp_added;\n"
+                "\tbool\t\t\t\tl3_opp_added;\n"
                 "\tstruct devfreq_dev_profile\tdp;\n",
             ),
             (
@@ -1557,13 +1534,23 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t} else {\n"
                 "\t\t\tret = populate_l3_opp_table(dev);\n"
                 "\t\t\tmutex_unlock(&l3_freqs_lock);\n"
-                "\t\t}\n",
+                "\t\t}\n"
+                "\t} else {\n"
+                "\t\tret = dev_pm_opp_of_add_table(dev);\n"
+                "\t}\n",
                 "\t\tmutex_lock(&l3_freqs_lock);\n"
                 "\t\tif (use_cached_l3_freqs)\n"
                 "\t\t\tret = copy_l3_opp_table(dev);\n"
                 "\t\telse\n"
                 "\t\t\tret = populate_l3_opp_table(dev);\n"
-                "\t\tmutex_unlock(&l3_freqs_lock);\n",
+                "\t\tmutex_unlock(&l3_freqs_lock);\n"
+                "\t\tif (!ret)\n"
+                "\t\t\td->l3_opp_added = true;\n"
+                "\t} else {\n"
+                "\t\tret = dev_pm_opp_of_add_table(dev);\n"
+                "\t\tif (!ret)\n"
+                "\t\t\td->of_opp_added = true;\n"
+                "\t}\n",
             ),
             (
                 "\t\tif (ret != -EPROBE_DEFER)\n"
@@ -1610,13 +1597,23 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\td->df = devfreq_add_device(dev, p, gov_name, NULL);\n"
                 "\tif (IS_ERR(d->df)) {\n"
                 "\t\tret = PTR_ERR(d->df);\n"
+                "\t\td->df = NULL;\n"
                 "\t\ticc_put(d->icc_path);\n"
+                "\t\td->icc_path = NULL;\n"
                 "\t\tgoto err_opp;\n"
                 "\t}\n"
                 "\n"
                 "\treturn 0;\n"
                 "\n"
                 "err_opp:\n"
+                "\tif (d->of_opp_added) {\n"
+                "\t\tdev_pm_opp_of_remove_table(dev);\n"
+                "\t\td->of_opp_added = false;\n"
+                "\t}\n"
+                "\tif (d->l3_opp_added) {\n"
+                "\t\tdev_pm_opp_remove_table(dev);\n"
+                "\t\td->l3_opp_added = false;\n"
+                "\t}\n"
                 "\tif (d->opp_table) {\n"
                 "\t\tdev_pm_opp_put_supported_hw(d->opp_table);\n"
                 "\t\td->opp_table = NULL;\n"
@@ -1631,8 +1628,20 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (!d)\n"
                 "\t\treturn 0;\n"
                 "\n"
-                "\tdevfreq_remove_device(d->df);\n"
+                "\tif (!IS_ERR_OR_NULL(d->df)) {\n"
+                "\t\tdevfreq_remove_device(d->df);\n"
+                "\t\td->df = NULL;\n"
+                "\t}\n"
                 "\ticc_put(d->icc_path);\n"
+                "\td->icc_path = NULL;\n"
+                "\tif (d->of_opp_added) {\n"
+                "\t\tdev_pm_opp_of_remove_table(dev);\n"
+                "\t\td->of_opp_added = false;\n"
+                "\t}\n"
+                "\tif (d->l3_opp_added) {\n"
+                "\t\tdev_pm_opp_remove_table(dev);\n"
+                "\t\td->l3_opp_added = false;\n"
+                "\t}\n"
                 "\tif (d->opp_table) {\n"
                 "\t\tdev_pm_opp_put_supported_hw(d->opp_table);\n"
                 "\t\td->opp_table = NULL;\n"
@@ -1644,7 +1653,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "{\n"
                 "\tstruct dev_data *d = dev_get_drvdata(dev);\n"
                 "\n"
-                "\tif (!d || !d->df)\n"
+                "\tif (!d || IS_ERR_OR_NULL(d->df))\n"
                 "\t\treturn -ENODEV;\n"
                 "\treturn devfreq_suspend_device(d->df);\n"
                 "}\n"
@@ -1653,7 +1662,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "{\n"
                 "\tstruct dev_data *d = dev_get_drvdata(dev);\n"
                 "\n"
-                "\tif (!d || !d->df)\n"
+                "\tif (!d || IS_ERR_OR_NULL(d->df))\n"
                 "\t\treturn -ENODEV;\n"
                 "\treturn devfreq_resume_device(d->df);\n"
                 "}\n",
@@ -1900,6 +1909,17 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "}\n",
             ),
             (
+                "\t\tif (ret < 0 || !d->width) {\n"
+                "\t\t\tdev_err(dev, \"Missing or invalid bus-width: %d\\n\", ret);\n"
+                "\t\t\treturn -EINVAL;\n"
+                "\t\t}\n",
+                "\t\tif (ret < 0 || !d->width) {\n"
+                "\t\t\tdev_err(dev, \"Missing or invalid bus-width: %d\\n\", ret);\n"
+                "\t\t\tdev_pm_opp_of_remove_table(dev);\n"
+                "\t\t\treturn -EINVAL;\n"
+                "\t\t}\n",
+            ),
+            (
                 "\tlen /= sizeof(*data);\n"
                 "\tdata = devm_kzalloc(dev, len * sizeof(*data), GFP_KERNEL);\n",
                 "\tlen /= sizeof(*data);\n"
@@ -1942,7 +1962,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (of_property_read_bool(dev->of_node, \"qcom,prepare-clk\")) {\n"
                 "\t\tret = clk_prepare(d->clk);\n"
                 "\t\tif (ret < 0)\n"
-                "\t\t\treturn ret;\n"
+                "\t\t\tgoto add_err;\n"
                 "\t\td->clk_prepared = true;\n"
                 "\t}\n"
                 "\n"
@@ -2222,6 +2242,28 @@ def apply(kroot: str, patch_file: Callable) -> None:
         "governor_cpufreq.c sparse CPU OOB, gov_start sysfs/rollback, interpolate bounds, kstrtouint",
         [
             (
+                "\tstruct devfreq *df = READ_ONCE(node->df); /* COS17_R2_DEVFREQ_CPUFREQ_FIX */\n"
+                "\n"
+                "\tif (!df)\n"
+                "\t\treturn;\n"
+                "\n"
+                "\tmutex_lock(&df->lock);\n"
+                "\tnode->drop = true;\n"
+                "\tupdate_devfreq(df);\n"
+                "\tmutex_unlock(&df->lock);\n",
+                "\tstruct devfreq *df = READ_ONCE(node->df); /* COS17_R2_DEVFREQ_CPUFREQ_FIX */\n"
+                "\n"
+                "\tif (!df)\n"
+                "\t\treturn;\n"
+                "\n"
+                "\tmutex_lock(&df->lock);\n"
+                "\tif (READ_ONCE(node->df) == df) {\n"
+                "\t\tnode->drop = true;\n"
+                "\t\tupdate_devfreq(df);\n"
+                "\t}\n"
+                "\tmutex_unlock(&df->lock);\n",
+            ),
+            (
                 "\tstruct devfreq_node *n = df->data;\t\t\t\t\\\n"
                 "\treturn scnprintf(buf, PAGE_SIZE, \"%u\\n\", n->name);\t\t\\\n",
                 "\tstruct devfreq_node *n = df->data; /* COS17_R12_W4_GOV_CPUFREQ_FIX */ \\\n"
@@ -2451,11 +2493,11 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (ret) {\n"
                 "\t\tmutex_lock(&state_lock);\n"
                 "\t\tWRITE_ONCE(node->df, NULL);\n"
-                "\t\tdevfreq->data = node->orig_data;\n"
                 "\t\tif (alloc)\n"
                 "\t\t\tlist_del(&node->list);\n"
                 "\t\tmutex_unlock(&state_lock);\n"
                 "\t\tcancel_delayed_work_sync(&node->dwork);\n"
+                "\t\tdevfreq->data = node->orig_data;\n"
                 "\t\tif (alloc)\n"
                 "\t\t\tkfree(node);\n"
                 "\t\tunregister_cpufreq();\n"
@@ -2965,10 +3007,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}\n",
             ),
             (
-                "\tint ret = -EINVAL;\n",
-                "\tint ret = 0;\n",
-            ),
-            (
                 "\t\tif (provider->dev->of_node == spec->np)\n",
                 "\t\tif (provider->dev && provider->dev->of_node == spec->np)\n",
             ),
@@ -2985,9 +3023,25 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}\n",
             ),
             (
+                "void icc_set_tag(struct icc_path *path, u32 tag)\n"
+                "{\n"
+                "\tint i;\n"
+                "\n"
+                "\tif (!path)\n"
+                "\t\treturn;\n",
+                "void icc_set_tag(struct icc_path *path, u32 tag)\n"
+                "{\n"
+                "\tint i;\n"
+                "\n"
+                "\tif (!path || WARN_ON(IS_ERR(path)))\n"
+                "\t\treturn;\n",
+            ),
+            (
                 "\tif (!path || !path->num_nodes)\n"
                 "\t\treturn 0;\n",
-                "\tif (!path || WARN_ON(IS_ERR(path)) || !path->num_nodes)\n"
+                "\tif (WARN_ON(IS_ERR(path)))\n"
+                "\t\treturn PTR_ERR(path);\n"
+                "\tif (!path || !path->num_nodes)\n"
                 "\t\treturn 0;\n",
             ),
             (
@@ -3088,7 +3142,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tlist_for_each_entry(bcm, bcm_list, list) {\n"
                 "\t\tcommit = false;\n",
                 "\tlist_for_each_entry(bcm, bcm_list, list) {\n"
-                "\t\tif (idx >= MAX_BCMS || batch >= MAX_VCD) {\n"
+                "\t\tif (idx >= MAX_BCMS || batch >= MAX_VCD - 1) {\n"
                 "\t\t\tpr_err_ratelimited(\"BCM TCS list overflow\\n\");\n"
                 "\t\t\tbreak;\n"
                 "\t\t}\n"
@@ -3103,7 +3157,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tbatch++;\n"
                 "\t\t}\n",
                 "\t\tif (n[batch] >= MAX_RPMH_PAYLOAD) {\n"
-                "\t\t\tif (!commit && batch + 1 < MAX_VCD) {\n"
+                "\t\t\tif (!commit && batch + 1 < MAX_VCD - 1) {\n"
                 "\t\t\t\tn[batch] = cur_vcd_size;\n"
                 "\t\t\t\tn[batch + 1] = cur_vcd_size;\n"
                 "\t\t\t}\n"

@@ -323,8 +323,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\n"
                 "\tsz = len / sizeof(*clkfreq);\n"
                 "\tif (sz != 2 * cnt) {\n",
-                "\tif (len <= 0 || (len % sizeof(*clkfreq)) != 0)\n"
+                "\tif (len <= 0)\n"
                 "\t\tgoto out;\n"
+                "\tif ((len % sizeof(*clkfreq)) != 0) {\n"
+                "\t\tret = -EINVAL;\n"
+                "\t\tgoto out;\n"
+                "\t}\n"
                 "\n"
                 "\tsz = len / sizeof(*clkfreq);\n"
                 "\tif (cnt < 0 || sz != 2 * (size_t)cnt) {\n",
@@ -600,7 +604,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tgoto out;\n",
                 "\t\tret = regulator_set_load(vreg->reg, uA_load);\n"
                 "\t\tif (ret < 0)\n"
-                "\t\t\tgoto out;\n",
+                "\t\t\tgoto out;\n"
+                "\t\tret = 0;\n",
             ),
             # add_group_qos: NULL-check get_cpu_device(cpu)
             (
@@ -1104,6 +1109,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tint i;\n"
                 "\n"
                 "\tpm_runtime_get_sync(&(pdev)->dev);\n"
+                "\tufshcd_remove(hba);\n"
+                "\thost->ufs_qos = NULL;\n"
                 "\tif (r) {\n"
                 "\t\tif (r->workq)\n"
                 "\t\t\tdestroy_workqueue(r->workq);\n"
@@ -1116,9 +1123,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tkfree(r->qcg);\n"
                 "\t\t}\n"
                 "\t\tkfree(r);\n"
-                "\t\thost->ufs_qos = NULL;\n"
-                "\t}\n"
-                "\tufshcd_remove(hba);\n",
+                "\t}\n",
             ),
         ],
     )
@@ -1569,10 +1574,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t__func__, err);\n"
                 "\t\tgoto out;\n"
                 "\t}\n",
-                "\tif (hba->desc_size.dev_desc <= DEVICE_DESC_PARAM_PRDCT_NAME) {\n"
-                "\t\terr = -EINVAL;\n"
-                "\t\tgoto out;\n"
-                "\t}\n"
+                "\tif (hba->desc_size.dev_desc < DEVICE_DESC_PARAM_MANF_ID + 2)\n"
+                "\t\treturn -EINVAL;\n"
                 "\tdesc_buf = kzalloc(buff_len, GFP_KERNEL);\n"
                 "\tif (!desc_buf) {\n"
                 "\t\terr = -ENOMEM;\n"
@@ -2501,12 +2504,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tpm_runtime_set_suspended(&pdev->dev);\n"
                 "\tpm_runtime_put_noidle(&pdev->dev);\n",
                 "remove_host:\n"
-                "\tif (msm_host->sdhci_qos) {\n"
-                "\t\tirq_set_affinity_notifier(host->irq, NULL);\n"
-                "#ifdef CONFIG_SMP\n"
-                "\t\tirq_set_affinity_hint(host->irq, NULL);\n"
-                "#endif\n"
-                "\t}\n"
                 "\tsdhci_remove_host(host, 0);\n"
                 "pm_runtime_disable:\n"
                 "\tif (msm_host->sdhci_qos) {\n"
@@ -2565,9 +2562,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tirq_set_affinity_hint(host->irq, NULL);\n"
                 "#endif\n"
                 "\t}\n"
-                "\tif (sdhci_is_valid_gpio_wakeup_int(msm_host) &&\n"
-                "\t    msm_host->is_sdiowakeup_enabled) {\n"
+                "\tif (sdhci_is_valid_gpio_wakeup_int(msm_host)) {\n"
                 "\t\tfree_irq(msm_host->sdiowakeup_irq, host);\n"
+                "\t\tmsm_host->sdiowakeup_irq = -1;\n"
                 "\t\tmsm_host->is_sdiowakeup_enabled = false;\n"
                 "\t}\n"
                 "\tsdhci_remove_host(host, dead);\n"
@@ -2672,7 +2669,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\thost->ops->get_max_timeout_count(host) :\n"
                 "\t\t\t\t1 << 27;\n"
                 "\t\t\tif (host->timeout_clk)\n"
-                "\t\t\t\thost->mmc->max_busy_timeout /= host->timeout_clk;\n",
+                "\t\t\t\thost->mmc->max_busy_timeout /= host->timeout_clk;\n"
+                "\t\t\telse\n"
+                "\t\t\t\thost->mmc->max_busy_timeout = 0;\n",
             ),
             (
                 "\twhile (true) {\n"
@@ -2700,7 +2699,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tmmc->max_busy_timeout = host->ops->get_max_timeout_count ?\n"
                 "\t\t\thost->ops->get_max_timeout_count(host) : 1 << 27;\n"
                 "\t\tif (host->timeout_clk)\n"
-                "\t\t\tmmc->max_busy_timeout /= host->timeout_clk;\n",
+                "\t\t\tmmc->max_busy_timeout /= host->timeout_clk;\n"
+                "\t\telse\n"
+                "\t\t\tmmc->max_busy_timeout = 0;\n",
             ),
             (
                 "unirq:\n"
