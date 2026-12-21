@@ -117,10 +117,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t       RPM_GLINK_CID_MIN, RPM_GLINK_CID_MAX,\n"
                 "\t\t\t       GFP_ATOMIC);\n"
                 "\tspin_unlock_irqrestore(&glink->idr_lock, flags);\n"
-                "\tif (ret < 0) {\n"
-                "\t\tkref_put(&channel->refcount, qcom_glink_channel_release);\n"
-                "\t\treturn ret;\n"
-                "\t}",
+                "\tif (ret < 0)\n"
+                "\t\treturn ret;",
             ),
             (
                 "\tstruct glink_core_rx_intent *intent, *tmp;\n"
@@ -890,6 +888,11 @@ def apply(kroot: str, patch_file: Callable) -> None:
         "rpmsg_char.c destroy/open/poll/read/write races, alloc bounds, device init/release fixes",
         [
             (
+                "#include <linux/poll.h>\n",
+                "#include <linux/poll.h> /* COS17_R12_W6_RPMSG_CHAR_FIX */\n"
+                "#include <linux/rwsem.h>\n",
+            ),
+            (
                 "\tstruct mutex ept_lock;\n"
                 "\tstruct rpmsg_endpoint *ept;\n"
                 "\n"
@@ -897,8 +900,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tstruct sk_buff_head queue;\n"
                 "\twait_queue_head_t readq;\n"
                 "};",
-                "\t/* COS17_R12_W6_RPMSG_CHAR_FIX */\n"
                 "\tstruct mutex ept_lock;\n"
+                "\tstruct rw_semaphore ept_rwsem;\n"
                 "\tstruct rpmsg_endpoint *ept;\n"
                 "\tbool destroyed;\n"
                 "\n"
@@ -922,17 +925,17 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tput_device(&eptdev->dev);\n"
                 "\n"
                 "\treturn 0;",
-                "\tmutex_lock(&eptdev->ept_lock);\n"
-                "\tif (eptdev->destroyed) {\n"
-                "\t\tmutex_unlock(&eptdev->ept_lock);\n"
+                "\tdown_write(&eptdev->ept_rwsem);\n"
+                "\tif (READ_ONCE(eptdev->destroyed)) {\n"
+                "\t\tup_write(&eptdev->ept_rwsem);\n"
                 "\t\treturn 0;\n"
                 "\t}\n"
-                "\teptdev->destroyed = true;\n"
+                "\tWRITE_ONCE(eptdev->destroyed, true);\n"
                 "\tif (eptdev->ept) {\n"
                 "\t\trpmsg_destroy_ept(eptdev->ept);\n"
-                "\t\teptdev->ept = NULL;\n"
+                "\t\tWRITE_ONCE(eptdev->ept, NULL);\n"
                 "\t}\n"
-                "\tmutex_unlock(&eptdev->ept_lock);\n"
+                "\tup_write(&eptdev->ept_rwsem);\n"
                 "\n"
                 "\t/* wake up any blocked readers */\n"
                 "\twake_up_interruptible(&eptdev->readq);\n"
@@ -969,34 +972,50 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\treturn 0;",
                 "\tget_device(dev);\n"
                 "\n"
-                "\tif (mutex_lock_interruptible(&eptdev->ept_lock)) {\n"
+                "\tif (down_write_killable(&eptdev->ept_rwsem)) {\n"
                 "\t\tput_device(dev);\n"
                 "\t\treturn -ERESTARTSYS;\n"
                 "\t}\n"
-                "\tif (eptdev->destroyed) {\n"
-                "\t\tmutex_unlock(&eptdev->ept_lock);\n"
+                "\tif (READ_ONCE(eptdev->destroyed)) {\n"
+                "\t\tup_write(&eptdev->ept_rwsem);\n"
                 "\t\tput_device(dev);\n"
                 "\t\treturn -ENODEV;\n"
                 "\t}\n"
                 "\tif (eptdev->ept) {\n"
-                "\t\tmutex_unlock(&eptdev->ept_lock);\n"
+                "\t\tup_write(&eptdev->ept_rwsem);\n"
                 "\t\tput_device(dev);\n"
                 "\t\treturn -EBUSY;\n"
                 "\t}\n"
                 "\n"
                 "\tept = rpmsg_create_ept(rpdev, rpmsg_ept_cb, eptdev, eptdev->chinfo);\n"
                 "\tif (!ept) {\n"
-                "\t\tmutex_unlock(&eptdev->ept_lock);\n"
+                "\t\tup_write(&eptdev->ept_rwsem);\n"
                 "\t\tdev_err(dev, \"failed to open %s\\n\", eptdev->chinfo.name);\n"
                 "\t\tput_device(dev);\n"
                 "\t\treturn -EINVAL;\n"
                 "\t}\n"
                 "\n"
                 "\tWRITE_ONCE(eptdev->ept, ept);\n"
-                "\tmutex_unlock(&eptdev->ept_lock);\n"
+                "\tup_write(&eptdev->ept_rwsem);\n"
                 "\tfilp->private_data = eptdev;\n"
                 "\n"
                 "\treturn 0;",
+            ),
+            (
+                "\t/* Close the endpoint, if it's not already destroyed by the parent */\n"
+                "\tmutex_lock(&eptdev->ept_lock);\n"
+                "\tif (eptdev->ept) {\n"
+                "\t\trpmsg_destroy_ept(eptdev->ept);\n"
+                "\t\teptdev->ept = NULL;\n"
+                "\t}\n"
+                "\tmutex_unlock(&eptdev->ept_lock);\n",
+                "\t/* Close the endpoint, if it's not already destroyed by the parent */\n"
+                "\tdown_write(&eptdev->ept_rwsem);\n"
+                "\tif (eptdev->ept) {\n"
+                "\t\trpmsg_destroy_ept(eptdev->ept);\n"
+                "\t\tWRITE_ONCE(eptdev->ept, NULL);\n"
+                "\t}\n"
+                "\tup_write(&eptdev->ept_rwsem);\n",
             ),
             (
                 "\tif (!eptdev->ept)\n"
@@ -1032,6 +1051,48 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tkbuf = kzalloc(len, GFP_KERNEL);",
             ),
             (
+                "\tif (mutex_lock_interruptible(&eptdev->ept_lock)) {\n"
+                "\t\tret = -ERESTARTSYS;\n"
+                "\t\tgoto free_kbuf;\n"
+                "\t}\n"
+                "\n"
+                "\tif (!eptdev->ept) {\n"
+                "\t\tret = -EPIPE;\n"
+                "\t\tgoto unlock_eptdev;\n"
+                "\t}\n"
+                "\n"
+                "\tif (filp->f_flags & O_NONBLOCK)\n"
+                "\t\tret = rpmsg_trysend(eptdev->ept, kbuf, len);\n"
+                "\telse\n"
+                "\t\tret = rpmsg_send(eptdev->ept, kbuf, len);\n"
+                "\n"
+                "unlock_eptdev:\n"
+                "\tmutex_unlock(&eptdev->ept_lock);\n",
+                "\tif (mutex_lock_interruptible(&eptdev->ept_lock)) {\n"
+                "\t\tret = -ERESTARTSYS;\n"
+                "\t\tgoto free_kbuf;\n"
+                "\t}\n"
+                "\tif (down_read_killable(&eptdev->ept_rwsem)) {\n"
+                "\t\tmutex_unlock(&eptdev->ept_lock);\n"
+                "\t\tret = -ERESTARTSYS;\n"
+                "\t\tgoto free_kbuf;\n"
+                "\t}\n"
+                "\n"
+                "\tif (!eptdev->ept) {\n"
+                "\t\tret = -EPIPE;\n"
+                "\t\tgoto unlock_eptdev;\n"
+                "\t}\n"
+                "\n"
+                "\tif (filp->f_flags & O_NONBLOCK)\n"
+                "\t\tret = rpmsg_trysend(eptdev->ept, kbuf, len);\n"
+                "\telse\n"
+                "\t\tret = rpmsg_send(eptdev->ept, kbuf, len);\n"
+                "\n"
+                "unlock_eptdev:\n"
+                "\tup_read(&eptdev->ept_rwsem);\n"
+                "\tmutex_unlock(&eptdev->ept_lock);\n",
+            ),
+            (
                 "\tif (!eptdev->ept)\n"
                 "\t\treturn EPOLLERR;\n"
                 "\n"
@@ -1043,9 +1104,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tmask |= rpmsg_poll(eptdev->ept, filp, wait);\n"
                 "\n"
                 "\treturn mask;",
-                "\tmutex_lock(&eptdev->ept_lock);\n"
-                "\tif (!eptdev->ept) {\n"
-                "\t\tmutex_unlock(&eptdev->ept_lock);\n"
+                "\tif (READ_ONCE(eptdev->destroyed) || !READ_ONCE(eptdev->ept))\n"
+                "\t\treturn EPOLLERR;\n"
+                "\n"
+                "\tdown_read(&eptdev->ept_rwsem);\n"
+                "\tif (READ_ONCE(eptdev->destroyed) || !eptdev->ept) {\n"
+                "\t\tup_read(&eptdev->ept_rwsem);\n"
                 "\t\treturn EPOLLERR;\n"
                 "\t}\n"
                 "\n"
@@ -1055,9 +1119,14 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tmask |= EPOLLIN | EPOLLRDNORM;\n"
                 "\n"
                 "\tmask |= rpmsg_poll(eptdev->ept, filp, wait);\n"
-                "\tmutex_unlock(&eptdev->ept_lock);\n"
+                "\tup_read(&eptdev->ept_rwsem);\n"
                 "\n"
                 "\treturn mask;",
+            ),
+            (
+                "\tmutex_init(&eptdev->ept_lock);\n",
+                "\tmutex_init(&eptdev->ept_lock);\n"
+                "\tinit_rwsem(&eptdev->ept_rwsem);\n",
             ),
             (
                 "\treturn sprintf(buf, \"%s\\n\", eptdev->chinfo.name);",
@@ -2187,6 +2256,11 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\treturn ret;",
             ),
             (
+                "\tint len, size;\n",
+                "\tint len;\n"
+                "\tsize_t size;\n",
+            ),
+            (
                 "\t/* zero vring */\n"
                 "\tsize = vring_size(len, rvring->align);\n"
                 "\tmemset(addr, 0, size);",
@@ -2243,6 +2317,24 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tdev_err(&vdev->dev, \"rproc_virtio_set: access out of bounds\\n\");\n"
                 "\t\treturn;\n"
                 "\t}",
+            ),
+        ],
+    )
+
+    # =========================================================================
+    # 10b. drivers/slimbus/slim-msm.h
+    # =========================================================================
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "drivers/slimbus/slim-msm.h",
+        "/* COS17_R12_W6_SLIM_MSM_H_FIX */",
+        "slim-msm.h add stopping flag for clean kthread/work teardown",
+        [
+            (
+                "\tbool\t\t\tchan_active;\n",
+                "\tbool\t\t\tchan_active;\n"
+                "\tbool\t\t\tstopping; /* COS17_R12_W6_SLIM_MSM_H_FIX */\n",
             ),
         ],
     )
@@ -2476,7 +2568,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\n"
                 "\t\ttxn.dt = SLIM_MSG_DEST_LOGICALADDR;",
                 "\t\twait_for_completion_interruptible(notify);\n"
-                "\t\tif (kthread_should_stop())\n"
+                "\t\tif (kthread_should_stop() || READ_ONCE(dev->stopping))\n"
                 "\t\t\tbreak;\n"
                 "\n"
                 "\t\ttxn.dt = SLIM_MSG_DEST_LOGICALADDR;",
@@ -2485,9 +2577,17 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\twait_for_completion_interruptible(&dev->qmi.slave_notify);\n"
                 "\t\t/* Probe devices for first notification */",
                 "\t\twait_for_completion_interruptible(&dev->qmi.slave_notify);\n"
-                "\t\tif (kthread_should_stop())\n"
+                "\t\tif (kthread_should_stop() || READ_ONCE(dev->stopping))\n"
                 "\t\t\tbreak;\n"
                 "\t\t/* Probe devices for first notification */",
+            ),
+            (
+                "\t/* Make sure qmi service is up before continuing */\n"
+                "\twait_for_completion_interruptible(&dev->qmi_up);\n",
+                "\t/* Make sure qmi service is up before continuing */\n"
+                "\twait_for_completion_interruptible(&dev->qmi_up);\n"
+                "\tif (READ_ONCE(dev->stopping))\n"
+                "\t\treturn;\n",
             ),
             (
                 "\treturn scnprintf(buf, sizeof(int), \"%u\\n\", dev->ipc_log_mask);",
@@ -2500,6 +2600,18 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tdev->ipc_log_mask = buf[0] - '0';",
             ),
             (
+                "err_notify_thread_create_failed:\n"
+                "\tkthread_stop(dev->rx_msgq_thread);\n",
+                "err_notify_thread_create_failed:\n"
+                "\tWRITE_ONCE(dev->stopping, true);\n"
+                "\tcomplete_all(&dev->qmi_up);\n"
+                "\tcomplete_all(&dev->qmi.slave_notify);\n"
+                "\tcomplete_all(&dev->rx_msgq_notify);\n"
+                "\tcancel_work_sync(&dev->dsp.dom_up);\n"
+                "\tif (!IS_ERR_OR_NULL(dev->rx_msgq_thread))\n"
+                "\t\tkthread_stop(dev->rx_msgq_thread);\n",
+            ),
+            (
                 "\tkfree(dev->bulk.base);\n"
                 "\tslim_del_controller(&dev->ctrl);\n"
                 "\tkthread_stop(dev->rx_msgq_thread);\n"
@@ -2507,6 +2619,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tiounmap(dev->base);\n"
                 "\tkfree(dev->wr_comp);\n"
                 "\tkfree(dev);",
+                "\tWRITE_ONCE(dev->stopping, true);\n"
+                "\tcomplete_all(&dev->qmi_up);\n"
+                "\tcomplete_all(&dev->qmi.slave_notify);\n"
+                "\tcomplete_all(&dev->rx_msgq_notify);\n"
                 "\tcancel_work_sync(&dev->dsp.dom_up);\n"
                 "\tif (!IS_ERR_OR_NULL(dev->qmi.slave_thread))\n"
                 "\t\tkthread_stop(dev->qmi.slave_thread);\n"
@@ -2639,15 +2755,26 @@ def apply(kroot: str, patch_file: Callable) -> None:
             (
                 "\tphys_addr_t phys_addr = mem->phys_base + ix;\n"
                 "\n"
-                "\tfor (ret = 0; ret < ((len + 3) >> 2); ret++)",
-                "\tphys_addr_t phys_addr;\n"
+                "\tfor (ret = 0; ret < ((len + 3) >> 2); ret++)\n"
+                "\t\tpr_debug(\"BAM TX buf[%d]:0x%x\\n\", ret, ((u32 *)buf)[ret]);\n"
                 "\n"
-                "\tif (ix < 0 || len < 0 ||\n"
-                "\t    (size_t)ix + ((len + 3) & 0xFC) > mem->size)\n"
+                "\tret = sps_transfer_one(pipe, phys_addr, ((len + 3) & 0xFC), NULL,\n"
+                "\t\t\t\tSPS_IOVEC_FLAG_EOT);",
+                "\tphys_addr_t phys_addr;\n"
+                "\tsize_t aligned_len;\n"
+                "\n"
+                "\tif (ix < 0 || len < 0 || len > INT_MAX - 3)\n"
+                "\t\treturn -EINVAL;\n"
+                "\taligned_len = ALIGN((size_t)len, 4);\n"
+                "\tif (aligned_len > mem->size || (size_t)ix > mem->size - aligned_len)\n"
                 "\t\treturn -EINVAL;\n"
                 "\tphys_addr = mem->phys_base + ix;\n"
                 "\n"
-                "\tfor (ret = 0; ret < ((len + 3) >> 2); ret++)",
+                "\tfor (ret = 0; ret < ((len + 3) >> 2); ret++)\n"
+                "\t\tpr_debug(\"BAM TX buf[%d]:0x%x\\n\", ret, ((u32 *)buf)[ret]);\n"
+                "\n"
+                "\tret = sps_transfer_one(pipe, phys_addr, (u32)aligned_len, NULL,\n"
+                "\t\t\t\tSPS_IOVEC_FLAG_EOT);",
             ),
             (
                 "\t\t} else if (addr < mem->phys_base ||\n"
@@ -2877,12 +3004,18 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tspin_unlock_irqrestore(&ctrl->txn_lock, flags);\n"
                 "\t\t}",
                 "\t\t} else if (ret < 0) {\n"
+                "\t\t\tbool own_txn = false;\n"
+                "\n"
                 "\t\t\tdev_err(&ctrl->dev, \"slimbus Read error\\n\");\n"
                 "\t\t\tspin_lock_irqsave(&ctrl->txn_lock, flags);\n"
-                "\t\t\t/* Invalidate the transaction */\n"
-                "\t\t\tctrl->txnt[txn->tid] = NULL;\n"
+                "\t\t\tif (ctrl->txnt[txn->tid] == txn) {\n"
+                "\t\t\t\tctrl->txnt[txn->tid] = NULL;\n"
+                "\t\t\t\town_txn = true;\n"
+                "\t\t\t}\n"
                 "\t\t\tspin_unlock_irqrestore(&ctrl->txn_lock, flags);\n"
-                "\t\t\tif (msg->comp)\n"
+                "\t\t\tif (ret == -ENOMEM)\n"
+                "\t\t\t\town_txn = true;\n"
+                "\t\t\tif (msg->comp && own_txn)\n"
                 "\t\t\t\tkfree(txn);\n"
                 "\t\t}",
             ),
@@ -3051,7 +3184,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\twhile (!done) {",
                 "\t/* covert rate to coeff-exp */\n"
                 "\tif (!rate)\n"
-                "\t\treturn -EINVAL;\n"
+                "\t\treturn 0;\n"
                 "\twhile (!done) {",
             ),
             (
@@ -3673,6 +3806,11 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tif (ret) {\n"
                 "\t\t\t\tGENI_SE_ERR(mas->ipc, true, mas->dev,\n"
                 "\t\t\t\t\"%s: Mapping Tx buffer %d\\n\", __func__, ret);\n"
+                "\t\t\t\tif (xfer->rx_buf && xfer->rx_dma)\n"
+                "\t\t\t\t\tgeni_se_iommu_unmap_buf(mas->wrapper_dev,\n"
+                "\t\t\t\t\t\t&xfer->rx_dma, xfer->len,\n"
+                "\t\t\t\t\t\tDMA_FROM_DEVICE);\n"
+                "\t\t\t\txfer->rx_dma = 0;\n"
                 "\t\t\t\txfer->tx_dma = 0;\n"
                 "\t\t\t\tgoto err_unmap;\n"
                 "\t\t\t}",
@@ -3683,18 +3821,31 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\treturn 0;\n"
                 "}\n"
                 "\n"
-                "static void spi_geni_unmap_buf(struct spi_geni_master *mas,",
+                "static void spi_geni_unmap_buf(struct spi_geni_master *mas,\n"
+                "\t\t\t\tstruct spi_message *msg)\n"
+                "{\n"
+                "\tstruct spi_transfer *xfer;\n"
+                "\n"
+                "\tlist_for_each_entry(xfer, &msg->transfers, transfer_list) {\n"
+                "\t\tif (xfer->rx_buf)\n"
+                "\t\t\tgeni_se_iommu_unmap_buf(mas->wrapper_dev, &xfer->rx_dma,\n"
+                "\t\t\t\t\t\txfer->len, DMA_FROM_DEVICE);\n"
+                "\t\tif (xfer->tx_buf)\n"
+                "\t\t\tgeni_se_iommu_unmap_buf(mas->wrapper_dev, &xfer->tx_dma,\n"
+                "\t\t\t\t\t\txfer->len, DMA_TO_DEVICE);\n"
+                "\t}\n"
+                "}\n",
                 "\t\t}\n"
                 "\t}\n"
                 "\treturn 0;\n"
                 "err_unmap:\n"
-                "\tlist_for_each_entry(xfer, &msg->transfers, transfer_list) {\n"
-                "\t\tif (xfer->rx_dma) {\n"
+                "\tlist_for_each_entry_continue_reverse(xfer, &msg->transfers, transfer_list) {\n"
+                "\t\tif (xfer->rx_buf && xfer->rx_dma) {\n"
                 "\t\t\tgeni_se_iommu_unmap_buf(mas->wrapper_dev,\n"
                 "\t\t\t\t&xfer->rx_dma, xfer->len, DMA_FROM_DEVICE);\n"
                 "\t\t\txfer->rx_dma = 0;\n"
                 "\t\t}\n"
-                "\t\tif (xfer->tx_dma) {\n"
+                "\t\tif (xfer->tx_buf && xfer->tx_dma) {\n"
                 "\t\t\tgeni_se_iommu_unmap_buf(mas->wrapper_dev,\n"
                 "\t\t\t\t&xfer->tx_dma, xfer->len, DMA_TO_DEVICE);\n"
                 "\t\t\txfer->tx_dma = 0;\n"
@@ -3703,7 +3854,24 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\treturn ret;\n"
                 "}\n"
                 "\n"
-                "static void spi_geni_unmap_buf(struct spi_geni_master *mas,",
+                "static void spi_geni_unmap_buf(struct spi_geni_master *mas,\n"
+                "\t\t\t\tstruct spi_message *msg)\n"
+                "{\n"
+                "\tstruct spi_transfer *xfer;\n"
+                "\n"
+                "\tlist_for_each_entry(xfer, &msg->transfers, transfer_list) {\n"
+                "\t\tif (xfer->rx_buf && xfer->rx_dma) {\n"
+                "\t\t\tgeni_se_iommu_unmap_buf(mas->wrapper_dev, &xfer->rx_dma,\n"
+                "\t\t\t\t\t\txfer->len, DMA_FROM_DEVICE);\n"
+                "\t\t\txfer->rx_dma = 0;\n"
+                "\t\t}\n"
+                "\t\tif (xfer->tx_buf && xfer->tx_dma) {\n"
+                "\t\t\tgeni_se_iommu_unmap_buf(mas->wrapper_dev, &xfer->tx_dma,\n"
+                "\t\t\t\t\t\txfer->len, DMA_TO_DEVICE);\n"
+                "\t\t\txfer->tx_dma = 0;\n"
+                "\t\t}\n"
+                "\t}\n"
+                "}\n",
             ),
             (
                 "\tgeni_se_init(mas->base, 0x0, (mas->tx_fifo_depth - 2));\n"
@@ -3935,7 +4103,11 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tspi_unregister_master(master);\n"
                 "\tpm_runtime_put_noidle(&pdev->dev);\n"
                 "\tpm_runtime_disable(&pdev->dev);",
+                "\tspi_master_get(master);\n"
                 "\tsysfs_remove_file(&pdev->dev.kobj, &dev_attr_spi_slave_state.attr);\n"
+                "\tspi_unregister_master(master);\n"
+                "\tpm_runtime_put_noidle(&pdev->dev);\n"
+                "\tpm_runtime_disable(&pdev->dev);\n"
                 "\tif (!IS_ERR_OR_NULL(geni_mas->tx)) {\n"
                 "\t\tdma_release_channel(geni_mas->tx);\n"
                 "\t\tgeni_mas->tx = NULL;\n"
@@ -3949,9 +4121,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tgeni_mas->ipc = NULL;\n"
                 "\t}\n"
                 "\tse_geni_resources_off(&geni_mas->spi_rsc);\n"
-                "\tspi_unregister_master(master);\n"
-                "\tpm_runtime_put_noidle(&pdev->dev);\n"
-                "\tpm_runtime_disable(&pdev->dev);",
+                "\tspi_master_put(master);",
             ),
         ],
     )
@@ -3966,6 +4136,11 @@ def apply(kroot: str, patch_file: Callable) -> None:
         "/* COS17_R12_W6_SERIAL_GENI_FIX */",
         "msm_geni_serial.c rx_fifo 8B heap overflow, DMA/FIFO clamps, wakeup NULL, PTR_ERR(NULL), sysfs",
         [
+            (
+                "\tunsigned int rx_fifo_depth;\n",
+                "\tunsigned int rx_fifo_depth;\n"
+                "\tunsigned int rx_fifo_alloc_depth;\n",
+            ),
             (
                 "\treturn scnprintf(buf, sizeof(int), \"%d\\n\", port->loopback);",
                 "\t/* COS17_R12_W6_SERIAL_GENI_FIX */\n"
@@ -3999,10 +4174,11 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\ttport = &uport->state->port;\n"
                 "\tioread32_rep((uport->membase + SE_GENI_RX_FIFOn), msm_port->rx_fifo,\n"
                 "\t\t\t\t\t\t\t\trx_fifo_wc);",
-                "\tif (!rx_fifo_wc || !msm_port->rx_fifo || !uport->state)\n"
+                "\tif (!rx_fifo_wc || !msm_port->rx_fifo ||\n"
+                "\t    !msm_port->rx_fifo_alloc_depth || !uport->state)\n"
                 "\t\treturn 0;\n"
                 "\trx_fifo_wc = min_t(unsigned int, rx_fifo_wc,\n"
-                "\t\t\t   msm_port->rx_fifo_depth);\n"
+                "\t\t\t   msm_port->rx_fifo_alloc_depth);\n"
                 "\trx_bytes = (msm_port->tx_fifo_width * (rx_fifo_wc - 1)) >> 3;\n"
                 "\trx_bytes += ((rx_last && rx_last_byte_valid &&\n"
                 "\t\t      rx_last_byte_valid <= (msm_port->tx_fifo_width >> 3)) ?\n"
@@ -4160,6 +4336,47 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\treturn IS_ERR(wrapper_pdev) ? PTR_ERR(wrapper_pdev) : -ENODEV;",
             ),
             (
+                "\tport->rx_fifo_depth = get_rx_fifo_depth(uport->membase);\n"
+                "\tif (!port->rx_fifo_depth) {\n"
+                "\t\tdev_err(uport->dev, \"%s:Invalid RX FIFO depth read\\n\",\n"
+                "\t\t\t\t\t\t\t\t__func__);\n"
+                "\t\treturn -ENXIO;\n"
+                "\t}\n",
+                "\tport->rx_fifo_depth = get_rx_fifo_depth(uport->membase);\n"
+                "\tif (!port->rx_fifo_depth) {\n"
+                "\t\tdev_err(uport->dev, \"%s:Invalid RX FIFO depth read\\n\",\n"
+                "\t\t\t\t\t\t\t\t__func__);\n"
+                "\t\treturn -ENXIO;\n"
+                "\t}\n"
+                "\tif (!uart_console(uport) &&\n"
+                "\t    port->rx_fifo_depth > port->rx_fifo_alloc_depth) {\n"
+                "\t\tunsigned int *new_fifo;\n"
+                "\n"
+                "\t\tnew_fifo = devm_kcalloc(uport->dev, port->rx_fifo_depth,\n"
+                "\t\t\t\t\tsizeof(u32), GFP_KERNEL);\n"
+                "\t\tif (new_fifo) {\n"
+                "\t\t\tdevm_kfree(uport->dev, port->rx_fifo);\n"
+                "\t\t\tport->rx_fifo = new_fifo;\n"
+                "\t\t\tport->rx_fifo_alloc_depth = port->rx_fifo_depth;\n"
+                "\t\t}\n"
+                "\t}\n",
+            ),
+            (
+                "\t\tif (!msm_port->rx_buf) {\n"
+                "\t\t\tdevm_kfree(uport->dev, msm_port->rx_fifo);\n"
+                "\t\t\tmsm_port->rx_fifo = NULL;\n"
+                "\t\t\tret = -ENOMEM;\n"
+                "\t\t\tgoto exit_portsetup;\n"
+                "\t\t}",
+                "\t\tif (!msm_port->rx_buf) {\n"
+                "\t\t\tdevm_kfree(uport->dev, msm_port->rx_fifo);\n"
+                "\t\t\tmsm_port->rx_fifo = NULL;\n"
+                "\t\t\tmsm_port->rx_fifo_alloc_depth = 0;\n"
+                "\t\t\tret = -ENOMEM;\n"
+                "\t\t\tgoto exit_portsetup;\n"
+                "\t\t}",
+            ),
+            (
                 "\tif (is_console) {\n"
                 "\t\tdev_port->handle_rx = handle_rx_console;\n"
                 "\t\tdev_port->rx_fifo = devm_kzalloc(uport->dev, sizeof(u32),\n"
@@ -4177,6 +4394,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tret = -ENOMEM;\n"
                 "\t\t\tgoto exit_geni_serial_probe;\n"
                 "\t\t}\n"
+                "\t\tdev_port->rx_fifo_alloc_depth = 1;\n"
                 "\t} else {\n"
                 "\t\tdev_port->handle_rx = handle_rx_hs;\n"
                 "\t\tdev_port->rx_fifo = devm_kzalloc(uport->dev,\n"
@@ -4185,7 +4403,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tif (!dev_port->rx_fifo) {\n"
                 "\t\t\tret = -ENOMEM;\n"
                 "\t\t\tgoto exit_geni_serial_probe;\n"
-                "\t\t}",
+                "\t\t}\n"
+                "\t\tdev_port->rx_fifo_alloc_depth = dev_port->rx_fifo_depth;",
             ),
             (
                 "exit_geni_serial_probe:\n"
@@ -5636,8 +5855,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tpkt = &mbox->rx_pkt;\n"
                 "\tpkt->size = ioread32(addr);\n"
                 "\n"
-                "\tif (!pkt->data || !mbox->ucore_mbox_size ||\n"
-                "\t    pkt->size > mbox->ucore_mbox_size ||\n"
+                "\tif (!pkt->data || mbox->ucore_mbox_size < sizeof(pkt->size) ||\n"
+                "\t    pkt->size > mbox->ucore_mbox_size - sizeof(pkt->size) ||\n"
                 "\t    pkt->size > mbox->desc_size - mbox_of - sizeof(pkt->size) ||\n"
                 "\t    mbox->idx_in_flight >= mbox->ctrl.num_chans)\n"
                 "\t\tQMP_ERR(mbox->mdev->ilc, \"Invalid mailbox packet\\n\");\n"

@@ -477,6 +477,24 @@ def apply(kroot: str, patch_file: Callable) -> None:
     )
 
     # =========================================================================
+    # 3b. drivers/thermal/tsens.h
+    # =========================================================================
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "drivers/thermal/tsens.h",
+        "/* COS17_R12_W2_TSENS_H_FIX */",
+        "tsens.h: declare tsens_device_list_lock spinlock",
+        [
+            (
+                "extern struct list_head tsens_device_list;\n",
+                "extern struct list_head tsens_device_list; /* COS17_R12_W2_TSENS_H_FIX */\n"
+                "extern spinlock_t tsens_device_list_lock;\n",
+            ),
+        ],
+    )
+
+    # =========================================================================
     # 4. drivers/thermal/msm-tsens.c
     # =========================================================================
     apply_anchor_patch(
@@ -484,8 +502,28 @@ def apply(kroot: str, patch_file: Callable) -> None:
         patch_file,
         "drivers/thermal/msm-tsens.c",
         "/* COS17_R12_W2_MSM_TSENS_FIX */",
-        "msm-tsens: guard governor/trips/tzd NULL/ERR, clean wq/list on err/remove",
+        "msm-tsens: guard governor/trips/tzd NULL/ERR, serialize list & devm wq teardown",
         [
+            (
+                "LIST_HEAD(tsens_device_list);\n",
+                "LIST_HEAD(tsens_device_list);\n"
+                "DEFINE_SPINLOCK(tsens_device_list_lock);\n"
+                "\n"
+                "static void tsens_wq_destroy(void *data)\n"
+                "{\n"
+                "\tstruct tsens_device *tmdev = data;\n"
+                "\tstruct workqueue_struct *wq;\n"
+                "\tunsigned long flags;\n"
+                "\n"
+                "\tspin_lock_irqsave(&tsens_device_list_lock, flags);\n"
+                "\twq = tmdev->tsens_reinit_work;\n"
+                "\ttmdev->tsens_reinit_work = NULL;\n"
+                "\tspin_unlock_irqrestore(&tsens_device_list_lock, flags);\n"
+                "\tcancel_work_sync(&tmdev->therm_fwk_notify);\n"
+                "\tif (wq)\n"
+                "\t\tdestroy_workqueue(wq);\n"
+                "}\n",
+            ),
             (
                 "\tif (strnstr(tz->type, \"mdmss\", sizeof(tz->type)) ||\n"
                 "\t\t!strnstr(tz->governor->name, \"step_wise\",\n"
@@ -531,12 +569,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "static int tsens_tm_remove(struct platform_device *pdev)\n"
                 "{\n"
                 "\tstruct tsens_device *tmdev = platform_get_drvdata(pdev);\n"
+                "\tunsigned long flags;\n"
                 "\n"
                 "\tif (tmdev) {\n"
+                "\t\tspin_lock_irqsave(&tsens_device_list_lock, flags);\n"
                 "\t\tlist_del_init(&tmdev->list);\n"
-                "\t\tcancel_work_sync(&tmdev->therm_fwk_notify);\n"
-                "\t\tif (tmdev->tsens_reinit_work)\n"
-                "\t\t\tdestroy_workqueue(tmdev->tsens_reinit_work);\n"
+                "\t\tspin_unlock_irqrestore(&tsens_device_list_lock, flags);\n"
                 "\t}\n"
                 "\tplatform_set_drvdata(pdev, NULL);\n"
                 "\n"
@@ -647,17 +685,18 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\treturn rc;\n"
                 "\t}\n"
                 "\tINIT_WORK(&tmdev->therm_fwk_notify, tsens_therm_fwk_notify);\n"
+                "\trc = devm_add_action_or_reset(&pdev->dev, tsens_wq_destroy, tmdev);\n"
+                "\tif (rc)\n"
+                "\t\treturn rc;\n"
                 "\trc = tsens_thermal_zone_register(tmdev);\n"
                 "\tif (rc) {\n"
                 "\t\tpr_err(\"Error registering the thermal zone\\n\");\n"
-                "\t\tdestroy_workqueue(tmdev->tsens_reinit_work);\n"
                 "\t\treturn rc;\n"
                 "\t}\n"
                 "\n"
                 "\trc = tsens_register_interrupts(tmdev);\n"
                 "\tif (rc < 0) {\n"
                 "\t\tpr_err(\"TSENS interrupt register failed:%d\\n\", rc);\n"
-                "\t\tdestroy_workqueue(tmdev->tsens_reinit_work);\n"
                 "\t\treturn rc;\n"
                 "\t}\n"
                 "\n"
@@ -681,6 +720,16 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\n"
                 "\tscnprintf(tsens_name, sizeof(tsens_name), \"tsens_%pa_2\",\n"
                 "\t\t\t\t\t&tmdev->phys_addr_tm);\n",
+            ),
+            (
+                "\tlist_add_tail(&tmdev->list, &tsens_device_list);\n",
+                "\t{\n"
+                "\t\tunsigned long flags;\n"
+                "\n"
+                "\t\tspin_lock_irqsave(&tsens_device_list_lock, flags);\n"
+                "\t\tlist_add_tail(&tmdev->list, &tsens_device_list);\n"
+                "\t\tspin_unlock_irqrestore(&tsens_device_list_lock, flags);\n"
+                "\t}\n",
             ),
         ],
     )
@@ -946,8 +995,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t(sens_param->tz_cnt + 1) * sizeof(struct __thermal_zone *),\n"
                 "\t\t\tGFP_KERNEL);\n"
                 "\tif (!tz_list_new) {\n"
-                "\t\ttzd = ERR_PTR(-ENOMEM);\n"
-                "\t\tgoto add_sensor_exit;\n"
+                "\t\tmutex_unlock(&tzd->lock);\n"
+                "\t\treturn ERR_PTR(-ENOMEM);\n"
                 "\t}\n"
                 "\tsens_param->tz_list = tz_list_new;\n"
                 "\tsens_param->tz_list[sens_param->tz_cnt++] = tz;\n"
@@ -1097,6 +1146,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\ts32 err, max_power_frac;",
                 "\ts64 p, i, d, power_range, max_power_frac;\n"
                 "\ts32 err;",
+            ),
+            (
+                "\tmax_power_frac = int_to_frac(max_allocatable_power);",
+                "\tmax_power_frac = int_to_frac((s64)max_allocatable_power);",
             ),
             (
                 "\td = mul_frac(tz->tzp->k_d, err - params->prev_err);\n"
@@ -1708,18 +1761,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tint id;",
             ),
             (
-                "\tif (!tz->tzp || !tz->tzp->no_hwmon) {\n"
-                "\t\tresult = thermal_add_hwmon_sysfs(tz);\n"
-                "\t\tif (result)\n"
-                "\t\t\tgoto unregister;\n"
-                "\t}",
-                "\tif (!tz->tzp || !tz->tzp->no_hwmon) {\n"
-                "\t\tresult = thermal_add_hwmon_sysfs(tz);\n"
-                "\t\tif (result) {\n"
-                "\t\t\tthermal_set_governor(tz, NULL);\n"
-                "\t\t\tgoto unregister;\n"
-                "\t\t}\n"
-                "\t}",
+                "unregister:\n"
+                "\tdevice_del(&tz->device);\n",
+                "unregister:\n"
+                "\tdevice_del(&tz->device);\n"
+                "\tmutex_lock(&thermal_governor_lock);\n"
+                "\tthermal_set_governor(tz, NULL);\n"
+                "\tmutex_unlock(&thermal_governor_lock);\n",
             ),
             (
                 "\tcase PM_POST_SUSPEND:\n"
@@ -2365,6 +2413,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tstrlcpy(type, tz->type, sizeof(type));",
             ),
             (
+                "\tint new_hwmon_device = 1;\n"
+                "\tint result;\n",
+                "\tint new_hwmon_device = 1;\n"
+                "\tint result, idx;\n",
+            ),
+            (
                 "\ttemp->tz = tz;\n"
                 "\thwmon->count++;\n"
                 "\n"
@@ -2373,11 +2427,11 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\ttemp->tz = tz;\n"
                 "\tmutex_lock(&thermal_hwmon_list_lock);\n"
                 "\thwmon->count++;\n"
-                "\tresult = hwmon->count;\n"
+                "\tidx = hwmon->count;\n"
                 "\tmutex_unlock(&thermal_hwmon_list_lock);\n"
                 "\n"
                 "\tscnprintf(temp->temp_input.name, sizeof(temp->temp_input.name),\n"
-                "\t\t \"temp%d_input\", result);",
+                "\t\t \"temp%d_input\", idx);",
             ),
             (
                 "\tif (thermal_zone_crit_temp_valid(tz)) {\n"
@@ -2387,7 +2441,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (thermal_zone_crit_temp_valid(tz)) {\n"
                 "\t\tscnprintf(temp->temp_crit.name,\n"
                 "\t\t\t\tsizeof(temp->temp_crit.name),\n"
-                "\t\t\t\t\"temp%d_crit\", result);",
+                "\t\t\t\t\"temp%d_crit\", idx);",
             ),
             (
                 "\tif (thermal_zone_crit_temp_valid(tz))\n"
@@ -3021,8 +3075,42 @@ def apply(kroot: str, patch_file: Callable) -> None:
         patch_file,
         "drivers/thermal/tsens-mtc.c",
         "/* COS17_R12_W2_TSENS_MTC_FIX */",
-        "tsens-mtc: fix zone off-by-one and NULL pointer checks",
+        "tsens-mtc: fix zone off-by-one, lock tsens_device_list, and NULL pointer checks",
         [
+            (
+                "struct tsens_device *tsens_controller_is_present(void)\n"
+                "{\n"
+                "\tstruct tsens_device *tmdev_chip = NULL;\n"
+                "\n"
+                "\tif (list_empty(&tsens_device_list)) {\n"
+                "\t\tpr_err(\"%s: TSENS controller not available\\n\", __func__);\n"
+                "\t\treturn tmdev_chip;\n"
+                "\t}\n"
+                "\n"
+                "\tlist_for_each_entry(tmdev_chip, &tsens_device_list, list)\n"
+                "\t\treturn tmdev_chip;\n"
+                "\n"
+                "\treturn tmdev_chip;\n"
+                "}",
+                "struct tsens_device *tsens_controller_is_present(void)\n"
+                "{\n"
+                "\tstruct tsens_device *tmdev_chip = NULL;\n"
+                "\tunsigned long flags;\n"
+                "\n"
+                "\tspin_lock_irqsave(&tsens_device_list_lock, flags);\n"
+                "\tif (list_empty(&tsens_device_list)) {\n"
+                "\t\tspin_unlock_irqrestore(&tsens_device_list_lock, flags);\n"
+                "\t\tpr_err(\"%s: TSENS controller not available\\n\", __func__);\n"
+                "\t\treturn NULL;\n"
+                "\t}\n"
+                "\n"
+                "\tlist_for_each_entry(tmdev_chip, &tsens_device_list, list)\n"
+                "\t\tbreak;\n"
+                "\tspin_unlock_irqrestore(&tsens_device_list_lock, flags);\n"
+                "\n"
+                "\treturn tmdev_chip;\n"
+                "}",
+            ),
             (
                 "\tif (zone > TSENS_NUM_MTC_ZONES_SUPPORT)\n"
                 "\t\treturn -EINVAL;\n"
@@ -3538,6 +3626,53 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\treturn 0;\n"
                 "\tsensor_en = ((1U << sensor_id) & srot_val);",
             ),
+            (
+                "\t\t\t\tlist_for_each_entry(tmdev_itr,\n"
+                "\t\t\t\t\t\t&tsens_device_list, list) {\n"
+                "\t\t\t\t\trc = __tsens2xxx_hw_init(tmdev_itr);\n"
+                "\t\t\t\t\tif (rc) {\n"
+                "\t\t\t\t\t\tpr_err(\n"
+                "\t\t\t\t\t\t\"%s: TSENS hw_init error\\n\",\n"
+                "\t\t\t\t\t\t\t__func__);\n"
+                "\t\t\t\t\t\tbreak;\n"
+                "\t\t\t\t\t}\n"
+                "\t\t\t\t}",
+                "\t\t\t\t{\n"
+                "\t\t\t\t\tunsigned long flags;\n"
+                "\n"
+                "\t\t\t\t\tspin_lock_irqsave(&tsens_device_list_lock, flags);\n"
+                "\t\t\t\t\tlist_for_each_entry(tmdev_itr,\n"
+                "\t\t\t\t\t\t\t&tsens_device_list, list) {\n"
+                "\t\t\t\t\t\trc = __tsens2xxx_hw_init(tmdev_itr);\n"
+                "\t\t\t\t\t\tif (rc) {\n"
+                "\t\t\t\t\t\t\tpr_err(\n"
+                "\t\t\t\t\t\t\t\"%s: TSENS hw_init error\\n\",\n"
+                "\t\t\t\t\t\t\t\t__func__);\n"
+                "\t\t\t\t\t\t\tbreak;\n"
+                "\t\t\t\t\t\t}\n"
+                "\t\t\t\t\t}\n"
+                "\t\t\t\t\tspin_unlock_irqrestore(&tsens_device_list_lock, flags);\n"
+                "\t\t\t\t}",
+            ),
+            (
+                "\t\t\tlist_for_each_entry(tmdev_itr,\n"
+                "\t\t\t\t\t\t&tsens_device_list, list) {\n"
+                "\t\t\t\tqueue_work(tmdev_itr->tsens_reinit_work,\n"
+                "\t\t\t\t\t&tmdev_itr->therm_fwk_notify);\n"
+                "\t\t\t}",
+                "\t\t\t{\n"
+                "\t\t\t\tunsigned long flags;\n"
+                "\n"
+                "\t\t\t\tspin_lock_irqsave(&tsens_device_list_lock, flags);\n"
+                "\t\t\t\tlist_for_each_entry(tmdev_itr,\n"
+                "\t\t\t\t\t\t&tsens_device_list, list) {\n"
+                "\t\t\t\t\tif (tmdev_itr->tsens_reinit_work)\n"
+                "\t\t\t\t\t\tqueue_work(tmdev_itr->tsens_reinit_work,\n"
+                "\t\t\t\t\t\t\t&tmdev_itr->therm_fwk_notify);\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tspin_unlock_irqrestore(&tsens_device_list_lock, flags);\n"
+                "\t\t\t}",
+            ),
         ],
     )
 
@@ -3552,21 +3687,28 @@ def apply(kroot: str, patch_file: Callable) -> None:
         "user_space: check kasprintf allocation failures before uevent",
         [
             (
+                "\tchar *thermal_prop[5];\n"
+                "\tint i;\n",
+                "\tchar *thermal_prop[5]; /* COS17_R12_W2_USER_SPACE_FIX */\n"
+                "\tint i, ret = -ENOMEM;\n",
+            ),
+            (
                 "\tthermal_prop[4] = NULL;\n"
                 "\tkobject_uevent_env(&tz->device.kobj, KOBJ_CHANGE, thermal_prop);\n"
                 "\tfor (i = 0; i < 4; ++i)\n"
                 "\t\tkfree(thermal_prop[i]);\n"
                 "\tmutex_unlock(&tz->lock);\n"
                 "\treturn 0;",
-                "\tthermal_prop[4] = NULL; /* COS17_R12_W2_USER_SPACE_FIX */\n"
+                "\tthermal_prop[4] = NULL;\n"
                 "\tif (thermal_prop[0] && thermal_prop[1] &&\n"
-                "\t    thermal_prop[2] && thermal_prop[3])\n"
+                "\t    thermal_prop[2] && thermal_prop[3]) {\n"
                 "\t\tkobject_uevent_env(&tz->device.kobj, KOBJ_CHANGE, thermal_prop);\n"
+                "\t\tret = 0;\n"
+                "\t}\n"
                 "\tfor (i = 0; i < 4; ++i)\n"
                 "\t\tkfree(thermal_prop[i]);\n"
                 "\tmutex_unlock(&tz->lock);\n"
-                "\treturn (thermal_prop[0] && thermal_prop[1] &&\n"
-                "\t\tthermal_prop[2] && thermal_prop[3]) ? 0 : -ENOMEM;",
+                "\treturn ret;",
             ),
         ],
     )
@@ -3649,10 +3791,11 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tparam->high_thr_voltage = resistance * RATIO_MAX_ADC7;\n"
                 "\tparam->high_thr_voltage = div64_s64(param->high_thr_voltage,\n"
                 "\t\t\t\t\t\t(resistance + R_PU_100K));\n"
+                "\tif (param->high_thr_voltage < 0 ||\n"
+                "\t    param->high_thr_voltage >= RATIO_MAX_ADC7)\n"
+                "\t\treturn;\n"
                 "\n"
                 "\ttemp = therm_fwd_scale_adc7(param->high_thr_voltage);\n"
-                "\tif (temp == -EINVAL)\n"
-                "\t\treturn;\n"
                 "\n"
                 "\tif (temp > param->low_thr_temp)",
             ),
@@ -4350,9 +4493,20 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (dt_chans > channels_available || dt_chans > 8) {",
             ),
             (
+                "\tu8 data = 0;\n"
+                "\tint i;\n"
+                "\n"
                 "\tfor (i = 0; i < chip->dt_channels; i++)\n"
                 "\t\tif (chip->sensor[i].req_wq)\n"
                 "\t\t\tdestroy_workqueue(chip->sensor[i].req_wq);",
+                "\tu8 data = 0;\n"
+                "\tint i, irq;\n"
+                "\n"
+                "\tirq = platform_get_irq_byname(to_platform_device(chip->dev),\n"
+                "\t\t\t\t      \"threshold\");\n"
+                "\tif (irq >= 0)\n"
+                "\t\tdisable_irq(irq);\n"
+                "\n"
                 "\tfor (i = 0; i < chip->dt_channels; i++) {\n"
                 "\t\tif (chip->sensor[i].req_wq) {\n"
                 "\t\t\tstruct workqueue_struct *wq = chip->sensor[i].req_wq;\n"
@@ -4415,13 +4569,37 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\t1000 * bcl_ibat_ext_ranges[BCL_IBAT_RANGE_LVL0]);",
             ),
             (
+                "static int8_t convert_ibat_to_ccm_val(int ibat)\n"
+                "{\n"
+                "\tint8_t val = BCL_IBAT_CCM_MAX_VAL;\n"
+                "\n"
                 "\tval = (int8_t)((ibat - BCL_IBAT_CCM_OFFSET) / BCL_IBAT_CCM_LSB);\n"
                 "\n"
-                "\tif (val > BCL_IBAT_CCM_MAX_VAL) {",
-                "\tval = (ibat < BCL_IBAT_CCM_OFFSET) ? 0 :\n"
-                "\t\t(int8_t)((ibat - BCL_IBAT_CCM_OFFSET) / BCL_IBAT_CCM_LSB);\n"
+                "\tif (val > BCL_IBAT_CCM_MAX_VAL) {\n"
+                "\t\tpr_err(\n"
+                "\t\t\"CCM thresh:%d is invalid, use MAX supported threshold\\n\",\n"
+                "\t\t\tibat);\n"
+                "\t\tval = BCL_IBAT_CCM_MAX_VAL;\n"
+                "\t}\n"
                 "\n"
-                "\tif (val > BCL_IBAT_CCM_MAX_VAL) {",
+                "\treturn val;\n"
+                "}",
+                "static int8_t convert_ibat_to_ccm_val(int ibat)\n"
+                "{\n"
+                "\tint val;\n"
+                "\n"
+                "\tval = (ibat < BCL_IBAT_CCM_OFFSET) ? 0 :\n"
+                "\t\t(ibat - BCL_IBAT_CCM_OFFSET) / BCL_IBAT_CCM_LSB;\n"
+                "\n"
+                "\tif (val > BCL_IBAT_CCM_MAX_VAL) {\n"
+                "\t\tpr_err(\n"
+                "\t\t\"CCM thresh:%d is invalid, use MAX supported threshold\\n\",\n"
+                "\t\t\tibat);\n"
+                "\t\tval = BCL_IBAT_CCM_MAX_VAL;\n"
+                "\t}\n"
+                "\n"
+                "\treturn (int8_t)val;\n"
+                "}",
             ),
             (
                 "\tif (irq_status & perph_data->status_bit_idx) {\n"
@@ -4571,12 +4749,14 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tpower_supply_unreg_notifier(&bcl_perph->psy_nb);\n"
                 "\t\tbcl_perph->psy_nb_registered = false;\n"
                 "\t}\n"
-                "\tflush_work(&bcl_perph->soc_eval_work);\n"
-                "\tif (bcl_perph->tz_dev) {\n"
+                "\tif (bcl_perph->tz_dev)\n"
                 "\t\tthermal_zone_of_sensor_unregister(&pdev->dev,\n"
                 "\t\t\t\tbcl_perph->tz_dev);\n"
-                "\t\tbcl_perph->tz_dev = NULL;\n"
-                "\t}\n"
+                "\tmutex_lock(&bcl_perph->state_trans_lock);\n"
+                "\tbcl_perph->irq_enabled = false;\n"
+                "\tmutex_unlock(&bcl_perph->state_trans_lock);\n"
+                "\tcancel_work_sync(&bcl_perph->soc_eval_work);\n"
+                "\tbcl_perph->tz_dev = NULL;\n"
                 "\tmutex_destroy(&bcl_perph->state_trans_lock);\n"
                 "\tbcl_perph = NULL;\n"
                 "\n"
@@ -5125,9 +5305,15 @@ def apply(kroot: str, patch_file: Callable) -> None:
             ),
             (
                 "\tthermal_zone_of_sensor_unregister(pe_sens->dev, pe_sens->tz_dev);",
-                "\tif (pe_sens && pe_sens->tz_dev)\n"
+                "\tif (pe_sens && pe_sens->irq_num >= 0) {\n"
+                "\t\tdisable_irq_wake(pe_sens->irq_num);\n"
+                "\t\tdevm_free_irq(pe_sens->dev, pe_sens->irq_num, pe_sens);\n"
+                "\t}\n"
+                "\tif (pe_sens && pe_sens->tz_dev) {\n"
                 "\t\tdevm_thermal_zone_of_sensor_unregister(pe_sens->dev,\n"
-                "\t\t\t\t\t\t      pe_sens->tz_dev);",
+                "\t\t\t\t\t\t      pe_sens->tz_dev);\n"
+                "\t\tpe_sens->tz_dev = NULL;\n"
+                "\t}",
             ),
         ],
     )
@@ -5143,16 +5329,23 @@ def apply(kroot: str, patch_file: Callable) -> None:
         "qcom-spmi-temp-alarm: trip bounds, temp_map NULL, lock chip->temp, isr",
         [
             (
+                "\t\tret = qpnp_tm_update_temp_no_adc(chip);\n"
+                "\t\tmutex_unlock(&chip->lock);\n",
+                "\t\tret = qpnp_tm_update_temp_no_adc(chip); /* COS17_R12_W2_SPMI_TEMP_ALARM_FIX */\n"
+                "\t\tif (!ret)\n"
+                "\t\t\t*temp = chip->temp;\n"
+                "\t\tmutex_unlock(&chip->lock);\n",
+            ),
+            (
                 "\t\tchip->temp = mili_celsius;\n"
                 "\t}\n"
                 "\n"
                 "\t*temp = chip->temp;",
-                "\t\tmutex_lock(&chip->lock); /* COS17_R12_W2_SPMI_TEMP_ALARM_FIX */\n"
+                "\t\tmutex_lock(&chip->lock);\n"
                 "\t\tchip->temp = mili_celsius;\n"
+                "\t\t*temp = chip->temp;\n"
                 "\t\tmutex_unlock(&chip->lock);\n"
-                "\t}\n"
-                "\n"
-                "\t*temp = chip->temp;",
+                "\t}",
             ),
             (
                 "static int qpnp_tm_update_critical_trip_temp(struct qpnp_tm_chip *chip,\n"

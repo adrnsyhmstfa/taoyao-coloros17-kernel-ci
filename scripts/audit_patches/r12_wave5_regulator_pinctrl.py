@@ -433,6 +433,35 @@ def apply(kroot: str, patch_file: Callable) -> None:
         ],
     )
 
+    # 6b. drivers/regulator/devres.c
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "drivers/regulator/devres.c",
+        "/* COS17_R12_W5_DEVRES_FIX */",
+        "devres.c release config->ena_gpiod if devres_alloc fails in devm_regulator_register",
+        [
+            (
+                "#include <linux/err.h>\n",
+                "#include <linux/err.h> /* COS17_R12_W5_DEVRES_FIX */\n"
+                "#include <linux/gpio/consumer.h>\n",
+            ),
+            (
+                "\tptr = devres_alloc(devm_rdev_release, sizeof(*ptr),\n"
+                "\t\t\t   GFP_KERNEL);\n"
+                "\tif (!ptr)\n"
+                "\t\treturn ERR_PTR(-ENOMEM);\n",
+                "\tptr = devres_alloc(devm_rdev_release, sizeof(*ptr),\n"
+                "\t\t\t   GFP_KERNEL);\n"
+                "\tif (!ptr) {\n"
+                "\t\tif (config && config->ena_gpiod)\n"
+                "\t\t\tgpiod_put(config->ena_gpiod);\n"
+                "\t\treturn ERR_PTR(-ENOMEM);\n"
+                "\t}\n",
+            ),
+        ],
+    )
+
     # 7. drivers/regulator/core.c
     apply_anchor_patch(
         kroot,
@@ -666,6 +695,11 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\t rdev_get_name(c_rdev));\n"
                 "\t\t\treturn;\n"
                 "\t\t}",
+                "\t\tif (c_rdev == rdev) {\n"
+                '\t\t\trdev_err(rdev, "cannot couple regulator to itself\\n");\n'
+                "\t\t\tput_device(&c_rdev->dev);\n"
+                "\t\t\tcontinue;\n"
+                "\t\t}\n\n"
                 "\t\tif (c_rdev->coupling_desc.coupler != coupler) {\n"
                 '\t\t\trdev_err(rdev, "coupler mismatch with %s\\n",\n'
                 "\t\t\t\t rdev_get_name(c_rdev));\n"
@@ -698,6 +732,12 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tc_rdev = c_desc->coupled_rdevs[i];\n\n"
                 "\t\tif (!c_rdev)\n"
                 "\t\t\tcontinue;\n\n"
+                "\t\tif (c_rdev == rdev) {\n"
+                "\t\t\tc_desc->coupled_rdevs[i] = NULL;\n"
+                "\t\t\tc_desc->n_resolved--;\n"
+                "\t\t\tput_device(&c_rdev->dev);\n"
+                "\t\t\tcontinue;\n"
+                "\t\t}\n\n"
                 "\t\tregulator_lock(c_rdev);\n\n"
                 "\t\t__c_desc = &c_rdev->coupling_desc;\n"
                 "\t\t__n_coupled = __c_desc->n_coupled;\n\n"
@@ -746,6 +786,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tregulator_put(rdev->supply);\n"
                 "\t}\n\n"
                 "\tflush_work(&rdev->disable_work.work);",
+                "\tcancel_delayed_work_sync(&rdev->disable_work);\n\n"
                 "\tif (rdev->supply) {\n"
                 "\t\tif (rdev->use_count > 0) {\n"
                 "\t\t\tregulator_disable(rdev->supply);\n"
@@ -753,8 +794,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t}\n"
                 "\t\tregulator_put(rdev->supply);\n"
                 "\t\trdev->supply = NULL;\n"
-                "\t}\n\n"
-                "\tcancel_delayed_work_sync(&rdev->disable_work);",
+                "\t}",
             ),
             (
                 "\tdebugfs_root = debugfs_create_dir(\"regulator\", NULL);\n"
@@ -797,6 +837,20 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\tpm8008_reg->rdesc.name, rc);\n"
                 "\t\treturn rc;\n"
                 "\t}",
+            ),
+            (
+                "\t\tif (rc < 0) {\n"
+                '\t\t\tpr_err("Failed to register a regulator notifier rc=%d\\n",\n'
+                "\t\t\t\trc);\n"
+                "\t\t\treturn rc;\n"
+                "\t\t}",
+                "\t\tif (rc < 0) {\n"
+                "\t\t\tif (is_enabled)\n"
+                "\t\t\t\tpm8008_chip_internal_disable(pm8008_reg);\n"
+                '\t\t\tpr_err("Failed to register a regulator notifier rc=%d\\n",\n'
+                "\t\t\t\trc);\n"
+                "\t\t\treturn rc;\n"
+                "\t\t}",
             ),
             (
                 "\t\tif (!pm8008_reg)\n"
@@ -905,6 +959,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\treturn rc;\n\n"
                 "\t\tINIT_WORK(&chip->ibb_ccm_wa_work, qpnp_amoled_toggle_ps_ctl);\n"
                 "\t}",
+                "\tif (is_phase_ctrl_supported(&chip->ibb) && chip->ibb.single_phase) {\n"
+                "\t\tval = FORCE_SINGLE_PHASE_BIT;\n\n"
+                "\t\trc = qpnp_amoled_masked_write(chip, IBB_DUAL_PHASE_CTL(chip),\n"
+                "\t\t\tIBB_DUAL_PHASE_CTL_MASK, val);\n"
+                "\t\tif (rc < 0)\n"
+                "\t\t\treturn rc;\n"
+                "\t}\n\n"
                 "\tif (chip->ibb.force_ccm_mode) {\n"
                 "\t\tval = STARTUP_PS_BIT | STEADY_STATE_PS_BIT;\n"
                 "\t\trc = qpnp_amoled_write(chip, IBB_SMART_PS_CTL(chip), &val, 1);\n"
@@ -917,13 +978,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 '\t\tdev_err(chip->dev, "Failed to register IBB regulator rc=%d\\n",\n'
                 "\t\t\trc);\n"
                 "\t\treturn rc;\n"
-                "\t}\n\n"
-                "\tif (is_phase_ctrl_supported(&chip->ibb) && chip->ibb.single_phase) {\n"
-                "\t\tval = FORCE_SINGLE_PHASE_BIT;\n\n"
-                "\t\trc = qpnp_amoled_masked_write(chip, IBB_DUAL_PHASE_CTL(chip),\n"
-                "\t\t\tIBB_DUAL_PHASE_CTL_MASK, val);\n"
-                "\t\tif (rc < 0)\n"
-                "\t\t\treturn rc;\n"
                 "\t}",
             ),
             (
@@ -1491,7 +1545,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\tmin_uv, max_uv);\n"
                 "\t\treturn -EINVAL;\n"
                 "\t}\n\n"
-                "\tmv = DIV_ROUND_UP(min_uv, 1000);\n"
+                "\tmv = DIV_ROUND_UP((u32)min_uv, 1000U);\n"
                 "\tif (mv > INT_MAX / 1000 || mv * 1000 > max_uv) {\n"
                 '\t\tvreg_err(vreg, "no set points available in range %d-%d uV\\n",\n'
                 "\t\t\tmin_uv, max_uv);\n"
@@ -1891,7 +1945,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (pctrl->restart_nb.notifier_call)\n"
                 "\t\tunregister_restart_handler(&pctrl->restart_nb);\n"
                 "\tif (poweroff_pctrl == pctrl) {\n"
-                "\t\tpm_power_off = NULL;\n"
+                "\t\tif (pm_power_off == msm_ps_hold_poweroff)\n"
+                "\t\t\tpm_power_off = NULL;\n"
                 "\t\tpoweroff_pctrl = NULL;\n"
                 "\t}\n"
                 "\tif (msm_pinctrl_data == pctrl)\n"
@@ -1915,7 +1970,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (pctrl->restart_nb.notifier_call)\n"
                 "\t\tunregister_restart_handler(&pctrl->restart_nb);\n"
                 "\tif (poweroff_pctrl == pctrl) {\n"
-                "\t\tpm_power_off = NULL;\n"
+                "\t\tif (pm_power_off == msm_ps_hold_poweroff)\n"
+                "\t\t\tpm_power_off = NULL;\n"
                 "\t\tpoweroff_pctrl = NULL;\n"
                 "\t}\n"
                 "\tif (msm_pinctrl_data == pctrl)\n"

@@ -79,8 +79,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tu64 remainder;\n"
                 "\tu64 quotient;\n"
                 "\n"
-                "\tif (!prate)\n"
+                "\tif (!prate) {\n"
+                "\t\tif (l)\n"
+                "\t\t\t*l = 0;\n"
+                "\t\tif (a)\n"
+                "\t\t\t*a = 0;\n"
                 "\t\treturn 0;\n"
+                "\t}\n"
                 "\n"
                 "\tquotient = rate;\n"
                 "\tremainder = do_div(quotient, prate);",
@@ -295,8 +300,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tu64 remainder;\n"
                 "\tu64 quotient;\n"
                 "\n"
-                "\tif (!prate)\n"
+                "\tif (!prate) {\n"
+                "\t\tif (l)\n"
+                "\t\t\t*l = 0;\n"
+                "\t\tif (a)\n"
+                "\t\t\t*a = 0;\n"
                 "\t\treturn 0;\n"
+                "\t}\n"
                 "\n"
                 "\tquotient = rate;\n"
                 "\tremainder = do_div(quotient, prate);",
@@ -583,7 +593,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}",
                 "\tstruct clk_alpha_pll_postdiv *pll = to_clk_alpha_pll_postdiv(hw);\n"
                 "\tstruct clk_hw *parent_hw;\n"
-                "\tlong rrate;\n"
                 "\tu32 ctl = 0, div;\n"
                 "\tint ret;\n"
                 "\n"
@@ -603,21 +612,18 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tif (!parent_hw)\n"
                 "\t\t\treturn -EINVAL;\n"
                 "\n"
-                "\t\trrate = clk_hw_round_rate(parent_hw, div * rate);\n"
-                "\t\tif (rrate < 0)\n"
-                "\t\t\treturn rrate;\n"
-                "\t\t*prate = rrate;\n"
+                "\t\t*prate = clk_hw_round_rate(parent_hw, div * rate);\n"
                 "\t}",
             ),
             # clk_alpha_pll_postdiv_set_rate: guard !rate div-by-zero and !parent_rate underflow
             (
                 "\t/* 16 -> 0xf, 8 -> 0x7, 4 -> 0x3, 2 -> 0x1, 1 -> 0x0 */\n"
                 "\tdiv = DIV_ROUND_UP_ULL(parent_rate, rate) - 1;",
-                "\tif (!rate)\n"
+                "\tif (!rate || !parent_rate)\n"
                 "\t\treturn -EINVAL;\n"
                 "\n"
                 "\t/* 16 -> 0xf, 8 -> 0x7, 4 -> 0x3, 2 -> 0x1, 1 -> 0x0 */\n"
-                "\tdiv = parent_rate ? DIV_ROUND_UP_ULL(parent_rate, rate) - 1 : 0;",
+                "\tdiv = DIV_ROUND_UP_ULL(parent_rate, rate) - 1;",
             ),
             # alpha_pll_fabia_recalc_rate: check regmap_read
             (
@@ -1665,6 +1671,28 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\t\t\tclk->msg.class, clk->msg.res);",
             ),
             (
+                "\tclk_data = devm_kzalloc(&pdev->dev, sizeof(*clk_data), GFP_KERNEL);\n"
+                "\tif (!clk_data)\n"
+                "\t\treturn -ENOMEM;\n"
+                "\n"
+                "\tclk_data->clks = devm_kcalloc(&pdev->dev, num_clks,\n"
+                "\t\t\t\t\tsizeof(*clk_data->clks), GFP_KERNEL);\n"
+                "\tif (!clk_data->clks)\n"
+                "\t\treturn -ENOMEM;\n",
+                "\tclk_data = devm_kzalloc(&pdev->dev, sizeof(*clk_data), GFP_KERNEL);\n"
+                "\tif (!clk_data) {\n"
+                "\t\tret = -ENOMEM;\n"
+                "\t\tgoto fail;\n"
+                "\t}\n"
+                "\n"
+                "\tclk_data->clks = devm_kcalloc(&pdev->dev, num_clks,\n"
+                "\t\t\t\t\tsizeof(*clk_data->clks), GFP_KERNEL);\n"
+                "\tif (!clk_data->clks) {\n"
+                "\t\tret = -ENOMEM;\n"
+                "\t\tgoto fail;\n"
+                "\t}\n",
+            ),
+            (
                 "fail:\n"
                 "\tmbox_free_channel(mbox);\n"
                 "\n"
@@ -1739,15 +1767,15 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\treq->best_parent_hw = clkp;\n"
                 "\treq->best_parent_rate = clk_round_rate(clkp->clk, req->rate);",
                 "\tstruct clk_hw *clkp;\n"
-                "\tlong rrate;\n"
+                "\tunsigned long rrate;\n"
                 "\n"
                 "\tclkp = clk_hw_get_parent(hw);\n"
                 "\tif (!clkp)\n"
                 "\t\treturn -EINVAL;\n"
                 "\n"
                 "\trrate = clk_hw_round_rate(clkp, req->rate);\n"
-                "\tif (rrate < 0)\n"
-                "\t\treturn rrate;\n"
+                "\tif (req->rate && !rrate)\n"
+                "\t\treturn -EINVAL;\n"
                 "\n"
                 "\treq->best_parent_hw = clkp;\n"
                 "\treq->best_parent_rate = rrate;",
@@ -2233,6 +2261,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (IS_ERR_OR_NULL(mux->regmap)) {\n"
                 "\t\tlong err = mux->regmap ? PTR_ERR(mux->regmap) : -ENODEV;\n"
                 "\n"
+                "\t\tmux->regmap = NULL;\n"
                 "\t\tpr_err(\"Failed to map %s (ret=%ld)\\n\", base, err);\n"
                 "\t\treturn err;\n"
                 "\t}",
@@ -2346,13 +2375,16 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t}",
                 "\tif (clk_is_regmap_clk(hw)) {\n"
                 "\t\tbool atomic_ctx = in_atomic() || irqs_disabled();\n"
+                "\t\tint rpm_ret = 0;\n"
                 "\n"
                 "\t\trclk = to_clk_regmap(hw);\n"
                 "\n"
                 "\t\tif (atomic_ctx) {\n"
-                "\t\t\tif (rclk->dev && pm_runtime_enabled(rclk->dev) &&\n"
-                "\t\t\t    !pm_runtime_active(rclk->dev))\n"
-                "\t\t\t\treturn;\n"
+                "\t\t\tif (rclk->dev) {\n"
+                "\t\t\t\trpm_ret = pm_runtime_get_if_in_use(rclk->dev);\n"
+                "\t\t\t\tif (rpm_ret == 0)\n"
+                "\t\t\t\t\treturn;\n"
+                "\t\t\t}\n"
                 "\t\t} else if (clk_runtime_get_regmap(rclk)) {\n"
                 "\t\t\treturn;\n"
                 "\t\t}\n"
@@ -2362,6 +2394,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\n"
                 "\t\tif (!atomic_ctx)\n"
                 "\t\t\tclk_runtime_put_regmap(rclk);\n"
+                "\t\telse if (rpm_ret > 0)\n"
+                "\t\t\tpm_runtime_put(rclk->dev);\n"
                 "\t}",
             ),
             (
@@ -2457,6 +2491,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tregmap_read(regmap, hd->user_reg, &val);",
                 "\tif (hd->user_reg && hd->user_vco_mask) {\n"
                 "\t\tif (regmap_read(regmap, hd->user_reg, &val)) {\n"
+                "\t\t\tif (enabled)\n"
+                "\t\t\t\t__clk_hfpll_enable(hw);\n"
                 "\t\t\tspin_unlock_irqrestore(&h->lock, flags);\n"
                 "\t\t\treturn -EIO;\n"
                 "\t\t}",
@@ -2563,7 +2599,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tif (count <= 0)\n"
                 "\t\t\treturn;\n"
                 "\n"
-                "\t\tdevice_list = kmalloc_array(count, sizeof(struct device *),",
+                "\t\tdevice_list = kcalloc(count, sizeof(struct device *),",
             ),
             (
                 "\tfor (n = 0; n < vdd_data->num_rate_max; n++) {\n"
@@ -2959,7 +2995,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tconst struct freq_tbl *f = rcg->freq_tbl;\n"
                 "\tstruct clk_hw *p;\n"
                 "\tint index;\n"
-                "\tlong rrate;\n"
+                "\tunsigned long rrate;\n"
                 "\n"
                 "\tif (!f)\n"
                 "\t\treturn -EINVAL;\n"
@@ -2971,8 +3007,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (!p)\n"
                 "\t\treturn -EINVAL;\n"
                 "\trrate = clk_hw_round_rate(p, req->rate);\n"
-                "\tif (rrate < 0)\n"
-                "\t\treturn rrate;\n"
+                "\tif (req->rate && !rrate)\n"
+                "\t\treturn -EINVAL;\n"
                 "\treq->best_parent_rate = rrate;",
             ),
             (
@@ -3050,14 +3086,14 @@ def apply(kroot: str, patch_file: Callable) -> None:
             (
                 "\tp = req->best_parent_hw;\n"
                 "\treq->best_parent_rate = clk_hw_round_rate(p, req->rate);",
-                "\tlong rrate;\n"
+                "\tunsigned long rrate;\n"
                 "\n"
                 "\tp = req->best_parent_hw;\n"
                 "\tif (!p)\n"
                 "\t\treturn -EINVAL;\n"
                 "\trrate = clk_hw_round_rate(p, req->rate);\n"
-                "\tif (rrate < 0)\n"
-                "\t\treturn rrate;\n"
+                "\tif (req->rate && !rrate)\n"
+                "\t\treturn -EINVAL;\n"
                 "\treq->best_parent_rate = rrate;",
             ),
             (
@@ -3069,8 +3105,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tif ((src_rate < (request - delta)) ||\n"
                 "\t\t\t(src_rate > (request + delta)))\n"
                 "\t\t\tcontinue;",
-                "\tlong rrate;\n"
-                "\n"
                 "\tif (!req->best_parent_hw)\n"
                 "\t\treturn -EINVAL;\n"
                 "\n"
@@ -3079,10 +3113,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tif (request < (unsigned long)delta)\n"
                 "\t\t\tcontinue;\n"
                 "\n"
-                "\t\trrate = clk_hw_round_rate(req->best_parent_hw, request);\n"
-                "\t\tif (rrate < 0)\n"
+                "\t\tsrc_rate = clk_hw_round_rate(req->best_parent_hw, request);\n"
+                "\t\tif (!src_rate)\n"
                 "\t\t\tcontinue;\n"
-                "\t\tsrc_rate = (unsigned long)rrate;\n"
                 "\n"
                 "\t\tif ((src_rate < (request - delta)) ||\n"
                 "\t\t\t(src_rate > (request + delta)))\n"
@@ -3198,14 +3231,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t} else {\n"
                 "\t\trate =  clk_hw_get_rate(p);\n"
                 "\t}\n"
-                "\t{\n"
-                "\t\tlong rrate = clk_hw_round_rate(p, rate);\n"
-                "\n"
-                "\t\tif (rrate < 0)\n"
-                "\t\t\treturn rrate;\n"
-                "\t\treq->best_parent_hw = p;\n"
-                "\t\treq->best_parent_rate = rrate;\n"
-                "\t}",
+                "\treq->best_parent_hw = p;\n"
+                "\treq->best_parent_rate = clk_hw_round_rate(p, rate);",
             ),
             (
                 "\tif (rcg->mnd_width) {\n"
@@ -3328,6 +3355,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tif (ret)\n"
                 "\t\treturn ret;\n"
                 "\n"
+                "\tm_val &= mask;\n"
                 "\tn_val = (~(notn_m_val) + m_val) & mask;\n"
                 "\tif (n_val < m_val)\n"
                 "\t\treturn -EINVAL;",
@@ -3427,7 +3455,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tdiv = DIV_ROUND_UP((2 * parent_rate), req->rate) - 1;",
                 "\tconst struct freq_tbl *f = rcg->freq_tbl;\n"
                 "\tint index;\n"
-                "\tlong rrate;\n"
                 "\tunsigned long parent_rate, div;\n"
                 "\tu32 mask = BIT(rcg->hid_width) - 1;\n"
                 "\tstruct clk_hw *p;\n"
@@ -3442,10 +3469,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\treq->best_parent_hw = p = clk_hw_get_parent_by_index(hw, index);\n"
                 "\tif (!p)\n"
                 "\t\treturn -EINVAL;\n"
-                "\trrate = clk_hw_round_rate(p, req->rate);\n"
-                "\tif (rrate < 0)\n"
-                "\t\treturn rrate;\n"
-                "\treq->best_parent_rate = parent_rate = (unsigned long)rrate;\n"
+                "\tparent_rate = clk_hw_round_rate(p, req->rate);\n"
+                "\tif (!parent_rate)\n"
+                "\t\treturn -EINVAL;\n"
+                "\treq->best_parent_rate = parent_rate;\n"
                 "\n"
                 "\tdiv = parent_rate ? DIV_ROUND_UP((2 * parent_rate), req->rate) - 1 : 0;",
             ),
@@ -3480,7 +3507,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tdiv = DIV_ROUND_UP((2 * parent_rate), rate) - 1;",
                 "\tstruct clk_hw *p;\n"
                 "\tunsigned long rate = req->rate;\n"
-                "\tlong rrate;\n"
                 "\n"
                 "\tif (rate == 0)\n"
                 "\t\treturn -EINVAL;\n"
@@ -3488,10 +3514,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tp = req->best_parent_hw;\n"
                 "\tif (!p)\n"
                 "\t\treturn -EINVAL;\n"
-                "\trrate = clk_hw_round_rate(p, rate);\n"
-                "\tif (rrate < 0)\n"
-                "\t\treturn rrate;\n"
-                "\treq->best_parent_rate = parent_rate = (unsigned long)rrate;\n"
+                "\tparent_rate = clk_hw_round_rate(p, rate);\n"
+                "\tif (!parent_rate)\n"
+                "\t\treturn -EINVAL;\n"
+                "\treq->best_parent_rate = parent_rate;\n"
                 "\n"
                 "\tdiv = parent_rate ? DIV_ROUND_UP((2 * parent_rate), rate) - 1 : 0;",
             ),
@@ -3524,8 +3550,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tif ((src_rate < (request - delta)) ||\n"
                 "\t\t\t(src_rate > (request + delta)))\n"
                 "\t\t\tcontinue;",
-                "\tlong rrate;\n"
-                "\n"
                 "\tif (!req->best_parent_hw)\n"
                 "\t\treturn -EINVAL;\n"
                 "\n"
@@ -3534,10 +3558,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tif (request < (unsigned long)delta)\n"
                 "\t\t\tcontinue;\n"
                 "\n"
-                "\t\trrate = clk_hw_round_rate(req->best_parent_hw, request);\n"
-                "\t\tif (rrate < 0)\n"
+                "\t\tsrc_rate = clk_hw_round_rate(req->best_parent_hw, request);\n"
+                "\t\tif (!src_rate)\n"
                 "\t\t\tcontinue;\n"
-                "\t\tsrc_rate = (unsigned long)rrate;\n"
                 "\n"
                 "\t\tif ((src_rate < (request - delta)) ||\n"
                 "\t\t\t(src_rate > (request + delta)))\n"
@@ -3642,15 +3665,15 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "static int clk_dp_determine_rate(struct clk_hw *hw,\n"
                 "\t\tstruct clk_rate_request *req)\n"
                 "{\n"
-                "\tlong rrate;\n"
+                "\tunsigned long rrate;\n"
                 "\n"
                 "\tif (!req->best_parent_hw)\n"
                 "\t\treturn -EINVAL;\n"
                 "\trrate = clk_hw_round_rate(req->best_parent_hw,\n"
                 "\t\t\t\t  req->best_parent_rate);\n"
-                "\tif (rrate < 0)\n"
-                "\t\treturn rrate;\n"
-                "\treq->best_parent_rate = (unsigned long)rrate;\n"
+                "\tif (req->best_parent_rate && !rrate)\n"
+                "\t\treturn -EINVAL;\n"
+                "\treq->best_parent_rate = rrate;\n"
                 "\treturn 0;\n"
                 "}",
             ),
@@ -4141,7 +4164,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tfor (i = 0; i < clk_hw_get_num_parents(hw); i++) { /* COS17_R12_W3_MUX_DIV_FIX */\n"
                 "\t\tstruct clk_hw *parent = clk_hw_get_parent_by_index(hw, i);\n"
                 "\t\tunsigned long parent_rate;\n"
-                "\t\tlong rounded;\n"
                 "\n"
                 "\t\tif (!parent)\n"
                 "\t\t\tcontinue;\n"
@@ -4149,10 +4171,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tmax_div = BIT(md->hid_width) - 1;\n"
                 "\t\tfor (div = 1; div < max_div; div++) {\n"
                 "\t\t\tparent_rate = mult_frac(req_rate, div, 2);\n"
-                "\t\t\trounded = clk_hw_round_rate(parent, parent_rate);\n"
-                "\t\t\tif (rounded < 0)\n"
+                "\t\t\tparent_rate = clk_hw_round_rate(parent, parent_rate);\n"
+                "\t\t\tif (req_rate && !parent_rate)\n"
                 "\t\t\t\tcontinue;\n"
-                "\t\t\tparent_rate = (unsigned long)rounded;\n"
                 "\t\t\tactual_rate = mult_frac(parent_rate, 2, div);",
             ),
             (
@@ -4181,7 +4202,6 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tfor (i = 0; i < clk_hw_get_num_parents(hw); i++) {\n"
                 "\t\tstruct clk_hw *parent = clk_hw_get_parent_by_index(hw, i);\n"
                 "\t\tunsigned long parent_rate;\n"
-                "\t\tlong rounded;\n"
                 "\n"
                 "\t\tif (!parent)\n"
                 "\t\t\tcontinue;\n"
@@ -4189,10 +4209,9 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tmax_div = BIT(md->hid_width) - 1;\n"
                 "\t\tfor (div = 1; div < max_div; div++) {\n"
                 "\t\t\tparent_rate = mult_frac(rate, div, 2);\n"
-                "\t\t\trounded = clk_hw_round_rate(parent, parent_rate);\n"
-                "\t\t\tif (rounded < 0)\n"
+                "\t\t\tparent_rate = clk_hw_round_rate(parent, parent_rate);\n"
+                "\t\t\tif (rate && !parent_rate)\n"
                 "\t\t\t\tcontinue;\n"
-                "\t\t\tparent_rate = (unsigned long)rounded;\n"
                 "\t\t\tactual_rate = mult_frac(parent_rate, 2, div);\n"
                 "\n"
                 "\t\t\tif (is_better_rate(rate, best_rate, actual_rate)) {\n"
@@ -4316,7 +4335,17 @@ def apply(kroot: str, patch_file: Callable) -> None:
             (
                 "static LIST_HEAD(clk_regmap_list);",
                 "static LIST_HEAD(clk_regmap_list);\n"
-                "static DEFINE_SPINLOCK(clk_regmap_list_lock);",
+                "static DEFINE_SPINLOCK(clk_regmap_list_lock);\n"
+                "\n"
+                "static void devm_clk_regmap_list_del(void *data)\n"
+                "{\n"
+                "\tstruct clk_regmap *rclk = data;\n"
+                "\tunsigned long flags;\n"
+                "\n"
+                "\tspin_lock_irqsave(&clk_regmap_list_lock, flags);\n"
+                "\tlist_del_init(&rclk->list_node);\n"
+                "\tspin_unlock_irqrestore(&clk_regmap_list_lock, flags);\n"
+                "}",
             ),
             (
                 "\tstruct clk_regmap *rclk = to_clk_regmap(hw);\n"
@@ -4364,6 +4393,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tspin_lock_irqsave(&clk_regmap_list_lock, flags);\n"
                 "\t\tlist_add(&rclk->list_node, &clk_regmap_list);\n"
                 "\t\tspin_unlock_irqrestore(&clk_regmap_list_lock, flags);\n"
+                "\t\tif (dev)\n"
+                "\t\t\tret = devm_add_action_or_reset(dev,\n"
+                "\t\t\t\t\t\t       devm_clk_regmap_list_del,\n"
+                "\t\t\t\t\t\t       rclk);\n"
                 "\t}",
             ),
             (
@@ -4378,6 +4411,8 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tspin_lock_irqsave(&clk_regmap_list_lock, flags);\n"
                 "\tlist_add(&rclk->list_node, &clk_regmap_list);\n"
                 "\tspin_unlock_irqrestore(&clk_regmap_list_lock, flags);\n"
+                "\tif (dev)\n"
+                "\t\tdevm_add_action_or_reset(dev, devm_clk_regmap_list_del, rclk);\n"
                 "}",
             ),
             (
@@ -4553,19 +4588,24 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\n"
                 "\treturn 0;",
                 "\tstruct clk_rpmh *c = to_clk_rpmh(hw);\n"
+                "\tu32 old_state;\n"
                 "\tint ret = 0;\n"
                 "\n"
                 "\tif (!c->unit)\n"
                 "\t\treturn -EINVAL;\n"
                 "\n"
                 "\tmutex_lock(&rpmh_clk_lock);\n"
+                "\told_state = c->aggr_state;\n"
                 "\tc->aggr_state = rate / c->unit;\n"
                 "\t/*\n"
                 "\t * Since any non-zero value sent to hw would result in enabling the\n"
                 "\t * clock, only send the value if the clock has already been prepared.\n"
                 "\t */\n"
-                "\tif (clk_hw_is_prepared(hw))\n"
+                "\tif (clk_hw_is_prepared(hw)) {\n"
                 "\t\tret = __clk_rpmh_bcm_send_cmd(c, true);\n"
+                "\t\tif (ret)\n"
+                "\t\t\tc->aggr_state = old_state;\n"
+                "\t}\n"
                 "\tmutex_unlock(&rpmh_clk_lock);\n"
                 "\n"
                 "\treturn ret;",
@@ -5158,7 +5198,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
             (
                 "\tfor (i = 0; i < sc->reset_count; i++)\n"
                 "\t\tsc->rcdev->ops->deassert(sc->rcdev, sc->resets[i]);",
-                "\tif (!sc->rcdev || !sc->rcdev->ops || !sc->rcdev->ops->deassert)\n"
+                "\tif (!sc->reset_count)\n"
+                "\t\treturn 0;\n"
+                "\tif (!sc->rcdev || !sc->rcdev->ops || !sc->rcdev->ops->deassert ||\n"
+                "\t    !sc->resets)\n"
                 "\t\treturn -EINVAL;\n"
                 "\n"
                 "\tfor (i = 0; i < sc->reset_count; i++)\n"
@@ -5167,7 +5210,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
             (
                 "\tfor (i = 0; i < sc->reset_count; i++)\n"
                 "\t\tsc->rcdev->ops->assert(sc->rcdev, sc->resets[i]);",
-                "\tif (!sc->rcdev || !sc->rcdev->ops || !sc->rcdev->ops->assert)\n"
+                "\tif (!sc->reset_count)\n"
+                "\t\treturn 0;\n"
+                "\tif (!sc->rcdev || !sc->rcdev->ops || !sc->rcdev->ops->assert ||\n"
+                "\t    !sc->resets)\n"
                 "\t\treturn -EINVAL;\n"
                 "\n"
                 "\tfor (i = 0; i < sc->reset_count; i++)\n"
@@ -5256,10 +5302,29 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tint new_base; /* COS17_R12_W3_VDD_CLASS_FIX */\n"
                 "\n"
                 "\tif (vdd_class->num_levels <= 0 || !uv || !r ||\n"
-                "\t    !vdd_class->level_votes || cur_lvl < 0)\n"
+                "\t    !vdd_class->level_votes || cur_lvl < 0 ||\n"
+                "\t    cur_lvl > vdd_class->num_levels)\n"
                 "\t\treturn -EINVAL;\n"
                 "\n"
                 "\t/* aggregate votes */",
+            ),
+            (
+                "enable_disable_fail:\n"
+                "\tregulator_set_voltage(r[i], uv[cur_base + i], INT_MAX);\n"
+                "\n"
+                "set_voltage_fail:\n"
+                "\tfor (i--; i >= 0; i--) {\n"
+                "\t\tregulator_set_voltage(r[i], uv[cur_base + i], INT_MAX);",
+                "enable_disable_fail:\n"
+                "\tregulator_set_voltage(r[i],\n"
+                "\t\t\t      cur_lvl < vdd_class->num_levels ? uv[cur_base + i] : 0,\n"
+                "\t\t\t      INT_MAX);\n"
+                "\n"
+                "set_voltage_fail:\n"
+                "\tfor (i--; i >= 0; i--) {\n"
+                "\t\tregulator_set_voltage(r[i],\n"
+                "\t\t\t\t      cur_lvl < vdd_class->num_levels ? uv[cur_base + i] : 0,\n"
+                "\t\t\t\t      INT_MAX);",
             ),
             (
                 "\tif (level >= vdd_class->num_levels)\n"
@@ -5453,6 +5518,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tpm_clk_destroy(&pdev->dev);\n"
                 "\tpm_runtime_disable(&pdev->dev);\n"
                 "\ticc_put(cam_cc_lahaina_desc.path);\n"
+                "\tcam_cc_lahaina_desc.path = NULL;\n"
                 "\treturn ret;",
             ),
         ],
@@ -5540,6 +5606,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tpm_clk_destroy(&pdev->dev);\n"
                 "\tpm_runtime_disable(&pdev->dev);\n"
                 "\ticc_put(disp_cc_lahaina_desc.path);\n"
+                "\tdisp_cc_lahaina_desc.path = NULL;\n"
                 "\treturn ret;",
             ),
         ],
@@ -5621,6 +5688,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tpm_clk_destroy(&pdev->dev);\n"
                 "\tpm_runtime_disable(&pdev->dev);\n"
                 "\ticc_put(video_cc_lahaina_desc.path);\n"
+                "\tvideo_cc_lahaina_desc.path = NULL;\n"
                 "\treturn ret;",
             ),
         ],
