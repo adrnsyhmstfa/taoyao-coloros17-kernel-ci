@@ -18,3 +18,17 @@
    Upstream memakai SukiSU-Nova + `CONFIG_MODULES=y`. Jika ingin mempertahankan BakaSU + NoMount + `fgetpriority` + `cos17_rkpvb` + stealth `kallsyms`, semua patch perlu di-port dan diuji ulang pada arsitektur modular 6.12.
 4. **Prosedur Uji:**
    Selalu simpan backup `boot`/`vendor_boot`/`dtbo` sebelum uji flash, dan **wajib FULL REBOOT (jangan Soft Reboot)**.
+
+## Referensi Tambahan: Linux 6.18 (`android17-6.18`) — `redwood` (SM7325)
+- **Repo utama:** https://github.com/Suvkernel/redwood-6.18-kernel (`main`, *Suvkernel 4.9.2*, Linux `6.18.39` / ACK `android17-6.18`)
+- **Repo pendamping:** https://github.com/Suvkernel/redwood-6.18-modules & https://github.com/Suvkernel/redwood-6.18-devicetrees
+- **Perangkat target:** Redmi Note 12 Pro 5G / POCO X5 Pro 5G (`redwood`, satu SoC SM7325/`yupik` dengan `taoyao`).
+- **Hal berguna sebagai referensi `yupik` 6.18:**
+  - Early boot `yupik` di 6.18, `arm-smmu` (`pgsize_bitmap` & reserved IOVA regions), `IOMMU_IO_PGTABLE_FAST=y` (wajib agar UFS DMA tidak korup).
+  - Deep sleep `s2idle` AOSS/CX/DDR (`qcom,lpm-cluster-dev` + governor `TEO`, `qcom_lpm` dimatikan karena panic).
+  - `CONFIG_RUST=y` untuk Rust `ashmem` & Rust Binder (`binder.impl=rust`), `CONFIG_IPA3` untuk `datarmnet`, `WCN6750` `qcacld-3.0`, dan USB-Audio QMI offload.
+  - Fallback SELinux `redwood.nlmsg_legacy` untuk policy vendor tanpa aturan `allowxperm` 6.18, plus dukungan modul HyperOS 4 (`mi_disp`, `millet`, `metis`, `migt`, `low_lat_mem`).
+  - Catatan penting: `coresight-funnel` dan `tz_log` menyebabkan reset SoC dan sengaja tidak dimuat; `qcom_wdt` masih dimatikan.
+- **Tidak bisa langsung di-flash ke `taoyao`:** butuh porting DT (`yupik-taoyao.dts` & `taoyao-sm7325-overlay.dtso`) serta driver khusus board `taoyao` (Novatek **NT37701** + `mi_disp` + Optical FOD/LHBM, dual **TFA9874/TFA9873** bukan AW88261, touch Goodix GT9916/FocalTech FT3680, kamera `taoyao`, haptic AW8622x, charger 67W PPS `SVID 0x2717`).
+- **Jalur paling masuk akal:** tetap pakai **`5.4.305` R1–R13** untuk harian → mulai dari **`Meddax/taoyao-kernel-6.12`** dulu jika ingin naik versi → baru pertimbangkan **`6.18`** setelah driver `taoyao` matang dan backup `boot`/`vendor_boot`/`dtbo` aman.
+
