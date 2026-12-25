@@ -1716,6 +1716,79 @@ def apply(kroot: str, patch_file: Callable) -> None:
         ],
     )
 
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "techpack/dataipa/drivers/platform/msm/ipa/ipa_clients/ipa_wdi3.c",
+        "/* COS17_IPA_WDI3_PM_THROUGHPUT_FIX */",
+        "ipa_wdi3.c track ipa_pm_registered, reset stale ipa_pm_hdl, and avoid throughput error spam during Wi-Fi PM",
+        [
+            (
+                "\tu32 ipa_pm_hdl;\n",
+                "\tu32 ipa_pm_hdl;\n"
+                "\tbool ipa_pm_registered; /* COS17_IPA_WDI3_PM_THROUGHPUT_FIX */\n",
+            ),
+            (
+                "\tif (ipa_pm_register(&pm_params, &ipa_wdi_ctx->ipa_pm_hdl)) {\n"
+                "\t\tIPA_WDI_ERR(\"fail to register ipa pm\\n\");\n"
+                "\t\tret = -EFAULT;\n"
+                "\t\tgoto fail_setup_sys_pipe;\n"
+                "\t}\n",
+                "\tif (ipa_pm_register(&pm_params, &ipa_wdi_ctx->ipa_pm_hdl)) {\n"
+                "\t\tIPA_WDI_ERR(\"fail to register ipa pm\\n\");\n"
+                "\t\tipa_wdi_ctx->ipa_pm_hdl = IPA_PM_MAX_CLIENTS;\n"
+                "\t\tWRITE_ONCE(ipa_wdi_ctx->ipa_pm_registered, false);\n"
+                "\t\tret = -EFAULT;\n"
+                "\t\tgoto fail_setup_sys_pipe;\n"
+                "\t}\n"
+                "\tWRITE_ONCE(ipa_wdi_ctx->ipa_pm_registered, true);\n",
+            ),
+            (
+                "fail_connect_pipe:\n"
+                "\tipa_pm_deregister(ipa_wdi_ctx->ipa_pm_hdl);\n",
+                "fail_connect_pipe:\n"
+                "\tif (READ_ONCE(ipa_wdi_ctx->ipa_pm_registered)) {\n"
+                "\t\tWRITE_ONCE(ipa_wdi_ctx->ipa_pm_registered, false);\n"
+                "\t\tipa_pm_deregister(ipa_wdi_ctx->ipa_pm_hdl);\n"
+                "\t\tipa_wdi_ctx->ipa_pm_hdl = IPA_PM_MAX_CLIENTS;\n"
+                "\t}\n",
+            ),
+            (
+                "\tif (ipa_pm_deregister(ipa_wdi_ctx->ipa_pm_hdl)) {\n"
+                "\t\tIPA_WDI_ERR(\"fail to deregister ipa pm\\n\");\n"
+                "\t\treturn -EFAULT;\n"
+                "\t}\n",
+                "\tif (READ_ONCE(ipa_wdi_ctx->ipa_pm_registered)) {\n"
+                "\t\tu32 pm_hdl = ipa_wdi_ctx->ipa_pm_hdl;\n"
+                "\n"
+                "\t\tWRITE_ONCE(ipa_wdi_ctx->ipa_pm_registered, false);\n"
+                "\t\tipa_wdi_ctx->ipa_pm_hdl = IPA_PM_MAX_CLIENTS;\n"
+                "\t\tif (ipa_pm_deregister(pm_hdl)) {\n"
+                "\t\t\tIPA_WDI_ERR(\"fail to deregister ipa pm\\n\");\n"
+                "\t\t\treturn -EFAULT;\n"
+                "\t\t}\n"
+                "\t}\n",
+            ),
+            (
+                "\tif (ipa_pm_set_throughput(ipa_wdi_ctx->ipa_pm_hdl,\n"
+                "\t\tprofile->max_supported_bw_mbps)) {\n"
+                "\t\tIPA_WDI_ERR(\"fail to set pm throughput\\n\");\n"
+                "\t\treturn -EFAULT;\n"
+                "\t}\n",
+                "\tif (!READ_ONCE(ipa_wdi_ctx->ipa_pm_registered))\n"
+                "\t\treturn 0;\n"
+                "\n"
+                "\tif (ipa_pm_set_throughput(ipa_wdi_ctx->ipa_pm_hdl,\n"
+                "\t\tprofile->max_supported_bw_mbps)) {\n"
+                "\t\tif (!READ_ONCE(ipa_wdi_ctx->ipa_pm_registered))\n"
+                "\t\t\treturn 0;\n"
+                "\t\tIPA_WDI_DBG(\"skip pm throughput update during transition\\n\");\n"
+                "\t\treturn 0;\n"
+                "\t}\n",
+            ),
+        ],
+    )
+
     # =========================================================================
     # 6. IPA RM Dependency Graph (techpack/dataipa/drivers/platform/msm/ipa/ipa_rm_dependency_graph.c)
     # =========================================================================
