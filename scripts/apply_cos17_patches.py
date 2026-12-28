@@ -254,6 +254,9 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
     sc("--set-str", "LOCALVERSION", args.localversion)
     sc("--disable", "LOCALVERSION_AUTO")
 
+    # Disable legacy non-configfs webcam gadget (locks a600000.dwc3 with EBUSY on Android configfs MTP/ADB/RNDIS)
+    sc("--disable", "USB_G_WEBCAM")
+
     # Core Android 17 / ColorOS 17 requirements
     for opt in (
         "EROFS_FS", "EROFS_FS_ZIP", "EROFS_FS_XATTR", "EROFS_FS_POSIX_ACL",
