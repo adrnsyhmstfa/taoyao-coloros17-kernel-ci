@@ -1015,3 +1015,21 @@ def apply(kroot: str, patch_file: Callable) -> None:
             ),
         ],
     )
+
+    # 12. techpack/audio/dsp/q6asm.c: downgrade expected missing optional ACDB ASM Cal
+    # lookup log (cal_index 2, app_type 69937, buffer_number 8) from pr_err to pr_debug.
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "techpack/audio/dsp/q6asm.c",
+        "/* COS17_R14_Q6ASM_CAL_QUIET */",
+        "q6asm.c downgrade missing optional ASM Cal lookup log to pr_debug",
+        [
+            (
+                "\tpr_err(\"%s: Can't find ASM Cal for cal_index %d app_type %d buffer_number %d\\n\",\n"
+                "\t\t\t__func__, cal_index, app_type, buffer_idx_w_path);",
+                "\tpr_debug(\"%s: Can't find ASM Cal for cal_index %d app_type %d buffer_number %d\\n\", /* COS17_R14_Q6ASM_CAL_QUIET */\n"
+                "\t\t\t__func__, cal_index, app_type, buffer_idx_w_path);",
+            ),
+        ],
+    )
