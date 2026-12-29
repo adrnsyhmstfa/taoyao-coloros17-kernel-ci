@@ -1140,3 +1140,85 @@ def apply(kroot: str, patch_file: Callable) -> None:
         ],
     )
 
+    # 16. techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c: vendor overrides pr_debug
+    # and pr_info to printk(KERN_INFO "[TFA9874] ..."); silence them with no_printk
+    # (warning-free, keeps pr_err intact).
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "techpack/audio/asoc/codecs/tfa9874/src/tfa98xx.c",
+        "/* COS17_R14_TFA9874_QUIET_LOG */",
+        "tfa98xx.c silence vendor pr_debug/pr_info KERN_INFO overrides (keep pr_err)",
+        [
+            (
+                "#define pr_debug(fmt, args...) printk(KERN_INFO \"[TFA9874] \" pr_fmt(fmt), ##args)\n"
+                "#define pr_info(fmt, args...) printk(KERN_INFO \"[TFA9874] \" pr_fmt(fmt), ##args)\n"
+                "#define pr_err(fmt, args...) printk(KERN_ERR \"[tfa9874] \" pr_fmt(fmt), ##args)",
+                "/* COS17_R14_TFA9874_QUIET_LOG */\n"
+                "#define pr_debug(fmt, args...) no_printk(KERN_DEBUG \"[TFA9874] \" pr_fmt(fmt), ##args)\n"
+                "#define pr_info(fmt, args...) no_printk(KERN_DEBUG \"[TFA9874] \" pr_fmt(fmt), ##args)\n"
+                "#define pr_err(fmt, args...) printk(KERN_ERR \"[tfa9874] \" pr_fmt(fmt), ##args)",
+            ),
+        ],
+    )
+
+    # 17. techpack/audio/asoc/codecs/tfa9874/src/tfa_dsp.c: redirect verbose [tfa98xx]
+    # pr_info tracing to no_printk (keeps pr_err intact).
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "techpack/audio/asoc/codecs/tfa9874/src/tfa_dsp.c",
+        "/* COS17_R14_TFA_DSP_QUIET_LOG */",
+        "tfa_dsp.c redirect verbose pr_info tracing to no_printk (keep pr_err)",
+        [
+            (
+                "\t#define pr_fmt(fmt) \"[tfa98xx] %s(): \" fmt, __func__\n"
+                "#endif",
+                "\t#define pr_fmt(fmt) \"[tfa98xx] %s(): \" fmt, __func__\n"
+                "\t/* COS17_R14_TFA_DSP_QUIET_LOG */\n"
+                "\t#ifdef pr_info\n"
+                "\t#undef pr_info\n"
+                "\t#endif\n"
+                "\t#define pr_info(fmt, args...) no_printk(KERN_DEBUG pr_fmt(fmt), ##args)\n"
+                "#endif",
+            ),
+        ],
+    )
+
+    # 18. drivers/input/touchscreen/goodix_9916/goodix_ts_core.c: downgrade routine
+    # suspend/resume entry logs to ts_debug (keep print_ic_info/gesture/ESD visible).
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "drivers/input/touchscreen/goodix_9916/goodix_ts_core.c",
+        "/* COS17_R14_GTP_PM_QUIET_LOG */",
+        "goodix_ts_core.c downgrade pm_suspend/pm_resume enter logs to ts_debug",
+        [
+            (
+                "static int goodix_ts_pm_suspend(struct device *dev)\n"
+                "{\n"
+                "\tstruct goodix_ts_core *core_data =\n"
+                "\t\tdev_get_drvdata(dev);\n\n"
+                "\tts_info(\"%s enter\", __func__);",
+                "static int goodix_ts_pm_suspend(struct device *dev)\n"
+                "{\n"
+                "\tstruct goodix_ts_core *core_data =\n"
+                "\t\tdev_get_drvdata(dev);\n\n"
+                "\tts_debug(\"%s enter\", __func__); /* COS17_R14_GTP_PM_QUIET_LOG */",
+            ),
+            (
+                "static int goodix_ts_pm_resume(struct device *dev)\n"
+                "{\n"
+                "\tstruct goodix_ts_core *core_data =\n"
+                "\t\tdev_get_drvdata(dev);\n"
+                "\tts_info(\"%s enter.\", __func__);",
+                "static int goodix_ts_pm_resume(struct device *dev)\n"
+                "{\n"
+                "\tstruct goodix_ts_core *core_data =\n"
+                "\t\tdev_get_drvdata(dev);\n"
+                "\tts_debug(\"%s enter.\", __func__);",
+            ),
+        ],
+    )
+
+
