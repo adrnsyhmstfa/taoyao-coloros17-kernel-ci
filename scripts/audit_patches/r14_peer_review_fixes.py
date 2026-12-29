@@ -923,3 +923,55 @@ def apply(kroot: str, patch_file: Callable) -> None:
             ),
         ],
     )
+
+    # 10. techpack/audio/asoc/msm-qti-pp-config.c: silence expected missing automotive kctl
+    # "ADSP COPP Callback Event" (only registered in msm-pcm-routing-auto.c, not mobile taoyao).
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "techpack/audio/asoc/msm-qti-pp-config.c",
+        "/* COS17_R14_ADM_PP_KCTL_QUIET */",
+        "msm-qti-pp-config.c downgrade expected missing automotive kctl log to pr_debug",
+        [
+            (
+                "\tsnprintf(mixer_str, ctl_len, \"%s\", mixer_ctl_name);\n"
+                "\tkctl = snd_soc_card_get_kcontrol(rtd->card, mixer_str);\n"
+                "\tkfree(mixer_str);\n"
+                "\tif (!kctl) {\n"
+                "\t\tpr_err(\"%s: failed to get kctl.\\n\", __func__);\n"
+                "\t\tret = -EINVAL;\n"
+                "\t\tgoto done;\n"
+                "\t}\n\n"
+                "\tif (kctl->private_data != NULL) {",
+                "\tsnprintf(mixer_str, ctl_len, \"%s\", mixer_ctl_name);\n"
+                "\tkctl = snd_soc_card_get_kcontrol(rtd->card, mixer_str);\n"
+                "\tkfree(mixer_str);\n"
+                "\tif (!kctl) { /* COS17_R14_ADM_PP_KCTL_QUIET */\n"
+                "\t\tpr_debug(\"%s: failed to get kctl.\\n\", __func__);\n"
+                "\t\tret = -EINVAL;\n"
+                "\t\tgoto done;\n"
+                "\t}\n\n"
+                "\tif (kctl->private_data != NULL) {",
+            ),
+            (
+                "\tsnprintf(mixer_str, ctl_len, \"%s\", mixer_ctl_name);\n"
+                "\tkctl = snd_soc_card_get_kcontrol(rtd->card, mixer_str);\n"
+                "\tkfree(mixer_str);\n"
+                "\tif (!kctl) {\n"
+                "\t\tpr_err(\"%s: failed to get kctl.\\n\", __func__);\n"
+                "\t\tret = -EINVAL;\n"
+                "\t\tgoto done;\n"
+                "\t}\n\n"
+                "\tkctl_prtd = (struct dsp_adm_callback_prtd *)",
+                "\tsnprintf(mixer_str, ctl_len, \"%s\", mixer_ctl_name);\n"
+                "\tkctl = snd_soc_card_get_kcontrol(rtd->card, mixer_str);\n"
+                "\tkfree(mixer_str);\n"
+                "\tif (!kctl) {\n"
+                "\t\tpr_debug(\"%s: failed to get kctl.\\n\", __func__);\n"
+                "\t\tret = -EINVAL;\n"
+                "\t\tgoto done;\n"
+                "\t}\n\n"
+                "\tkctl_prtd = (struct dsp_adm_callback_prtd *)",
+            ),
+        ],
+    )
