@@ -11594,14 +11594,12 @@ static void cos17_rkpvb_arm_tw(struct callback_head *head)
 		char cmdline[sizeof(cos17_rkpvb_target_pkg)];
 		int n;
 
+		memset(cmdline, 0, sizeof(cmdline));
 		n = get_cmdline(current, cmdline, sizeof(cmdline));
-		if (n < (int)sizeof(cos17_rkpvb_target_pkg) ||
+		if (n >= (int)(sizeof(cos17_rkpvb_target_pkg) - 1) &&
 		    memcmp(cmdline, cos17_rkpvb_target_pkg,
-			   sizeof(cos17_rkpvb_target_pkg)) != 0) {
-			cos17_rkpvb_clear_tgid(current->tgid, born);
-			goto out;
-		}
-		cos17_rkpvb_set_tgid_state(current->tgid, born, 'Y');
+			   sizeof(cos17_rkpvb_target_pkg)) == 0)
+			cos17_rkpvb_set_tgid_state(current->tgid, born, 'Y');
 	}
 	if (!va) {
 		struct mm_struct *mm = get_task_mm(current);
