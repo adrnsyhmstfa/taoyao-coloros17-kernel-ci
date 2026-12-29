@@ -1083,6 +1083,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tstats_ext_event->event_data_len, &ext_stats,\n"
                 "\t\tsizeof(struct cdp_txrx_ext_stats));",
             ),
+            (
+                "\tpr_info(\"%s: stats ext event Posted to SME\", __func__);",
+                "\tpr_debug(\"%s: stats ext event Posted to SME\", __func__);",
+            ),
         ],
     )
 
@@ -1163,13 +1167,13 @@ def apply(kroot: str, patch_file: Callable) -> None:
     )
 
     # 17. techpack/audio/asoc/codecs/tfa9874/src/tfa_dsp.c: redirect verbose [tfa98xx]
-    # pr_info tracing to no_printk (keeps pr_err intact).
+    # pr_info/pr_debug tracing to no_printk (keeps pr_err intact).
     apply_anchor_patch(
         kroot,
         patch_file,
         "techpack/audio/asoc/codecs/tfa9874/src/tfa_dsp.c",
         "/* COS17_R14_TFA_DSP_QUIET_LOG */",
-        "tfa_dsp.c redirect verbose pr_info tracing to no_printk (keep pr_err)",
+        "tfa_dsp.c redirect verbose pr_info/pr_debug tracing to no_printk (keep pr_err)",
         [
             (
                 "\t#define pr_fmt(fmt) \"[tfa98xx] %s(): \" fmt, __func__\n"
@@ -1180,6 +1184,10 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t#undef pr_info\n"
                 "\t#endif\n"
                 "\t#define pr_info(fmt, args...) no_printk(KERN_DEBUG pr_fmt(fmt), ##args)\n"
+                "\t#ifdef pr_debug\n"
+                "\t#undef pr_debug\n"
+                "\t#endif\n"
+                "\t#define pr_debug(fmt, args...) no_printk(KERN_DEBUG pr_fmt(fmt), ##args)\n"
                 "#endif",
             ),
         ],
