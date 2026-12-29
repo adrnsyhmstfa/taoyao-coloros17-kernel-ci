@@ -1062,7 +1062,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\tpr_debug(\"%s: %d: alloc_len: %u\", __func__, __LINE__, alloc_len);",
             ),
             (
-                "\tpr_info(\"%s: %d: memcpy %pK %pK len %d\", __func__, __LINE__,\n"
+                "\tpr_info(\"%s: %d: memcpy %pK %pK len %d\", __func__, __LINE__, /* COS17_WMA_UTILS_NO_PX_LEAK */\n"
                 "\t\tstats_ext_event->event_data, buf_ptr,\n"
                 "\t\tstats_ext_event->event_data_len);\n"
                 "\tqdf_mem_copy(stats_ext_event->event_data,\n"
@@ -1072,7 +1072,7 @@ def apply(kroot: str, patch_file: Callable) -> None:
                 "\t\tstats_ext_event->event_data +\n"
                 "\t\tstats_ext_event->event_data_len, &ext_stats,\n"
                 "\t\tsizeof(struct cdp_txrx_ext_stats));",
-                "\tpr_debug(\"%s: %d: memcpy %pK %pK len %d\", __func__, __LINE__,\n"
+                "\tpr_debug(\"%s: %d: memcpy %pK %pK len %d\", __func__, __LINE__, /* COS17_WMA_UTILS_NO_PX_LEAK */\n"
                 "\t\tstats_ext_event->event_data, buf_ptr,\n"
                 "\t\tstats_ext_event->event_data_len);\n"
                 "\tqdf_mem_copy(stats_ext_event->event_data,\n"
