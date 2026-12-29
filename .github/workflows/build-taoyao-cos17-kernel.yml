@@ -459,6 +459,7 @@ jobs:
             grep -q 'COS17_NOMOUNT_NO_SYSFS_MODVER' fs/nomount/nomount.c
             grep -q 'COS17_NOMOUNT_NO_KEY_ORACLE' fs/nomount/nomount.c
             assert_absent '^MODULE_VERSION(' fs/nomount/nomount.c
+            grep -q 'COS17_NOMOUNT_SILENT_LOG' fs/nomount/nomount.h
           fi
           if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
             grep -q '^CONFIG_FGETPRIORITY=y$' out/.config
@@ -600,7 +601,8 @@ jobs:
           if [ "${{ inputs.enable_nomount }}" = "true" ]; then
             grep -qi 'nomount' "$MAP"
             assert_img_absent '^nomount\.version='
-            echo "[OK] Verified NoMount symbols (no /sys/module/nomount/version leak)"
+            assert_img_absent 'NoMount: '
+            echo "[OK] Verified NoMount symbols (no /sys/module/nomount/version or dmesg log leak)"
           fi
           if [ "${{ inputs.enable_fgetpriority }}" = "true" ]; then
             grep -qi 'fgetpriority' "$MAP"

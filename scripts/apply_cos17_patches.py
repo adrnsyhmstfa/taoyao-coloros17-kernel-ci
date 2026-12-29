@@ -692,7 +692,7 @@ def patch_ikconfig_app_stealth(kroot: str) -> None:
 
 
 def patch_nomount_stealth(kroot: str) -> None:
-    """Prevent built-in NoMount from creating /sys/module/nomount/version and close add_key('nomount') -EPERM/-ENODEV oracle."""
+    """Prevent built-in NoMount from creating /sys/module/nomount/version, close add_key('nomount') oracle, and silence dmesg logs."""
     def _nomount(txt: str) -> str:
         marker_ver = "COS17_NOMOUNT_NO_SYSFS_MODVER"
         marker_key = "COS17_NOMOUNT_NO_KEY_ORACLE"
@@ -726,6 +726,29 @@ def patch_nomount_stealth(kroot: str) -> None:
         return txt
 
     patch_file(os.path.join(kroot, "fs/nomount/nomount.c"), "NoMount sysfs modver strip & add_key oracle stealth fix", _nomount)
+
+    def _nomount_h(txt: str) -> str:
+        marker = "COS17_NOMOUNT_SILENT_LOG"
+        if marker in txt:
+            return txt
+        target = (
+            "/* logs */\n"
+            '#define nm_debug(fmt, ...) printk(KERN_DEBUG "NoMount: [DEBUG] " fmt, ##__VA_ARGS__)\n'
+            '#define nm_info(fmt, ...) printk(KERN_INFO "NoMount: " fmt, ##__VA_ARGS__)\n'
+            '#define nm_warn(fmt, ...) printk(KERN_WARNING "NoMount: [WARN] " fmt, ##__VA_ARGS__)\n'
+            '#define nm_err(fmt, ...)  printk(KERN_ERR "NoMount: [ERROR] " fmt, ##__VA_ARGS__)'
+        )
+        assert target in txt, "Anchor NoMount log macros not found in fs/nomount/nomount.h"
+        replacement = (
+            f"/* {marker}: suppress boot/runtime dmesg & .rodata log strings cleanly */\n"
+            '#define nm_debug(fmt, ...) no_printk(KERN_DEBUG "NoMount: [DEBUG] " fmt, ##__VA_ARGS__)\n'
+            '#define nm_info(fmt, ...) no_printk(KERN_INFO "NoMount: " fmt, ##__VA_ARGS__)\n'
+            '#define nm_warn(fmt, ...) no_printk(KERN_WARNING "NoMount: [WARN] " fmt, ##__VA_ARGS__)\n'
+            '#define nm_err(fmt, ...)  no_printk(KERN_ERR "NoMount: [ERROR] " fmt, ##__VA_ARGS__)'
+        )
+        return txt.replace(target, replacement, 1)
+
+    patch_file(os.path.join(kroot, "fs/nomount/nomount.h"), "NoMount silent dmesg log macros", _nomount_h)
 
 
 def patch_bbg_safety(kroot: str) -> None:
