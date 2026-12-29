@@ -11050,81 +11050,53 @@ struct cos17_rkpvb_asn1_peek {
 	unsigned long data;
 };
 
-static atomic_t cos17_rkpvb_dbg_hits = ATOMIC_INIT(0); /* TEMP_DIAG_REMOVE_AFTER_FIX */
-
 static void cos17_rkpvb_patch_hit(struct pt_regs *regs)
 {
 	struct cos17_rkpvb_asn1_peek st;
 	unsigned long obj;
 	unsigned char kbuf[COS17_RKPVB_PATCH_MAX];
-	int newlen, hno, prc1 = 0, prc2 = 0;
+	int newlen;
 	bool did_edit;
 	pid_t tgid = current->tgid;
 	u64 born = cos17_rkpvb_proc_born(current);
 	char state;
 
-	hno = atomic_inc_return(&cos17_rkpvb_dbg_hits);
-	if (!user_mode(regs) || compat_user_mode(regs)) {
-		if (hno <= 5)
-			pr_info("RKPVB_DBG: hit#%d drop mode\n", hno);
+	if (!user_mode(regs) || compat_user_mode(regs))
 		return;
-	}
 	state = cos17_rkpvb_tgid_state(tgid, born, NULL);
 
-	if (!state || !cos17_rkpvb_is_app_uid(current_uid())) {
-		if (hno <= 5)
-			pr_info("RKPVB_DBG: hit#%d drop state=%d uid=%u\n", hno, state, current_uid().val);
+	if (!state || !cos17_rkpvb_is_app_uid(current_uid()))
 		return;
-	}
 	if (state != 'Y') {
-		if (!cos17_rkpvb_cmdline_matches()) {
-			if (hno <= 5)
-				pr_info("RKPVB_DBG: hit#%d cmdline mismatch tgid=%d\n", hno, tgid);
+		if (!cos17_rkpvb_cmdline_matches())
 			return;
-		}
 		cos17_rkpvb_set_tgid_state(tgid, born, 'Y');
 	}
 
 	obj = regs->regs[0];
-	if (cos17_rkpvb_peek_user(&st, obj, sizeof(st))) {
-		if (hno <= 10)
-			pr_info("RKPVB_DBG: hit#%d peek st fail obj=%lx\n", hno, obj);
+	if (cos17_rkpvb_peek_user(&st, obj, sizeof(st)))
 		return;
-	}
-	if (st.length <= 0 || st.length > (int)sizeof(kbuf) || !st.data) {
-		if (hno <= 20)
-			pr_info("RKPVB_DBG: hit#%d skip len=%d data=%lx\n", hno, st.length, st.data);
+	if (st.length <= 0 || st.length > (int)sizeof(kbuf) || !st.data)
 		return;
-	}
-	if (cos17_rkpvb_peek_user(kbuf, st.data, (size_t)st.length)) {
-		if (hno <= 20)
-			pr_info("RKPVB_DBG: hit#%d peek data fail len=%d\n", hno, st.length);
+	if (cos17_rkpvb_peek_user(kbuf, st.data, (size_t)st.length))
 		return;
-	}
 
 	newlen = cos17_rkpvb_patch_vb(kbuf, st.length, &did_edit);
-	if (!did_edit) {
-		if (hno <= 20)
-			pr_info("RKPVB_DBG: hit#%d no_edit len=%d b0=0x%02x\n", hno, st.length, kbuf[0]);
+	if (!did_edit)
 		return;
-	}
 
 	if (newlen != st.length) {
 		int nl = newlen;
 
-		prc1 = cos17_rkpvb_poke_user(obj, &nl, sizeof(nl));
-		if (prc1) {
-			pr_info("RKPVB_DBG: hit#%d poke len fail=%d old=%d new=%d\n", hno, prc1, st.length, newlen);
+		if (cos17_rkpvb_poke_user(obj, &nl, sizeof(nl)))
 			return;
-		}
 	}
-	prc2 = cos17_rkpvb_poke_user(st.data, kbuf, (size_t)newlen);
-	if (prc2 && newlen != st.length) {
+	if (cos17_rkpvb_poke_user(st.data, kbuf, (size_t)newlen) &&
+	    newlen != st.length) {
 		int ol = st.length;
 
 		cos17_rkpvb_poke_user(obj, &ol, sizeof(ol));
 	}
-	pr_info("RKPVB_DBG: hit#%d PATCHED old=%d new=%d prc1=%d prc2=%d\n", hno, st.length, newlen, prc1, prc2);
 }
 
 static void cos17_rkpvb_bp_handler(struct perf_event *bp,
@@ -11483,13 +11455,8 @@ static unsigned long cos17_rkpvb_resolve_va(struct mm_struct *mm)
 		fput(f);
 
 		if (ok && !check_add_overflow(base, delta, &va)) {
-			pr_info("RKPVB_DBG: resolve %s base=%lx delta=%lx va=%lx\n",
-				lib_names[h], base, delta, va); /* TEMP_DIAG_REMOVE_AFTER_FIX */
 			if ((va & 3UL) == 0 && cos17_rkpvb_user_range_ok(va, 4))
 				return va;
-		} else {
-			pr_info("RKPVB_DBG: resolve %s fail ok=%d base=%lx delta=%lx\n",
-				lib_names[h], ok, base, delta); /* TEMP_DIAG_REMOVE_AFTER_FIX */
 		}
 	}
 	return 0;
@@ -11585,8 +11552,6 @@ static void cos17_rkpvb_arm_task(struct task_struct *task, unsigned long va)
 
 	bp = register_user_hw_breakpoint(&attr, cos17_rkpvb_bp_handler, NULL, task);
 	if (IS_ERR_OR_NULL(bp)) {
-		pr_info("RKPVB_DBG: arm_task pid=%d err=%ld va=%lx\n",
-			task->pid, IS_ERR(bp) ? PTR_ERR(bp) : 0L, va); /* TEMP_DIAG_REMOVE_AFTER_FIX */
 		kfree(a);
 		return;
 	}
@@ -11605,8 +11570,6 @@ static void cos17_rkpvb_arm_task(struct task_struct *task, unsigned long va)
 	mutex_unlock(&cos17_rkpvb_armed_lock);
 
 	if (keep) {
-		pr_info("RKPVB_DBG: arm_task OK pid=%d tgid=%d va=%lx armed=%d\n",
-			task->pid, task->tgid, va, cos17_rkpvb_armed_count); /* TEMP_DIAG_REMOVE_AFTER_FIX */
 		schedule_delayed_work(&cos17_rkpvb_reap_work,
 				      COS17_RKPVB_REAP_DELAY);
 	} else {
@@ -11633,8 +11596,6 @@ static void cos17_rkpvb_arm_tw(struct callback_head *head)
 
 		memset(cmdline, 0, sizeof(cmdline));
 		n = get_cmdline(current, cmdline, sizeof(cmdline));
-		pr_info("RKPVB_DBG: arm_tw pid=%d tgid=%d state=%d cmd_n=%d cmd='%.26s'\n",
-			current->pid, current->tgid, state, n, cmdline); /* TEMP_DIAG_REMOVE_AFTER_FIX */
 		if (n >= (int)(sizeof(cos17_rkpvb_target_pkg) - 1) &&
 		    memcmp(cmdline, cos17_rkpvb_target_pkg,
 			   sizeof(cos17_rkpvb_target_pkg)) == 0)
@@ -11650,11 +11611,8 @@ static void cos17_rkpvb_arm_tw(struct callback_head *head)
 		if (va)
 			cos17_rkpvb_set_tgid_va(current->tgid, born, va);
 	}
-	if (!va) {
-		pr_info("RKPVB_DBG: arm_tw pid=%d tgid=%d va=0\n",
-			current->pid, current->tgid); /* TEMP_DIAG_REMOVE_AFTER_FIX */
+	if (!va)
 		goto out;
-	}
 
 	cos17_rkpvb_arm_task(current, va);
 
@@ -11746,8 +11704,6 @@ static void cos17_rkpvb_tp_rename(void *data, struct task_struct *task,
 	if (state && va)
 		return;
 
-	pr_info("RKPVB_DBG: tp_rename pid=%d tgid=%d uid=%u comm='%s'\n",
-		current->pid, current->tgid, current_uid().val, cbuf); /* TEMP_DIAG_REMOVE_AFTER_FIX */
 	cos17_rkpvb_set_tgid_state(current->tgid, born, 'U');
 	cos17_rkpvb_queue_arm(current);
 }
@@ -11766,23 +11722,17 @@ static int __init cos17_rkpvb_init(void)
 	int ret;
 
 	for_each_kernel_tracepoint(cos17_rkpvb_tp_find, NULL);
-	pr_info("RKPVB_DBG: init rename=%pK fork=%pK exec=%pK\n",
-		cos17_rkpvb_tp_rename_ptr, cos17_rkpvb_tp_fork_ptr,
-		cos17_rkpvb_tp_exec_ptr); /* TEMP_DIAG_REMOVE_AFTER_FIX */
 	if (!cos17_rkpvb_tp_rename_ptr || !cos17_rkpvb_tp_fork_ptr)
 		return 0;
 
 	ret = tracepoint_probe_register(cos17_rkpvb_tp_rename_ptr,
 					(void *)cos17_rkpvb_tp_rename, NULL);
-	if (ret) {
-		pr_info("RKPVB_DBG: reg rename fail=%d\n", ret);
+	if (ret)
 		return 0;
-	}
 
 	ret = tracepoint_probe_register(cos17_rkpvb_tp_fork_ptr,
 					(void *)cos17_rkpvb_tp_fork, NULL);
 	if (ret) {
-		pr_info("RKPVB_DBG: reg fork fail=%d\n", ret);
 		tracepoint_probe_unregister(cos17_rkpvb_tp_rename_ptr,
 					    (void *)cos17_rkpvb_tp_rename, NULL);
 		return 0;
@@ -11790,7 +11740,6 @@ static int __init cos17_rkpvb_init(void)
 	if (cos17_rkpvb_tp_exec_ptr)
 		tracepoint_probe_register(cos17_rkpvb_tp_exec_ptr,
 					  (void *)cos17_rkpvb_tp_exec, NULL);
-	pr_info("RKPVB_DBG: init OK\n");
 	return 0;
 }
 late_initcall(cos17_rkpvb_init);
