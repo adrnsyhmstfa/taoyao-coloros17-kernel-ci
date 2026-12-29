@@ -1033,3 +1033,110 @@ def apply(kroot: str, patch_file: Callable) -> None:
             ),
         ],
     )
+
+    # 13. drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c: downgrade verbose
+    # per-event pr_info spam in wma_stats_ext_event_handler (after %pK patch).
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c",
+        "/* COS17_R14_WMA_STATS_QUIET */",
+        "wma_utils.c downgrade wma_stats_ext_event_handler pr_info spam to pr_debug",
+        [
+            (
+                "\tpr_info(\"%s: Posting stats ext event to SME\", __func__);",
+                "\tpr_debug(\"%s: Posting stats ext event to SME\", __func__); /* COS17_R14_WMA_STATS_QUIET */",
+            ),
+            (
+                "\talloc_len = sizeof(tSirStatsExtEvent);\n"
+                "\tpr_info(\"%s: %d: alloc_len: %u\", __func__, __LINE__, alloc_len);\n"
+                "\talloc_len += stats_ext_info->data_len;\n"
+                "\tpr_info(\"%s: %d: alloc_len: %u\", __func__, __LINE__, alloc_len);\n"
+                "\talloc_len += sizeof(struct cdp_txrx_ext_stats);\n"
+                "\tpr_info(\"%s: %d: alloc_len: %u\", __func__, __LINE__, alloc_len);",
+                "\talloc_len = sizeof(tSirStatsExtEvent);\n"
+                "\tpr_debug(\"%s: %d: alloc_len: %u\", __func__, __LINE__, alloc_len);\n"
+                "\talloc_len += stats_ext_info->data_len;\n"
+                "\tpr_debug(\"%s: %d: alloc_len: %u\", __func__, __LINE__, alloc_len);\n"
+                "\talloc_len += sizeof(struct cdp_txrx_ext_stats);\n"
+                "\tpr_debug(\"%s: %d: alloc_len: %u\", __func__, __LINE__, alloc_len);",
+            ),
+            (
+                "\tpr_info(\"%s: %d: memcpy %pK %pK len %d\", __func__, __LINE__,\n"
+                "\t\tstats_ext_event->event_data, buf_ptr,\n"
+                "\t\tstats_ext_event->event_data_len);\n"
+                "\tqdf_mem_copy(stats_ext_event->event_data,\n"
+                "\t\t     buf_ptr, stats_ext_event->event_data_len);\n\n"
+                "\tcdp_txrx_ext_stats_request(soc_hdl, OL_TXRX_PDEV_ID, &ext_stats);\n"
+                "\tpr_info(\"%s: %d: memcpy %pK %pK len %zu\", __func__, __LINE__,\n"
+                "\t\tstats_ext_event->event_data +\n"
+                "\t\tstats_ext_event->event_data_len, &ext_stats,\n"
+                "\t\tsizeof(struct cdp_txrx_ext_stats));",
+                "\tpr_debug(\"%s: %d: memcpy %pK %pK len %d\", __func__, __LINE__,\n"
+                "\t\tstats_ext_event->event_data, buf_ptr,\n"
+                "\t\tstats_ext_event->event_data_len);\n"
+                "\tqdf_mem_copy(stats_ext_event->event_data,\n"
+                "\t\t     buf_ptr, stats_ext_event->event_data_len);\n\n"
+                "\tcdp_txrx_ext_stats_request(soc_hdl, OL_TXRX_PDEV_ID, &ext_stats);\n"
+                "\tpr_debug(\"%s: %d: memcpy %pK %pK len %zu\", __func__, __LINE__,\n"
+                "\t\tstats_ext_event->event_data +\n"
+                "\t\tstats_ext_event->event_data_len, &ext_stats,\n"
+                "\t\tsizeof(struct cdp_txrx_ext_stats));",
+            ),
+        ],
+    )
+
+    # 14. drivers/power/supply/qti_battery_charger.c: downgrade routine batt_thermal
+    # polling log from pr_err to pr_debug to reduce dmesg ring-buffer churn.
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "drivers/power/supply/qti_battery_charger.c",
+        "/* COS17_R14_BATT_THERM_QUIET */",
+        "qti_battery_charger.c downgrade routine batt_thermal polling log to pr_debug",
+        [
+            (
+                "\tpr_err(\"batt_thermal temp:%d ,delta:%ld blank_state=%d chg_type=%s tl:=%d  ffc:=%d, pd_verifed:=%d\\n\",\n"
+                "\t\tbatt_temp, delta, bcdev->blank_state,\n"
+                "\t\tget_usb_type_name(pst->prop[XM_PROP_REAL_TYPE]),\n"
+                "\t\tbcdev->curr_thermal_level, pst->prop[XM_PROP_FASTCHGMODE], pst->prop[XM_PROP_PD_VERIFED]);",
+                "\tpr_debug(\"batt_thermal temp:%d ,delta:%ld blank_state=%d chg_type=%s tl:=%d  ffc:=%d, pd_verifed:=%d\\n\", /* COS17_R14_BATT_THERM_QUIET */\n"
+                "\t\tbatt_temp, delta, bcdev->blank_state,\n"
+                "\t\tget_usb_type_name(pst->prop[XM_PROP_REAL_TYPE]),\n"
+                "\t\tbcdev->curr_thermal_level, pst->prop[XM_PROP_FASTCHGMODE], pst->prop[XM_PROP_PD_VERIFED]);",
+            ),
+        ],
+    )
+
+    # 15. drivers/input/touchscreen/goodix_9916/goodix_brl_hw.c: keep real non-zero
+    # header checksum errors at ts_err, downgrade cleared event_status (0x00) race to ts_debug.
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "drivers/input/touchscreen/goodix_9916/goodix_brl_hw.c",
+        "/* COS17_R14_GTP_CHKSUM_QUIET */",
+        "goodix_brl_hw.c downgrade cleared event_status checksum race to ts_debug",
+        [
+            (
+                "\tif (checksum_cmp(pre_buf, IRQ_EVENT_HEAD_LEN, CHECKSUM_MODE_U8_LE)) {\n"
+                "\t\tts_err(\"touch head checksum err\");\n"
+                "\t\tts_err(\"touch_head %*ph\", IRQ_EVENT_HEAD_LEN, pre_buf);\n"
+                "\t\tts_event->retry = 1;\n"
+                "\t\treturn -EINVAL;\n"
+                "\t}",
+                "\tif (checksum_cmp(pre_buf, IRQ_EVENT_HEAD_LEN, CHECKSUM_MODE_U8_LE)) {\n"
+                "\t\t/* COS17_R14_GTP_CHKSUM_QUIET */\n"
+                "\t\tif (pre_buf[0]) {\n"
+                "\t\t\tts_err(\"touch head checksum err\");\n"
+                "\t\t\tts_err(\"touch_head %*ph\", IRQ_EVENT_HEAD_LEN, pre_buf);\n"
+                "\t\t} else {\n"
+                "\t\t\tts_debug(\"touch head checksum err (cleared event_status)\");\n"
+                "\t\t\tts_debug(\"touch_head %*ph\", IRQ_EVENT_HEAD_LEN, pre_buf);\n"
+                "\t\t}\n"
+                "\t\tts_event->retry = 1;\n"
+                "\t\treturn -EINVAL;\n"
+                "\t}",
+            ),
+        ],
+    )
+
