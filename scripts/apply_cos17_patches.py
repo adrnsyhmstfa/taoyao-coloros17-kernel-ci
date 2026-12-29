@@ -278,10 +278,11 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
         "IP_NF_TARGET_TTL", "IP6_NF_TARGET_HL", "NETFILTER_XT_TARGET_HL",
         "PSI", "FREEZER", "CGROUP_FREEZER",
         "LTO", "LTO_CLANG", "THINLTO", "LLVM_POLLY",
-        "SCHED_WALT", "HZ_250", "RCU_BOOST", "WQ_POWER_EFFICIENT_DEFAULT", "SUSPEND_SKIP_SYNC",
+        "SCHED_WALT", "HZ_300", "RCU_BOOST", "WQ_POWER_EFFICIENT_DEFAULT", "SUSPEND_SKIP_SYNC",
         "BLK_CGROUP_IOCOST", "BLK_CGROUP_IOPRIO", "MQ_IOSCHED_KYBER",
     ):
         sc("--enable", opt)
+    sc("--disable", "HZ_250")
 
     # Finer 5% UCLAMP granularity & max mmap ASLR entropy (64-bit 24b + compat 16b) matching Android 12-17 GKI
     sc("--set-val", "UCLAMP_BUCKETS_COUNT", "20")
@@ -380,6 +381,7 @@ def apply_defconfig_tweaks(kroot: str, args) -> None:
             "HID_QVR", "HID_PRODIKEYS", "HID_PICOLCD",
             "LIBNVDIMM", "MTD", "HID_AKSYS_QRD", "SCSI_UFSHCD_PCI", "KEYBOARD_ATKBD",
             "EROFS_FS_DEBUG", "F2FS_CHECK_FS",
+            "KFENCE",
         ):
             sc("--disable", opt)
 
