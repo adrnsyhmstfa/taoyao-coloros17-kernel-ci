@@ -975,3 +975,43 @@ def apply(kroot: str, patch_file: Callable) -> None:
             ),
         ],
     )
+
+    # 11. drivers/input/touchscreen/goodix_9916/: downgrade per-touch/per-event ts_info spam
+    # to ts_debug (gated by debug_log_flag) so dmesg keeps early boot logs (0-72s).
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "drivers/input/touchscreen/goodix_9916/goodix_brl_hw.c",
+        "/* COS17_R14_GTP_QUIET_LOG */",
+        "goodix_brl_hw.c downgrade brl_event_handler event_status spam to ts_debug",
+        [
+            (
+                "\tevent_status = pre_buf[0];\n"
+                "\tts_info(\"event_status = %d\\n\",event_status);",
+                "\tevent_status = pre_buf[0];\n"
+                "\tts_debug(\"event_status = %d\", event_status); /* COS17_R14_GTP_QUIET_LOG */",
+            ),
+        ],
+    )
+
+    apply_anchor_patch(
+        kroot,
+        patch_file,
+        "drivers/input/touchscreen/goodix_9916/goodix_ts_core.c",
+        "/* COS17_R14_GTP_QUIET_LOG */",
+        "goodix_ts_core.c downgrade BTN_TOUCH DOWN/UP spam to ts_debug",
+        [
+            (
+                "\t\tinput_report_key(dev, BTN_TOUCH, 1);\n"
+                "\t\tts_info(\"BTN_TOUCH DOWN, touch num: %d\", touch_num);",
+                "\t\tinput_report_key(dev, BTN_TOUCH, 1);\n"
+                "\t\tts_debug(\"BTN_TOUCH DOWN, touch num: %d\", touch_num); /* COS17_R14_GTP_QUIET_LOG */",
+            ),
+            (
+                "\t\tinput_report_key(dev, BTN_TOUCH, 0);\n"
+                "\t\tts_info(\"BTN_TOUCH UP, touch num: %d\", touch_num);",
+                "\t\tinput_report_key(dev, BTN_TOUCH, 0);\n"
+                "\t\tts_debug(\"BTN_TOUCH UP, touch num: %d\", touch_num);",
+            ),
+        ],
+    )
