@@ -691,8 +691,18 @@ def patch_ikconfig_app_stealth(kroot: str) -> None:
     patch_file(os.path.join(kroot, "kernel/configs.c"), "ikconfig app-UID stealth gate (open+read)", _configs)
 
 
+def _r14_replace_optional(txt: str, old: str, new: str, label: str) -> str:
+    """Apply an optional upstream bug-fix anchor with non-fatal skip/warn fallback."""
+    if new in txt:
+        return txt
+    if old in txt:
+        return txt.replace(old, new, 1)
+    print(f"[WARN] R14 optional anchor missing ({label}); skipping")
+    return txt
+
+
 def patch_nomount_stealth(kroot: str) -> None:
-    """Prevent built-in NoMount from creating /sys/module/nomount/version, close add_key('nomount') oracle, and silence dmesg logs."""
+    """Prevent built-in NoMount from creating /sys/module/nomount/version, close add_key('nomount') oracle, silence dmesg logs, and apply R14 optional fixes."""
     def _nomount(txt: str) -> str:
         marker_ver = "COS17_NOMOUNT_NO_SYSFS_MODVER"
         marker_key = "COS17_NOMOUNT_NO_KEY_ORACLE"
@@ -723,9 +733,198 @@ def patch_nomount_stealth(kroot: str) -> None:
                 raise AssertionError(
                     "Anchor nm_key_preparse CAP_SYS_ADMIN check not found in fs/nomount/nomount.c"
                 )
+
+        # Round 14 Group C (7 optional NoMount v2.4.1 bug fixes — fallback skip/warn)
+        # 1. nm_revalidate_backing_child: snapshot dentry name before sleepable lookup
+        txt = _r14_replace_optional(
+            txt,
+            "slow_lookup:\n"
+            "    if (flags & LOOKUP_RCU) return -ECHILD;\n"
+            "    backing = nm_lookup_one_len_unlocked(name->name, backing_parent, name->len);",
+            "slow_lookup:\n"
+            "    if (flags & LOOKUP_RCU) return -ECHILD;\n"
+            "    { /* COS17_R14_NM_NAME_SNAP_1 */\n"
+            "        struct name_snapshot nm_sname;\n"
+            "        take_dentry_name_snapshot(&nm_sname, dentry);\n"
+            "        backing = nm_lookup_one_len_unlocked(nm_sname.name.name, backing_parent, nm_sname.name.len);\n"
+            "        release_dentry_name_snapshot(&nm_sname);\n"
+            "    }",
+            "nomount nm_revalidate_backing_child snapshot",
+        )
+        # 2. nm_rebind_path: snapshot dentry name before sleepable lookup
+        txt = _r14_replace_optional(
+            txt,
+            "    const char *name;\n"
+            "    unsigned seq;\n"
+            "    u16 len;",
+            "    struct name_snapshot nm_sname; /* COS17_R14_NM_NAME_SNAP_2 */",
+            "nomount nm_rebind_path locals",
+        )
+        txt = _r14_replace_optional(
+            txt,
+            "    for (;;) {\n"
+            "        seq = raw_seqcount_begin(&dentry->d_seq);\n"
+            "        parent = dget_parent(dentry);\n"
+            "        name = dentry->d_name.name;\n"
+            "        len = dentry->d_name.len;\n"
+            "        if (!read_seqcount_retry(&dentry->d_seq, seq)) break;\n"
+            "        dput(parent);\n"
+            "    }\n\n"
+            "    if (!d_backing_inode(parent)) {\n"
+            "        dput(parent);\n"
+            "        return -ENOENT;\n"
+            "    }\n\n"
+            "    new = nm_lookup_one_len_unlocked(name, parent, len);",
+            "    parent = dget_parent(dentry);\n"
+            "    if (!d_backing_inode(parent)) {\n"
+            "        dput(parent);\n"
+            "        return -ENOENT;\n"
+            "    }\n"
+            "    take_dentry_name_snapshot(&nm_sname, dentry);\n"
+            "    new = nm_lookup_one_len_unlocked(nm_sname.name.name, parent, nm_sname.name.len);\n"
+            "    release_dentry_name_snapshot(&nm_sname);",
+            "nomount nm_rebind_path snapshot lookup",
+        )
+        # 3. nm_dir_cursor_of: validate !IS_ERR(cur) && virt_addr_valid(cur)
+        txt = _r14_replace_optional(
+            txt,
+            "    return (cur && (uintptr_t)cur >= TASK_SIZE && !((uintptr_t)cur & 3) &&\n"
+            "            cur->magic == NM_CURSOR_MAGIC) ? cur : NULL;",
+            "    return (cur && !IS_ERR(cur) && (uintptr_t)cur >= TASK_SIZE && !((uintptr_t)cur & 3) &&\n"
+            "            virt_addr_valid(cur) && cur->magic == NM_CURSOR_MAGIC) ? cur : NULL; /* COS17_R14_NM_CURSOR_VALID */",
+            "nomount nm_dir_cursor_of virt_addr_valid",
+        )
+        # 4. nm_hijacked_dir_llseek: NULL-check nm_fop/orig_fop/llseek
+        txt = _r14_replace_optional(
+            txt,
+            "static loff_t nm_hijacked_dir_llseek(struct file *file, loff_t offset, int whence)\n"
+            "{\n"
+            "    return nm_dir_cursor_llseek(file, offset, whence, nm_get_nm_fop(file->f_op)->orig_fop->llseek);\n"
+            "}",
+            "static loff_t nm_hijacked_dir_llseek(struct file *file, loff_t offset, int whence)\n"
+            "{\n"
+            "    struct nm_dir_ops *nm_fop = nm_get_nm_fop(file->f_op); /* COS17_R14_NM_LLSEEK_NULL */\n"
+            "    if (unlikely(!nm_fop || !nm_fop->orig_fop || !nm_fop->orig_fop->llseek))\n"
+            "        return -ESPIPE;\n"
+            "    return nm_dir_cursor_llseek(file, offset, whence, nm_fop->orig_fop->llseek);\n"
+            "}",
+            "nomount nm_hijacked_dir_llseek NULL check",
+        )
+        # 5. nm_hijacked_iterate_dir: hold ref on dir_node across rcu_read_unlock()
+        txt = _r14_replace_optional(
+            txt,
+            "        if ((n = rcu_dereference(nm_fop->node)) && rcu_access_pointer(n->children) &&\n"
+            "            (READ_ONCE(n->readdir_count) || cookie_mode))\n"
+            "            dir_node = n;",
+            "        if ((n = rcu_dereference(nm_fop->node)) && rcu_access_pointer(n->children) &&\n"
+            "            (READ_ONCE(n->readdir_count) || cookie_mode) &&\n"
+            "            atomic_inc_not_zero(&n->refs)) /* COS17_R14_NM_DIR_REF */\n"
+            "            dir_node = n;",
+            "nomount nm_hijacked_iterate_dir atomic_inc_not_zero",
+        )
+        txt = _r14_replace_optional(
+            txt,
+            "    if (cookie_mode) {\n"
+            "        if (likely(!uid_blocked))\n"
+            "            nm_emit_virtual_children(ctx, dir_node, fsuid, true, cur->dedupe, cur);\n"
+            "        return 0;\n"
+            "    }\n"
+            "    return nm_iterate_view(file, ctx, orig_fop, dir_node, true, opaque, fsuid, uid_blocked);",
+            "    if (cookie_mode) {\n"
+            "        if (likely(!uid_blocked))\n"
+            "            nm_emit_virtual_children(ctx, dir_node, fsuid, true, cur->dedupe, cur);\n"
+            "        nm_node_put(dir_node);\n"
+            "        return 0;\n"
+            "    }\n"
+            "    {\n"
+            "        int nm_ret = nm_iterate_view(file, ctx, orig_fop, dir_node, true, opaque, fsuid, uid_blocked);\n"
+            "        nm_node_put(dir_node);\n"
+            "        return nm_ret;\n"
+            "    }",
+            "nomount nm_hijacked_iterate_dir nm_node_put",
+        )
+        # 6. nm_setattr / nm_xattr_get / nm_xattr_set: NULL-check info->r_inode
+        txt = _r14_replace_optional(
+            txt,
+            "    if (!info->r_path.dentry) return 0;\n\n"
+            "    r_inode = info->r_inode;",
+            "    if (!info->r_path.dentry) return 0;\n"
+            "    if (unlikely(!info->r_inode)) return -ENOENT; /* COS17_R14_NM_RINODE_1 */\n\n"
+            "    r_inode = info->r_inode;",
+            "nomount nm_setattr r_inode NULL check",
+        )
+        txt = _r14_replace_optional(
+            txt,
+            "        if (unlikely(!info || !info->r_path.dentry)) return -ENODATA;\n"
+            "        return __vfs_getxattr(info->r_path.dentry, info->r_inode,",
+            "        if (unlikely(!info || !info->r_path.dentry || !info->r_inode)) return -ENODATA; /* COS17_R14_NM_RINODE_2 */\n"
+            "        return __vfs_getxattr(info->r_path.dentry, info->r_inode,",
+            "nomount nm_xattr_get r_inode NULL check",
+        )
+        txt = _r14_replace_optional(
+            txt,
+            "        if (unlikely(!info || !info->r_path.dentry)) return -ENODATA;\n"
+            "        if (sb_rdonly(info->r_inode->i_sb)) return -EROFS;",
+            "        if (unlikely(!info || !info->r_path.dentry || !info->r_inode)) return -ENODATA; /* COS17_R14_NM_RINODE_3 */\n"
+            "        if (sb_rdonly(info->r_inode->i_sb)) return -EROFS;",
+            "nomount nm_xattr_set r_inode NULL check",
+        )
+        # 7. d_backing_inode() NULL checks in resolve_anchor / prepare_native_file / generate_virtual_topology
+        txt = _r14_replace_optional(
+            txt,
+            "    inode = d_backing_inode(anchor.dentry);\n"
+            "    if (!S_ISDIR(inode->i_mode)) {",
+            "    inode = d_backing_inode(anchor.dentry);\n"
+            "    if (!inode || !S_ISDIR(inode->i_mode)) { /* COS17_R14_NM_DINODE_1 */",
+            "nomount nm_resolve_anchor_locked inode NULL check",
+        )
+        txt = _r14_replace_optional(
+            txt,
+            "    struct inode *inode = d_backing_inode(path.dentry);\n"
+            "    if (path.dentry->d_parent == parent->dentry) {",
+            "    struct inode *inode = d_backing_inode(path.dentry);\n"
+            "    if (!inode) { path_put(&path); return; } /* COS17_R14_NM_DINODE_2 */\n"
+            "    if (path.dentry->d_parent == parent->dentry) {",
+            "nomount nm_prepare_native_file inode NULL check",
+        )
+        txt = _r14_replace_optional(
+            txt,
+            "            struct inode *inode = d_backing_inode(path.dentry);\n"
+            "            struct nm_node *anchor = NULL;\n"
+            "            bool virtual = inode->i_op == &nm_dir_iops;",
+            "            struct inode *inode = d_backing_inode(path.dentry);\n"
+            "            struct nm_node *anchor = NULL;\n"
+            "            bool virtual = inode && inode->i_op == &nm_dir_iops; /* COS17_R14_NM_DINODE_3 */\n"
+            "            if (!inode) { path_put(&path); err = -ENOENT; goto skip_anchor_dir; }",
+            "nomount nm_generate_virtual_topology inode NULL check",
+        )
+        txt = _r14_replace_optional(
+            txt,
+            "            if (anchor && (!anchor_fresh || err)) nm_node_put(anchor);\n"
+            "            path_put(&path);",
+            "            if (anchor && (!anchor_fresh || err)) nm_node_put(anchor);\n"
+            "            path_put(&path);\n"
+            "skip_anchor_dir:\n"
+            "            ;",
+            "nomount nm_generate_virtual_topology skip_anchor_dir label",
+        )
+        # 8. nm_add_rule_locked !fresh error unwind
+        txt = _r14_replace_optional(
+            txt,
+            "            } else {\n"
+            "                RCU_INIT_POINTER(node->rules, NULL);\n"
+            "                nm_retire_array_locked(array);\n"
+            "            }",
+            "            } else {\n"
+            "                RCU_INIT_POINTER(node->rules, NULL);\n"
+            "                nm_delete_child_locked(node, false); /* COS17_R14_NM_ADD_RULE_UNWIND */\n"
+            "                nm_retire_array_locked(array);\n"
+            "            }",
+            "nomount nm_add_rule_locked !fresh unwind",
+        )
         return txt
 
-    patch_file(os.path.join(kroot, "fs/nomount/nomount.c"), "NoMount sysfs modver strip & add_key oracle stealth fix", _nomount)
+    patch_file(os.path.join(kroot, "fs/nomount/nomount.c"), "NoMount sysfs modver strip, add_key oracle stealth & R14 optional fixes", _nomount)
 
     def _nomount_h(txt: str) -> str:
         marker = "COS17_NOMOUNT_SILENT_LOG"
@@ -752,7 +951,7 @@ def patch_nomount_stealth(kroot: str) -> None:
 
 
 def patch_bbg_safety(kroot: str) -> None:
-    """Serialize Baseband-guard allowed_devs hashtable, zero-init deny cmdbuf, and avoid sticky -EINVAL ksu_sid cache."""
+    """Serialize Baseband-guard allowed_devs hashtable, zero-init deny cmdbuf, and avoid sticky -EINVAL sid caches."""
     bbg_c = os.path.join(kroot, "security/baseband-guard/baseband_guard.c")
     if os.path.exists(bbg_c):
         def _bbg_main(txt: str) -> str:
@@ -840,31 +1039,56 @@ def patch_bbg_safety(kroot: str) -> None:
     if os.path.exists(bbg_tr):
         def _bbg_tr(txt: str) -> str:
             marker = "/* COS17_BBG_KSUSID_FIX */"
-            if marker in txt:
-                return txt
-            ks_pat = re.compile(
-                r'\tif \(ksu_sid == -1\) \{\n'
-                r'[ \t]+if \(security_secctx_to_secid\("u:r:ksu:s0", strlen\("u:r:ksu:s0"\), &ksu_sid\) != 0\) \{\n'
-                r'[ \t]+ksu_sid = -EINVAL;\n'
-                r'[ \t]+\}\n'
-                r'[ \t]+\}'
-            )
-            ks_new = (
-                f"\tif (READ_ONCE(ksu_sid) < 0) {{ {marker}\n"
+            if marker not in txt:
+                ks_pat = re.compile(
+                    r'\tif \(ksu_sid == -1\) \{\n'
+                    r'[ \t]+if \(security_secctx_to_secid\("u:r:ksu:s0", strlen\("u:r:ksu:s0"\), &ksu_sid\) != 0\) \{\n'
+                    r'[ \t]+ksu_sid = -EINVAL;\n'
+                    r'[ \t]+\}\n'
+                    r'[ \t]+\}'
+                )
+                ks_new = (
+                    f"\tif (READ_ONCE(ksu_sid) < 0) {{ {marker}\n"
+                    "\t\tu32 tmp_sid = 0;\n\n"
+                    '\t\tif (!security_secctx_to_secid("u:r:ksu:s0", strlen("u:r:ksu:s0"), &tmp_sid))\n'
+                    "\t\t\tWRITE_ONCE(ksu_sid, (int)tmp_sid);\n"
+                    "\t}"
+                )
+                txt, cnt = ks_pat.subn(ks_new, txt, count=1)
+                assert cnt == 1, "Anchor ksu_sid lookup block not found in baseband-guard/tracing/tracing.c"
+
+            # Round 14 Group C (1 optional BBG bug fix — non-sticky su_sid/magisk_sid + u32 tmp_sid)
+            txt = _r14_replace_optional(
+                txt,
+                "\tif (su_sid == -1) { // root impl compatible\n"
+                '\t\tif (security_secctx_to_secid("u:r:su:s0", strlen("u:r:su:s0"), &su_sid)) {\n'
+                "\t\t\tsu_sid = -EINVAL;\n"
+                "\t\t}\n"
+                "\t}\n\n"
+                "\tif (magisk_sid == -1) {\n"
+                '\t\tif (security_secctx_to_secid("u:r:magisk:s0", strlen("u:r:magisk:s0"), &magisk_sid) != 0) {\n'
+                "\t\t\tmagisk_sid = -EINVAL;\n"
+                "\t\t}\n"
+                "\t}",
+                "\tif (READ_ONCE(su_sid) < 0) { /* COS17_R14_BBG_SIDS_FIX */\n"
                 "\t\tu32 tmp_sid = 0;\n\n"
-                '\t\tif (!security_secctx_to_secid("u:r:ksu:s0", strlen("u:r:ksu:s0"), &tmp_sid))\n'
-                "\t\t\tWRITE_ONCE(ksu_sid, (int)tmp_sid);\n"
-                "\t}"
+                '\t\tif (!security_secctx_to_secid("u:r:su:s0", strlen("u:r:su:s0"), &tmp_sid))\n'
+                "\t\t\tWRITE_ONCE(su_sid, (int)tmp_sid);\n"
+                "\t}\n\n"
+                "\tif (READ_ONCE(magisk_sid) < 0) {\n"
+                "\t\tu32 tmp_sid = 0;\n\n"
+                '\t\tif (!security_secctx_to_secid("u:r:magisk:s0", strlen("u:r:magisk:s0"), &tmp_sid))\n'
+                "\t\t\tWRITE_ONCE(magisk_sid, (int)tmp_sid);\n"
+                "\t}",
+                "bbg tracing.c non-sticky su_sid/magisk_sid",
             )
-            txt, cnt = ks_pat.subn(ks_new, txt, count=1)
-            assert cnt == 1, "Anchor ksu_sid lookup block not found in baseband-guard/tracing/tracing.c"
             return txt
 
-        patch_file(bbg_tr, "Baseband-guard non-sticky ksu_sid lookup fix", _bbg_tr)
+        patch_file(bbg_tr, "Baseband-guard non-sticky ksu_sid/su_sid/magisk_sid lookup fix", _bbg_tr)
 
 
 def patch_fgetpriority_stealth(kroot: str) -> None:
-    """Keep fgetpriority self-patch kallsyms-independent and silence boot dmesg log strings."""
+    """Keep fgetpriority self-patch kallsyms-independent, silence boot dmesg log strings, and apply R14 optional fixes."""
     def _raw(txt: str) -> str:
         marker = "COS17_FGETPRIORITY_KALLSYMS_SAFE"
         if marker in txt:
@@ -896,6 +1120,63 @@ def patch_fgetpriority_stealth(kroot: str) -> None:
         )
         return txt.replace(target, replacement, 1)
 
+    def _routine_h(txt: str) -> str:
+        # Round 14 Group C (fgetpriority bug 1 — rcu_dereference real_parent & multi-user normalization order)
+        txt = _r14_replace_optional(
+            txt,
+            "    for_each_process(p) {\n"
+            "        if (task_uid(p).val == uid && p->real_parent)\n"
+            "        {\n"
+            "        \towner = task_uid(p->real_parent).val;\n"
+            "         \tbreak;\n"
+            "        }\n"
+            "    }",
+            "    for_each_process(p) { /* COS17_R14_FGP_RCU_PARENT */\n"
+            "        struct task_struct *parent = rcu_dereference(p->real_parent);\n\n"
+            "        if (task_uid(p).val == uid && parent) {\n"
+            "            owner = task_uid(parent).val;\n"
+            "            break;\n"
+            "        }\n"
+            "    }",
+            "fgetpriority routine.h rcu_dereference(p->real_parent)",
+        )
+        txt = _r14_replace_optional(
+            txt,
+            "\tint cuid = current_uid().val;\n"
+            "\tif (unlikely(cuid >= AID_USER_OFFSET))\n"
+            "\t\tcuid %= AID_USER_OFFSET;\n\n"
+            "\tif (cuid < MIN_APP_PROCESS_UID)\n"
+            "\t\treturn false;\n\n"
+            "\tif (cuid >= MIN_ISOLATED_PROCESS_UID)\n"
+            "\t\tcuid = get_owner_of_app_zygote_uid(cuid);",
+            "\tint raw_cuid = current_uid().val; /* COS17_R14_FGP_MULTIUSER_ORDER */\n"
+            "\tint cuid = (unlikely(raw_cuid >= AID_USER_OFFSET)) ? (raw_cuid % AID_USER_OFFSET) : raw_cuid;\n\n"
+            "\tif (cuid < MIN_APP_PROCESS_UID)\n"
+            "\t\treturn false;\n\n"
+            "\tif (cuid >= MIN_ISOLATED_PROCESS_UID) {\n"
+            "\t\tcuid = get_owner_of_app_zygote_uid(raw_cuid);\n"
+            "\t\tif (unlikely(cuid >= AID_USER_OFFSET))\n"
+            "\t\t\tcuid %= AID_USER_OFFSET;\n"
+            "\t}",
+            "fgetpriority routine.h multi-user app-zygote order",
+        )
+        return txt
+
+    def _branch_patch_h(txt: str) -> str:
+        # Round 14 Group C (fgetpriority bug 2 — check aarch64_insn_patch_text() return value)
+        return _r14_replace_optional(
+            txt,
+            "\tint res = aarch64_insn_patch_text(arr_addr, arr_insn, 1);\n"
+            '\tpr_info("%s: patched callsite: 0x%lx ret: %d\\n", __func__, curr_addr, res);\n'
+            "\tpatched++;",
+            "\tint res = aarch64_insn_patch_text(arr_addr, arr_insn, 1); /* COS17_R14_FGP_PATCH_RET */\n"
+            '\tpr_info("%s: patched callsite: 0x%lx ret: %d\\n", __func__, curr_addr, res);\n'
+            "\tif (res)\n"
+            "\t\treturn res;\n"
+            "\tpatched++;",
+            "fgetpriority arm64_branch_patch.h check patch return",
+        )
+
     patch_file(
         os.path.join(kroot, "drivers/fgetpriority/routine_raw.c"),
         "fgetpriority kallsyms-independent self-patch",
@@ -906,6 +1187,16 @@ def patch_fgetpriority_stealth(kroot: str) -> None:
         "fgetpriority silent pr_info boot log",
         _main,
     )
+    fgp_rh = os.path.join(kroot, "drivers/fgetpriority/routine.h")
+    if not os.path.exists(fgp_rh):
+        fgp_rh = os.path.join(kroot, "drivers/fgetpriority/kernel/routine.h")
+    if os.path.exists(fgp_rh):
+        patch_file(fgp_rh, "fgetpriority R14 optional rcu_dereference & multi-user order", _routine_h)
+    fgp_bp = os.path.join(kroot, "drivers/fgetpriority/arm64_branch_patch.h")
+    if not os.path.exists(fgp_bp):
+        fgp_bp = os.path.join(kroot, "drivers/fgetpriority/kernel/arm64_branch_patch.h")
+    if os.path.exists(fgp_bp):
+        patch_file(fgp_bp, "fgetpriority R14 optional aarch64_insn_patch_text return check", _branch_patch_h)
 
 
 def patch_kallsyms_extra_hide(kroot: str) -> None:
@@ -10130,7 +10421,7 @@ def patch_binder_freeze(kroot: str) -> None:
                 assert plain_case in txt, "Anchor 'case BINDER_FREEZE:' not found in drivers/android/binder.c"
                 txt = txt.replace(plain_case, f"\t{marker}\n{plain_case}", 1)
 
-        # 2. Fix unlocked read of proc->is_frozen in binder_proc_transaction() (prevents spurious BR_DEAD_REPLY)
+        # 2. Fix unlocked read of proc->is_frozen in binder_proc_transaction() (prioritize BR_DEAD_REPLY over BR_FROZEN_REPLY)
         race_marker = "/* COS17_BINDER_FROZEN_RACE_FIX */"
         if race_marker not in txt:
             race_old = (
@@ -10145,7 +10436,7 @@ def patch_binder_freeze(kroot: str) -> None:
             race_new = (
                 "\tif ((proc->is_frozen && !oneway) || proc->is_dead ||\n"
                 "\t\t\t(thread && thread->is_dead)) {\n"
-                f"\t\tint ret = (proc->is_frozen && !oneway) ? BR_FROZEN_REPLY : BR_DEAD_REPLY; {race_marker}\n\n"
+                f"\t\tint ret = (proc->is_dead || (thread && thread->is_dead)) ? BR_DEAD_REPLY : BR_FROZEN_REPLY; {race_marker}\n\n"
                 "\t\tbinder_inner_proc_unlock(proc);\n"
                 "\t\tbinder_node_unlock(node);\n"
                 "\t\treturn ret;\n"
@@ -10187,11 +10478,83 @@ def patch_binder_freeze(kroot: str) -> None:
             )
             txt = txt.replace(rb_old, rb_new, 1)
 
+        # 4. Gate BINDER_FREEZE & BINDER_GET_FROZEN_INFO to root, system_server (UID 1000), or CAP_SYS_NICE (R14 P0)
+        perm_marker = "/* COS17_BINDER_FREEZE_PERM_GATE */"
+        if perm_marker not in txt:
+            perm_check = (
+                f"\t\t{perm_marker}\n"
+                "\t\tif (!uid_eq(current_euid(), GLOBAL_ROOT_UID) &&\n"
+                "\t\t    from_kuid(&init_user_ns, current_euid()) != 1000 &&\n"
+                "\t\t    !capable(CAP_SYS_NICE)) {\n"
+                "\t\t\tret = -EPERM;\n"
+                "\t\t\tgoto err;\n"
+                "\t\t}\n\n"
+            )
+            bf_old = "\t\tif (copy_from_user(&info, ubuf, sizeof(info))) {\n\t\t\tret = -EFAULT;\n\t\t\tgoto err;\n\t\t}\n\n\t\tmutex_lock(&binder_procs_lock);"
+            assert bf_old in txt, "Anchor BINDER_FREEZE copy_from_user not found in drivers/android/binder.c"
+            txt = txt.replace(bf_old, perm_check + bf_old, 1)
+
+            bgfi_old = "\tcase BINDER_GET_FROZEN_INFO: {\n\t\tstruct binder_frozen_status_info info;\n\n"
+            assert bgfi_old in txt, "Anchor BINDER_GET_FROZEN_INFO not found in drivers/android/binder.c"
+            txt = txt.replace(bgfi_old, bgfi_old + perm_check, 1)
+
+        # 5. Prevent dead-proc freeze overwrite & stalled freeze_wait on proc death (R14 P1)
+        dead_marker = "/* COS17_BINDER_FREEZE_DEAD_RACE_FIX */"
+        if dead_marker not in txt:
+            fi_old = (
+                "\tbinder_inner_proc_lock(target_proc);\n"
+                "\ttarget_proc->sync_recv = false;\n"
+                "\ttarget_proc->async_recv = false;\n"
+                "\ttarget_proc->is_frozen = true;\n"
+                "\tbinder_inner_proc_unlock(target_proc);\n\n"
+                "\tif (info->timeout_ms > 0)\n"
+                "\t\tret = wait_event_interruptible_timeout(\n"
+                "\t\t\ttarget_proc->freeze_wait,\n"
+                "\t\t\t(!target_proc->outstanding_txns),\n"
+                "\t\t\tmsecs_to_jiffies(info->timeout_ms));"
+            )
+            fi_new = (
+                f"\t{dead_marker}\n"
+                "\tbinder_inner_proc_lock(target_proc);\n"
+                "\tif (target_proc->is_dead) {\n"
+                "\t\tbinder_inner_proc_unlock(target_proc);\n"
+                "\t\treturn -EINVAL;\n"
+                "\t}\n"
+                "\ttarget_proc->sync_recv = false;\n"
+                "\ttarget_proc->async_recv = false;\n"
+                "\ttarget_proc->is_frozen = true;\n"
+                "\tbinder_inner_proc_unlock(target_proc);\n\n"
+                "\tif (info->timeout_ms > 0)\n"
+                "\t\tret = wait_event_interruptible_timeout(\n"
+                "\t\t\ttarget_proc->freeze_wait,\n"
+                "\t\t\t(!READ_ONCE(target_proc->outstanding_txns) ||\n"
+                "\t\t\t READ_ONCE(target_proc->is_dead)),\n"
+                "\t\t\tmsecs_to_jiffies(info->timeout_ms));"
+            )
+            assert fi_old in txt, "Anchor binder_ioctl_freeze lock block not found in drivers/android/binder.c"
+            txt = txt.replace(fi_old, fi_new, 1)
+
+            rel_old = (
+                "\tproc->is_dead = true;\n"
+                "\tproc->is_frozen = false;\n"
+                "\tproc->sync_recv = false;\n"
+                "\tproc->async_recv = false;"
+            )
+            rel_new = (
+                "\tproc->is_dead = true;\n"
+                "\tproc->is_frozen = false;\n"
+                "\tproc->sync_recv = false;\n"
+                "\tproc->async_recv = false;\n"
+                "\twake_up_interruptible_all(&proc->freeze_wait);"
+            )
+            assert rel_old in txt, "Anchor binder_deferred_release is_dead block not found in drivers/android/binder.c"
+            txt = txt.replace(rel_old, rel_new, 1)
+
         return txt
 
     patch_file(
         os.path.join(kroot, "drivers/android/binder.c"),
-        "enable BINDER_FREEZE/BINDER_GET_FROZEN_INFO + race & rollback fixes",
+        "enable BINDER_FREEZE/BINDER_GET_FROZEN_INFO + perm gate, dead-proc race & rollback fixes",
         _binder,
     )
 
@@ -10411,6 +10774,24 @@ static void cos17_rkpvb_set_tgid_va(pid_t tgid, u64 born, unsigned long va)
 	spin_unlock_irqrestore(&cos17_rkpvb_tracked_lock, flags);
 }
 
+static void cos17_rkpvb_clear_tgid(pid_t tgid, u64 born)
+{
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&cos17_rkpvb_tracked_lock, flags);
+	for (i = 0; i < COS17_RKPVB_MAX_TRACKED; i++) {
+		if (cos17_rkpvb_tracked[i].state &&
+		    cos17_rkpvb_tracked[i].tgid == tgid &&
+		    cos17_rkpvb_tracked[i].born == born) {
+			cos17_rkpvb_tracked[i].state = 0;
+			cos17_rkpvb_tracked[i].bp_addr = 0;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&cos17_rkpvb_tracked_lock, flags);
+}
+
 /* ---- CBOR definite-length parser & key 8 vb_state rewriter ---- */
 static bool cos17_rkpvb_is_vb_word(const unsigned char *p, int n)
 {
@@ -10583,12 +10964,13 @@ static bool cos17_rkpvb_cmdline_matches(void)
 {
 	struct mm_struct *mm = current->mm;
 	char buf[sizeof(cos17_rkpvb_target_pkg)];
-	unsigned long start;
+	unsigned long start, end;
 
 	if (!mm)
 		return false;
 	start = READ_ONCE(mm->arg_start);
-	if (!start)
+	end = READ_ONCE(mm->arg_end);
+	if (!start || end <= start || (end - start) < sizeof(buf))
 		return false;
 	if (cos17_rkpvb_peek_user(buf, start, sizeof(buf)))
 		return false;
@@ -10677,7 +11059,11 @@ static void cos17_rkpvb_patch_hit(struct pt_regs *regs)
 	bool did_edit;
 	pid_t tgid = current->tgid;
 	u64 born = cos17_rkpvb_proc_born(current);
-	char state = cos17_rkpvb_tgid_state(tgid, born, NULL);
+	char state;
+
+	if (!user_mode(regs) || compat_user_mode(regs))
+		return;
+	state = cos17_rkpvb_tgid_state(tgid, born, NULL);
 
 	if (!state || !cos17_rkpvb_is_app_uid(current_uid()))
 		return;
@@ -10699,12 +11085,17 @@ static void cos17_rkpvb_patch_hit(struct pt_regs *regs)
 	if (!did_edit)
 		return;
 
-	if (cos17_rkpvb_poke_user(st.data, kbuf, (size_t)newlen))
-		return;
 	if (newlen != st.length) {
 		int nl = newlen;
 
-		cos17_rkpvb_poke_user(obj, &nl, sizeof(nl));
+		if (cos17_rkpvb_poke_user(obj, &nl, sizeof(nl)))
+			return;
+	}
+	if (cos17_rkpvb_poke_user(st.data, kbuf, (size_t)newlen) &&
+	    newlen != st.length) {
+		int ol = st.length;
+
+		cos17_rkpvb_poke_user(obj, &ol, sizeof(ol));
 	}
 }
 
@@ -10805,10 +11196,8 @@ static bool cos17_rkpvb_vaddr_to_off(const struct cos17_rkpvb_load *loads,
 	int i;
 
 	for (i = 0; i < nload; i++) {
-		if (va >= loads[i].va && (va - loads[i].va) < loads[i].sz) {
-			*out_off = loads[i].off + (va - loads[i].va);
-			return true;
-		}
+		if (va >= loads[i].va && (va - loads[i].va) < loads[i].sz)
+			return !check_add_overflow(loads[i].off, va - loads[i].va, out_off);
 	}
 	return false;
 }
@@ -10879,10 +11268,12 @@ static int cos17_rkpvb_elf_sym_delta(struct file *f, const char *sym,
 	u64 symtab_off = 0, strtab_off = 0, nsyms = 0, symtab_sz;
 	int nload = 0, rc = -ENOENT;
 	u64 i;
+	loff_t raw_sz;
 
-	fsize = (u64)i_size_read(file_inode(f));
-	if (fsize <= sizeof(eh))
+	raw_sz = i_size_read(file_inode(f));
+	if (raw_sz <= (loff_t)sizeof(eh))
 		return -EINVAL;
+	fsize = (u64)raw_sz;
 	if (cos17_rkpvb_read_at(f, &eh, sizeof(eh), 0))
 		return -EIO;
 	if (memcmp(eh.e_ident, ELFMAG, SELFMAG) ||
@@ -11004,7 +11395,7 @@ static int cos17_rkpvb_elf_sym_delta(struct file *f, const char *sym,
 		if (!s->st_name || !s->st_value || s->st_name >= strsz)
 			continue;
 		if (!strcmp(strbuf + s->st_name, sym)) {
-			u64 bias = (min_vaddr == ~0ULL) ? 0 : min_vaddr;
+			u64 bias = (min_vaddr == ~0ULL) ? 0 : (min_vaddr & PAGE_MASK);
 
 			if (s->st_value < bias)
 				break;
@@ -11063,8 +11454,7 @@ static unsigned long cos17_rkpvb_resolve_va(struct mm_struct *mm)
 		mutex_unlock(&cos17_rkpvb_resolve_lock);
 		fput(f);
 
-		if (ok) {
-			va = base + delta;
+		if (ok && !check_add_overflow(base, delta, &va)) {
 			if ((va & 3UL) == 0 && cos17_rkpvb_user_range_ok(va, 4))
 				return va;
 		}
@@ -11193,12 +11583,26 @@ static void cos17_rkpvb_arm_tw(struct callback_head *head)
 {
 	unsigned long va = 0;
 	u64 born;
+	char state;
 
 	if (current->flags & PF_EXITING)
 		goto out;
 
 	born = cos17_rkpvb_proc_born(current);
-	cos17_rkpvb_tgid_state(current->tgid, born, &va);
+	state = cos17_rkpvb_tgid_state(current->tgid, born, &va);
+	if (state != 'Y') {
+		char cmdline[sizeof(cos17_rkpvb_target_pkg)];
+		int n;
+
+		n = get_cmdline(current, cmdline, sizeof(cmdline));
+		if (n < (int)sizeof(cos17_rkpvb_target_pkg) ||
+		    memcmp(cmdline, cos17_rkpvb_target_pkg,
+			   sizeof(cos17_rkpvb_target_pkg)) != 0) {
+			cos17_rkpvb_clear_tgid(current->tgid, born);
+			goto out;
+		}
+		cos17_rkpvb_set_tgid_state(current->tgid, born, 'Y');
+	}
 	if (!va) {
 		struct mm_struct *mm = get_task_mm(current);
 
@@ -11262,6 +11666,7 @@ static void cos17_rkpvb_queue_arm(struct task_struct *task)
 /* ---- tracepoints (atomic context) ---- */
 static struct tracepoint *cos17_rkpvb_tp_rename_ptr;
 static struct tracepoint *cos17_rkpvb_tp_fork_ptr;
+static struct tracepoint *cos17_rkpvb_tp_exec_ptr;
 
 static void cos17_rkpvb_tp_find(struct tracepoint *tp, void *priv)
 {
@@ -11269,6 +11674,14 @@ static void cos17_rkpvb_tp_find(struct tracepoint *tp, void *priv)
 		cos17_rkpvb_tp_rename_ptr = tp;
 	else if (!strcmp(tp->name, "sched_process_fork"))
 		cos17_rkpvb_tp_fork_ptr = tp;
+	else if (!strcmp(tp->name, "sched_process_exec"))
+		cos17_rkpvb_tp_exec_ptr = tp;
+}
+
+static void cos17_rkpvb_tp_exec(void *data, struct task_struct *p,
+				pid_t old_pid, struct linux_binprm *bprm)
+{
+	cos17_rkpvb_clear_tgid(p->tgid, cos17_rkpvb_proc_born(p));
 }
 
 static void cos17_rkpvb_tp_rename(void *data, struct task_struct *task,
@@ -11326,6 +11739,9 @@ static int __init cos17_rkpvb_init(void)
 					    (void *)cos17_rkpvb_tp_rename, NULL);
 		return 0;
 	}
+	if (cos17_rkpvb_tp_exec_ptr)
+		tracepoint_probe_register(cos17_rkpvb_tp_exec_ptr,
+					  (void *)cos17_rkpvb_tp_exec, NULL);
 	return 0;
 }
 late_initcall(cos17_rkpvb_init);
@@ -11348,6 +11764,30 @@ late_initcall(cos17_rkpvb_init);
         os.path.join(kroot, "drivers/misc/Makefile"),
         "wire built-in cos17_rkpvb.o into drivers/misc/Makefile",
         _mk,
+    )
+
+    def _hwbp(txt: str) -> str:
+        marker = "/* COS17_HWBP_PRESET_STEP_FIX */"
+        if marker in txt:
+            return txt
+        old = (
+            "\tif (user_mode(regs)) {\n"
+            "\t\tdebug_info->bps_disabled = 1;"
+        )
+        new = (
+            "\tif (user_mode(regs)) {\n"
+            f"\t\t{marker}\n"
+            "\t\tif (debug_info->bps_disabled)\n"
+            "\t\t\treturn 0;\n"
+            "\t\tdebug_info->bps_disabled = 1;"
+        )
+        assert old in txt, "Anchor breakpoint_handler user_mode not found in arch/arm64/kernel/hw_breakpoint.c"
+        return txt.replace(old, new, 1)
+
+    patch_file(
+        os.path.join(kroot, "arch/arm64/kernel/hw_breakpoint.c"),
+        "avoid spurious suspended_step when custom bp handler already initiated single-step",
+        _hwbp,
     )
 
 
